@@ -19,7 +19,7 @@
 ### 本地 Git 质量门
 
 - [pre-commit](../.githooks/pre-commit) 按已有变更范围判断执行 SQLx prepare 与 Clippy；触发 `cargo sqlx prepare -- --all-targets --all-features` 时仍需真实数据库，不能用离线模式或跳过 hook 替代。
-- [pre-push](../.githooks/pre-push) 仅执行 `cargo fmt --all -- --check`，无需 PostgreSQL / Redis，也不编译或运行测试。开发时按改动风险运行定向测试；全量 Clippy、lib/bin、doc 和 `tests/` 集成测试由 PR/main CI 执行。
+- [pre-push](../.githooks/pre-push) 仅执行 `cargo fmt --all -- --check`，无需 PostgreSQL / Redis。开发时按改动风险运行定向测试。
 - 手动运行 lib/bin 或数据库集成测试前，显式导出已核实隔离的 `DATABASE_URL` 和 `TEST_REDIS_URL`。lib/bin 包含 [部署迁移测试](../src/deployment_migrations.rs)等 `#[sqlx::test]` 及试听锁测试，仍依赖真实服务。试听锁优先读取 `TEST_REDIS_URL`，仅变量不存在时回退到 `REDIS_URL`；空字符串不会回退。该测试自身不加载 `.env`，不能依赖其他 SQLx 测试先执行、顺带加载 Redis 变量的调度顺序。
 - Git 实际使用的 hook 由 `core.hooksPath` 决定，可能指向另一 worktree。修改当前任务的 `.githooks` 不会更新那个路径中的脚本；先只读核实配置来源，不为使本次修改立即生效而修改共享 Git 配置或其他任务 worktree。
 
@@ -43,7 +43,9 @@ cargo test --locked --all-features <test_name>
 
 ## CI 与专项工具
 
-[当前 CI](../.github/workflows/ci.yml)分别执行静态检查、lib/bins、doc tests 与按模块组织的集成测试，使用 `cargo test`，不是旧指南的 `cargo nextest run`。模块分组逻辑见 [ci_test_modules.py](../ops/ci_test_modules.py)，新增测试目标后应核实分组检查。
+[当前 CI](../.github/workflows/ci.yml)使用 `cargo test` 执行 lib/bins、doc tests 和按模块组织的集成测试。新增测试目标后用 [ci_test_modules.py](../ops/ci_test_modules.py) 核实分组。
+
+本地仅修改文档时检查格式、链接及事实。提交和 CI 各自按脚本判断执行哪些检查。main 复用测试需验证同仓 PR 的成功运行、对应合并及测试文件树。手动 CI 重新执行。 [pre-commit](../.githooks/pre-commit) · [PR 文档分类](../ops/ci_change_scope.py) · [main 测试复用](../ops/ci_pr_test_proof.py)
 
 部署文档或工具变更的相关门禁包括：
 

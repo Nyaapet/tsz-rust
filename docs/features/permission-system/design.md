@@ -24,13 +24,13 @@
 | 已核实事实 | 对方案的影响 |
 | --- | --- |
 | 后端 [profile/handler.rs](../../../src/admin/profile/handler.rs) 第 16–30、119 行，向全部管理员返回固定的 12 个菜单 key | 现有过滤是预留基础；将来源改为真实有效授权，而不是重新开发菜单系统 |
-| 前端 [ConsoleSidebar.tsx](../../../../../../tsz/apps/admin/src/features/console/ConsoleSidebar.tsx) 第 47–64、190–208 行，已有本地菜单树、权限过滤、空分组隐藏，角色管理入口禁用 | 保留菜单结构和原有 `.access` key，替换禁用的旧角色入口为新权限管理，不建设服务器下发任意路由的系统 |
+| 前端已有本地菜单树、权限过滤及空分组隐藏，角色管理入口禁用。 [菜单定义](https://github.com/LonelyFellas/tsz/blob/1e8030b13ea534418c949a18840085cd4ff4b38a/apps/admin/src/features/console/ConsoleSidebar.tsx#L47-L64) · [权限过滤](https://github.com/LonelyFellas/tsz/blob/1e8030b13ea534418c949a18840085cd4ff4b38a/apps/admin/src/features/console/ConsoleSidebar.tsx#L190-L208) | 保留菜单结构和原有 `.access` key，替换禁用的旧角色入口为新权限管理，不建设服务器下发任意路由的系统 |
 | [authorization.rs](../../../src/admin/authorization.rs) 第 71–103 行对业务组的 GET / HEAD 直接放行，其他操作按超管与发布白名单判断 | 必须改为逐业务能力授权；HTTP 方法不能代表所需权限，POST 搜索和 GET 下载也需正确归类 |
 | [publication_permission.rs](../../../src/admin/publication_permission.rs) 已有发布布尔权限、管理员行锁、事务与审计 | 复用状态校验、锁顺序和审计基础，不再为每个新权限增加 `admins.can_xxx` 列 |
 | [helpers.rs](../../../src/lexicon/service/helpers.rs) 第 208–227 行只限制他人的“从未发布草稿”；外层目前还限制普通管理员写入 | 放开普通编辑时必须同时替换内部归属规则；不能把已发布内容自动视为所有人可编辑 |
-| 前端 [entryWritePermission.ts](../../../../../../tsz/apps/admin/src/features/dictionary/entryWritePermission.ts) 仍主要检查超管／发布布尔值 | 需要接入操作权限和当前资源归属，不能只改菜单 |
+| 前端仍主要检查超管／发布布尔值。 [entryWritePermission.ts](https://github.com/LonelyFellas/tsz/blob/1e8030b13ea534418c949a18840085cd4ff4b38a/apps/admin/src/features/dictionary/entryWritePermission.ts#L22-L51) | 需要接入操作权限和当前资源归属，不能只改菜单 |
 | 当前 OpenAPI 有 89 个路径；角色和目录端点未实现，只有词库发布授权专项接口 | 新建直接授权契约；不能沿用历史角色接口注释作为事实 |
-| 前端 [endpoints.contract.test.ts](../../../../../../tsz/packages/api-client/src/endpoints.contract.test.ts) 第 69–73 行仍将角色与目录接口列为 PENDING；[admin.ts](../../../../../../tsz/packages/types/src/admin.ts) 第 72–75 行说明菜单数组目前是全量占位数据 | 更新类型、真实消费者和契约测试；目录落地后从 PENDING 移除对应项，不扩大白名单来绕过不一致 |
+| 前端将角色与目录接口列为 PENDING，菜单数组是全量占位数据。 [endpoints.contract.test.ts](https://github.com/LonelyFellas/tsz/blob/1e8030b13ea534418c949a18840085cd4ff4b38a/packages/api-client/src/endpoints.contract.test.ts#L69-L73) · [admin.ts](https://github.com/LonelyFellas/tsz/blob/1e8030b13ea534418c949a18840085cd4ff4b38a/packages/types/src/admin.ts#L72-L75) | 更新类型、真实消费者和契约测试；目录落地后从 PENDING 移除对应项，不扩大白名单来绕过不一致 |
 | [teacher_certification/handler.rs](../../../src/teacher_certification/handler.rs) 已按用户身份读取本人申请，管理审核则要求超管 | C 端归属控制可复用；若开放普通管理员审核，应明确增加审核权限，而不是取消管理身份检查 |
 
 ## 3. 权限定义与演进

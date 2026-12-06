@@ -21,7 +21,9 @@
 | Asia/Shanghai 04:00 为任务和奖励业务日边界 | 金币与短测次数预算沿用该日界线；记忆间隔按真实时间计算 |
 | 严格响应校验会拒绝未知字段 | 新能力使用独立响应，不向旧 LearningRun/Receipt 等直接加字段 |
 
-证据：[候选单元与版本](../../../src/learning_tasks/question.rs:15)、[首次作答与完成](../../../src/learning_tasks/service.rs:465)、[奖励去重](../../../src/learning_tasks/rewards.rs:33)、[钱包恢复后的再结算](../../../src/learning_tasks/rewards.rs:63)、[邀请结算依赖](../../../src/invitations/service.rs:82)。前端现行产品口径见 [每日奖励](https://github.com/LonelyFellas/tsz/blob/main/docs/features/coins-system/daily-login-reward.md#规则与边界)。
+后端架构审查以 `feb67318` 的实现为依据。 [候选单元与版本](https://github.com/LonelyFellas/tsz-rust/blob/feb67318cd0a1516e2defe2abfb9704e32c40505/src/learning_tasks/question.rs#L15) · [首次作答与完成](https://github.com/LonelyFellas/tsz-rust/blob/feb67318cd0a1516e2defe2abfb9704e32c40505/src/learning_tasks/service.rs#L465) · [奖励去重](https://github.com/LonelyFellas/tsz-rust/blob/feb67318cd0a1516e2defe2abfb9704e32c40505/src/learning_tasks/rewards.rs#L33) · [钱包恢复后的再结算](https://github.com/LonelyFellas/tsz-rust/blob/feb67318cd0a1516e2defe2abfb9704e32c40505/src/learning_tasks/rewards.rs#L63) · [邀请结算依赖](https://github.com/LonelyFellas/tsz-rust/blob/feb67318cd0a1516e2defe2abfb9704e32c40505/src/invitations/service.rs#L82)
+
+前端产品口径见 [每日奖励](https://github.com/LonelyFellas/tsz/blob/main/docs/features/coins-system/daily-login-reward.md#规则与边界)。
 
 **2. 三种事实分开维护**
 

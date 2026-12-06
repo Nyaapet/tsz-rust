@@ -1,16 +1,16 @@
 # TSZ 配套发布
 
 仅在 API、运行开关或迁移使前后端需要配套交付时使用。纯单组件改动继续现有 ship/deploy，不强制制造跨仓发布。涉及 Agent 委托协议时，把该服务作为独立生产者/消费者加入相同版本与兼容证据；只处理实际受影响组件。
-复用主任务的对话或已有交付记录，两仓 PR 引用同一份兼容与发布依据，不为每次发布新建仓库文档或再次确认已有同范围授权。
+复用主任务的对话或已有交付记录，各仓 PR 引用同一份兼容与发布依据，不为每次发布新建仓库文档或再次确认已有同范围授权。
 
 ## 确定候选版本
 
 在主记录中补齐实际涉及的 web、admin、api、agent：组件、候选仓库 SHA、PR/目标分支、契约来源、CI run/attempt、当前部署 manifest、下一步；已有字段直接复用，不另建配套状态表。
 准备阶段拿不到线上来源就标为未知；不能把候选版本或历史验收记录填成现网版本。
 
-- 前后端均先 fetch，从最新 origin/main 创建独立任务分支和 worktree，通过 PR 进入 main；任务分支提交不等于可部署，仍须满足各仓 main CI 与部署门禁。
-- 两仓 SHA 各自独立。前端还要区分 web/admin 的实际部署版本，只更新一个组件时不能把另一个也记为已发。
-- 复用前端 `deploy/provenance.mjs`、后端 `ops/release_artifact_manifest.py` 与 `ops/deployment_manifest.py` 的原生来源证据；不发明第二套 manifest。
+- 各参与仓先 fetch，从最新 origin/main 创建独立任务分支和 worktree，通过 PR 进入 main。部署须满足目标仓的 main CI 和组件发布门禁。
+- Web 来自 `tsz`，Admin 来自 `tsz-admin`。分别记录实际部署的仓库、SHA、制品和版本。若 Admin 依赖共享契约变动，还要记录 `tsz` 发布的共享包版本和 Admin 锁文件，区分共享包更新、Web 发布和 Admin 发布。
+- 复用各前端仓的 `deploy/provenance.mjs`、后端 `ops/release_artifact_manifest.py` 与 `ops/deployment_manifest.py` 的原生来源证据。
 - 后端记录新增 migration、必要开关及其默认值；前端记录 CI 发布包 ID、生产 attempt、包摘要及 build 时生效的代理/功能开关。部署只消费匹配设置的 CI 包，不重新构建。仅检查本次依赖，不自动开启所有功能。
 - 配套批次在写服务器前固定各组件候选与预期当前版本；制品准备可并行，远端共享 nginx、发布事务与数据库操作继续受锁串行。`tshb-test` 无安全过渡组合时可采用已批准的短维护窗口，先停止相关写入口，整组验收后再开放；不默认关闭共享服务。
 - 普通兼容 API 发布只记录独立备份状态与告警，不临时下载整库；数据格式变化、迁移或破坏性任务仍按后端数据保护规则执行。
@@ -33,8 +33,8 @@
 
 - 同版本、配置、schema/数据条件下已有效的兼容、真实联调与组件验收证据共享，只补缺项或变化；各仓 deploy 规定的执行时门禁仍须运行，历史记录不能代替当前 main/CI/锁与来源核验。
 - 先完成已授权的代码、契约、测试和可审查清单；缺少外部动作授权时，此处就是交付终点。沿用会话中已有的同范围授权，不按仓库反复问相同许可。
-- 前后端部署分别读取目标 checkout 的 `.agents/skills/deploy/SKILL.md`。后端统一使用精确候选的 `ops/deploy_test.py` 控制器；执行者按后端 AGENTS.md 区分宿主，不在此维护第二套 runner 或远端命令规则。
-- 两仓现有 deploy 均要求 GitHub 当前 main；这份清单不提供任意 SHA 部署能力。等待期间任一 main/CI run/attempt 变化，重新核对候选配对、兼容证据及该仓门禁，再继续；不传不存在的版本参数绕过检查。
+- Web 和 Rust 按目标 checkout 的 `.agents/skills/deploy/SKILL.md` 执行。Admin 按 `tsz-admin` 的 README 与 `.github/workflows/deploy-tshb-test.yml` 发布。Rust 使用精确候选的 `ops/deploy_test.py` 控制器，执行者按 AGENTS.md 区分宿主。
+- Web、Admin 和 Rust 的现行测试服部署均以各仓当前 GitHub main 为候选。等待期间已固定的 SHA 或 CI run/attempt 失效时，结束该组件对原候选的发布步骤并记录原因。有在途事务时按原 runbook 完成或恢复该事务。仅在已有授权覆盖新候选时重新选定，核对配对、兼容证据及该仓门禁后继续。
 - 保持组件级状态：待发布、已写入待验收、已验收、失败或未知。只在该组件 smoke 和 manifest verify 都通过后标为已验收。
 - 中途失败立即按对应 runbook 处理，记录已完成部分、实际版本及恢复限制。继续前读取当前 manifest/锁/state；已成功且来源未变的组件复用验收，不盲目重发整组。
 
