@@ -370,6 +370,7 @@ pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> a
         follow_along_speech,
         smart_lexicon_v3_flags: config.smart_lexicon_v3_flags,
         vocabulary_agent: crate::question_bank::worker::AgentConfig::from_env()?,
+        translation_reviewer: crate::learning_tasks::translation::Reviewer::from_env()?,
         opencode: crate::admin::opencode::OpenCodeConfig::from_env()?,
     };
 

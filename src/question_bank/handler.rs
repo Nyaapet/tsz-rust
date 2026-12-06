@@ -31,6 +31,10 @@ pub async fn capabilities(
     {
         question_types.push("follow_along".into());
     }
+    if state.translation_reviewer.is_some() && crate::learning_tasks::translation::capable(&headers)
+    {
+        question_types.push(crate::learning_tasks::translation::KIND.into());
+    }
     Json(LearningCapabilities {
         practice_features: super::learning::practice_config_capable(&headers).then(|| {
             let mut features = vec!["mixed_types_v1".into(), "resume_wordlist_v1".into()];

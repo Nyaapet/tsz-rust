@@ -54,6 +54,7 @@ pub(super) async fn preview(
         }
         return Ok(Some((
             LearningPlanPreview {
+                translation_count: None,
                 choice: None,
                 entry_count: items
                     .iter()

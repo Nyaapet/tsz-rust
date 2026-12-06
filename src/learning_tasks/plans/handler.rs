@@ -12,6 +12,7 @@ use axum::{
 fn present(mut plan: LearningPlan, headers: &HeaderMap) -> LearningPlan {
     if !crate::question_bank::learning::practice_config_capable(headers)
         && !mixed_follow_along_capable(headers)
+        && !translation::capable(headers)
     {
         plan.question_types = None;
     }
@@ -31,6 +32,22 @@ fn require_follow_along(
                 crate::error::ErrorCode::SpeechProviderUnavailable,
                 "语音评测暂不可用",
             ));
+        }
+    }
+    Ok(())
+}
+
+fn require_translation(
+    state: &AppState,
+    headers: &HeaderMap,
+    mode: Option<TranslationMode>,
+) -> Result<(), AppError> {
+    if mode.is_some() {
+        if !translation::capable(headers) {
+            return Err(conflict("请更新客户端后创建翻译任务"));
+        }
+        if state.translation_reviewer.is_none() {
+            return Err(conflict("翻译评估暂不可用"));
         }
     }
     Ok(())
@@ -74,6 +91,7 @@ pub async fn preview(
     ApiJson(input): ApiJson<PreviewLearningPlan>,
 ) -> Result<Json<LearningPlanPreview>, AppError> {
     require_follow_along(&state, &headers, input.follow_along_mode)?;
+    require_translation(&state, &headers, input.translation_mode)?;
     crate::question_bank::learning::require_strict(&headers, input.choice_policy.as_deref())?;
     crate::question_bank::learning::require_capability(&headers, input.question_type.as_deref())?;
     crate::question_bank::learning::require_wordlist_capability(
@@ -100,6 +118,7 @@ pub async fn create(
         ));
     }
     require_follow_along(&state, &headers, input.follow_along_mode)?;
+    require_translation(&state, &headers, input.translation_mode)?;
     crate::question_bank::learning::require_strict(&headers, input.choice_policy.as_deref())?;
     crate::question_bank::learning::require_capability(&headers, input.question_type.as_deref())?;
     crate::question_bank::learning::require_wordlist_capability(
@@ -144,7 +163,10 @@ pub async fn list(
         &unsupported,
         super::super::mastery::capable(&headers),
         choice::practice_config_capable(&headers),
-        mixed_follow_along_capable(&headers),
+        (
+            mixed_follow_along_capable(&headers),
+            translation::capable(&headers),
+        ),
     )
     .await?;
     page.items = page

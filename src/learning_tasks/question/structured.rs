@@ -83,7 +83,7 @@ impl MultiSelectSnapshot {
     }
 }
 
-pub(super) fn within_level(value: &str, limit: &str) -> bool {
+pub(in crate::learning_tasks) fn within_level(value: &str, limit: &str) -> bool {
     rank(value).zip(rank(limit)).is_some_and(|(v, l)| v <= l)
 }
 

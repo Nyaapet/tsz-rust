@@ -34,6 +34,7 @@ pub struct AppState {
     pub login_reward_enabled: bool,
     pub learning_memory_enabled: bool,
     pub(crate) handwriting: Option<Arc<crate::learning_tasks::handwriting::InkRecognizer>>,
+    pub(crate) translation_reviewer: Option<Arc<crate::learning_tasks::translation::Reviewer>>,
     pub object_storage: StorageRegistry,
     pub test_resources: Option<Arc<crate::test_resources::TestResourcesConfig>>,
     pub test_resource_purge_enabled: bool,
@@ -44,6 +45,32 @@ pub struct AppState {
 }
 
 impl AppState {
+    #[doc(hidden)]
+    pub fn with_go_translation_reviewer_for_test(mut self, endpoint: &str) -> Self {
+        self.translation_reviewer = Some(Arc::new(
+            crate::learning_tasks::translation::Reviewer::new_go_decision(
+                endpoint,
+                "gemini-decision-1".into(),
+                "go-decision-fixture-token".into(),
+            )
+            .expect("valid test Go Decision reviewer"),
+        ));
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn with_translation_reviewer_for_test(mut self, endpoint: &str) -> Self {
+        self.translation_reviewer = Some(Arc::new(
+            crate::learning_tasks::translation::Reviewer::new(
+                endpoint,
+                "translation-fixture".into(),
+                None,
+            )
+            .expect("valid test translation reviewer"),
+        ));
+        self
+    }
+
     #[doc(hidden)]
     pub fn surface_policy_store_for_test(&self) -> SurfacePolicyStore {
         SurfacePolicyStore::with_prefix(self.redis.clone(), self.surface_policy_prefix.clone())
@@ -110,6 +137,7 @@ impl AppState {
             login_reward_enabled: false,
             learning_memory_enabled: false,
             handwriting: None,
+            translation_reviewer: None,
             object_storage: StorageRegistry::empty(),
             test_resources: None,
             test_resource_purge_enabled: false,

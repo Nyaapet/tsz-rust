@@ -70,8 +70,7 @@ fn advance(
     } else {
         step
     };
-    let interval = [1, 3, 7, 14, 30][step as usize];
-    (days, Some(day), step, day + Duration::days(interval))
+    (days, Some(day), step, day + Duration::days(interval(step)))
 }
 pub async fn record(
     tx: &mut Tx<'_>,
@@ -108,16 +107,42 @@ pub async fn record(
 }
 /// An uncertain recognition can be tried again tomorrow without resetting prior confirmations.
 pub async fn defer_unconfirmed(tx: &mut Tx<'_>, q: &QuestionRow) -> Result<(), AppError> {
+    defer(tx, q, false).await
+}
+
+pub async fn schedule_assisted(tx: &mut Tx<'_>, q: &QuestionRow) -> Result<(), AppError> {
+    defer(tx, q, true).await
+}
+
+fn interval(step: i16) -> i64 {
+    [1, 3, 7, 14, 30][step as usize]
+}
+
+async fn defer(tx: &mut Tx<'_>, q: &QuestionRow, normal_interval: bool) -> Result<(), AppError> {
     let unit = q
         .cycle_unit_id
         .ok_or_else(|| conflict("练习缺少学习目标"))?;
     let day = business_window(now(tx).await?).0;
-    sqlx::query("UPDATE learning_cycle_units SET practice_next_day=$2::date+1,practice_last_day=$2 WHERE id=$1")
+    let step = if normal_interval {
+        sqlx::query_scalar::<_, i16>(
+            "SELECT practice_interval_step FROM learning_cycle_units WHERE id=$1 FOR UPDATE",
+        )
         .bind(unit)
-        .bind(day)
-        .execute(&mut **tx)
+        .fetch_one(&mut **tx)
         .await
-        .map_err(AppError::internal)?;
+        .map_err(AppError::internal)?
+    } else {
+        0
+    };
+    sqlx::query(
+        "UPDATE learning_cycle_units SET practice_next_day=$3,practice_last_day=$2 WHERE id=$1",
+    )
+    .bind(unit)
+    .bind(day)
+    .bind(day + Duration::days(interval(step)))
+    .execute(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
     Ok(())
 }
 

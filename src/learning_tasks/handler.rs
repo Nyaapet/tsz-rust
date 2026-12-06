@@ -30,6 +30,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/me/learning-runs/{id}/answers", post(answer))
         .route(
+            "/api/v1/me/learning-runs/{id}/questions/{question_id}/translation",
+            post(super::translation::submit).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
             "/api/v1/me/learning-runs/{id}/questions/{question_id}/handwriting",
             post(super::handwriting::recognize).layer(DefaultBodyLimit::max(192 * 1024)),
         )

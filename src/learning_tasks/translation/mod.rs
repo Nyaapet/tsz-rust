@@ -1,0 +1,238 @@
+//! Sentence translation uses the learning run for progress and settlement.
+mod go_decision;
+mod review;
+mod source;
+pub(crate) mod steps;
+
+pub(crate) use review::Reviewer;
+pub(super) use source::{candidates, rotate_review_examples};
+pub use steps::submit;
+
+use crate::lexicon_next::sentence_model::NextSentenceTranslationStyle;
+use axum::http::HeaderMap;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+pub(crate) const KIND: &str = "translation_zh_to_en";
+pub(super) const GRADING: &str = "sentence_translation_v1";
+
+pub(crate) fn capable(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-tsz-learning-capabilities")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.split(',').any(|item| item.trim() == "translation-v1"))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TranslationClue {
+    pub text: String,
+    pub style: NextSentenceTranslationStyle,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranslationExample {
+    pub sentence_id: Uuid,
+    pub clues: Vec<TranslationClue>,
+    pub reference: String,
+    pub exact_alternatives: Vec<String>,
+    pub target_word: String,
+    pub target_forms: Vec<String>,
+    pub part_of_speech: String,
+    pub sense_definition: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TranslationJudgment {
+    Correct,
+    NeedsWork,
+    Uncertain,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TranslationAssessment {
+    pub meaning: TranslationJudgment,
+    pub target_usage: TranslationJudgment,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub comment: Option<String>,
+}
+
+impl TranslationAssessment {
+    fn uncertain() -> Self {
+        Self {
+            meaning: TranslationJudgment::Uncertain,
+            target_usage: TranslationJudgment::Uncertain,
+            comment: None,
+        }
+    }
+
+    pub(super) fn independent_use(&self) -> bool {
+        self.meaning == TranslationJudgment::Correct
+            && self.target_usage == TranslationJudgment::Correct
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TranslationStage {
+    Answer,
+    Checking,
+    Rewrite,
+    Review,
+    Complete,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LearningTranslationQuestion {
+    pub clues: Vec<TranslationClue>,
+    pub stage: TranslationStage,
+    pub can_retry: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub target_word: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub part_of_speech: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub first_answer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub first_assessment: Option<TranslationAssessment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub rewrite_answer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub rewrite_assessment: Option<TranslationAssessment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub reference: Option<String>,
+}
+
+#[derive(Default, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LearningTranslationSummary {
+    pub question_count: i64,
+    pub meaning_correct_count: i64,
+    pub meaning_needs_work_count: i64,
+    pub skipped_count: i64,
+    pub uncertain_count: i64,
+    pub independent_count: i64,
+    pub assisted_count: i64,
+}
+
+const MAX_CHECKS: u8 = 2;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct TranslationProgress {
+    first: Option<Check>,
+    rewrite: Option<Check>,
+    requests: Vec<(Uuid, Vec<u8>)>,
+    completed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Check {
+    answer: String,
+    assessment: Option<TranslationAssessment>,
+    retryable: bool,
+    review_until: DateTime<Utc>,
+    review_id: Uuid,
+    attempts: u8,
+}
+
+impl Check {
+    fn pending(&self, now: DateTime<Utc>) -> bool {
+        self.assessment.is_none() && self.review_until > now
+    }
+
+    fn can_retry(&self, now: DateTime<Utc>) -> bool {
+        self.attempts < MAX_CHECKS
+            && !self.pending(now)
+            && (self.retryable || self.assessment.is_none())
+    }
+}
+
+impl TranslationProgress {
+    fn stage(&self, now: DateTime<Utc>) -> TranslationStage {
+        if self.completed {
+            return TranslationStage::Complete;
+        }
+        let Some(first) = &self.first else {
+            return TranslationStage::Answer;
+        };
+        let check = self.rewrite.as_ref().unwrap_or(first);
+        if check.pending(now) {
+            TranslationStage::Checking
+        } else if self.rewrite.is_none()
+            && first.assessment.as_ref().is_some_and(|a| {
+                a.meaning != TranslationJudgment::Uncertain && !a.independent_use()
+            })
+        {
+            TranslationStage::Rewrite
+        } else {
+            TranslationStage::Review
+        }
+    }
+
+    pub(super) fn view(
+        &self,
+        example: &TranslationExample,
+        now: DateTime<Utc>,
+    ) -> LearningTranslationQuestion {
+        let stage = self.stage(now);
+        let target_visible = matches!(
+            stage,
+            TranslationStage::Rewrite | TranslationStage::Complete
+        ) || self.rewrite.is_some();
+        let active_check = self.rewrite.as_ref().or(self.first.as_ref());
+        LearningTranslationQuestion {
+            clues: example.clues.clone(),
+            stage,
+            can_retry: stage == TranslationStage::Review
+                && active_check.is_some_and(|check| check.can_retry(now)),
+            target_word: target_visible.then(|| example.target_word.clone()),
+            part_of_speech: target_visible.then(|| example.part_of_speech.clone()),
+            first_answer: self.first.as_ref().map(|c| c.answer.clone()),
+            first_assessment: self.first.as_ref().and_then(|c| c.assessment.clone()),
+            rewrite_answer: self.rewrite.as_ref().map(|c| c.answer.clone()),
+            rewrite_assessment: self.rewrite.as_ref().and_then(|c| c.assessment.clone()),
+            reference: self.completed.then(|| example.reference.clone()),
+        }
+    }
+
+    pub(super) fn count(&self, summary: &mut LearningTranslationSummary) {
+        if !self.completed {
+            return;
+        }
+        match &self.first {
+            None => summary.skipped_count += 1,
+            Some(check) => {
+                let outcome = check.assessment.as_ref();
+                match outcome.map(|result| result.meaning) {
+                    Some(TranslationJudgment::Correct) => summary.meaning_correct_count += 1,
+                    Some(TranslationJudgment::NeedsWork) => summary.meaning_needs_work_count += 1,
+                    Some(TranslationJudgment::Uncertain) | None => summary.uncertain_count += 1,
+                }
+                if outcome.is_some_and(TranslationAssessment::independent_use) {
+                    summary.independent_count += 1;
+                }
+            }
+        }
+        if self
+            .rewrite
+            .as_ref()
+            .and_then(|c| c.assessment.as_ref())
+            .is_some_and(TranslationAssessment::independent_use)
+        {
+            summary.assisted_count += 1;
+        }
+    }
+}

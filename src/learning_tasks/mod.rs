@@ -12,3 +12,4 @@ pub mod plans;
 pub(crate) mod mastery;
 
 pub mod audio;
+pub(crate) mod translation;

@@ -162,6 +162,9 @@ pub async fn run(tx: &mut Tx<'_>, auth: &AuthUser, id: Uuid) -> Result<RunRow, A
 }
 #[derive(sqlx::FromRow)]
 pub struct QuestionRow {
+    #[sqlx(default)]
+    pub(crate) translation_progress:
+        Option<sqlx::types::Json<super::translation::TranslationProgress>>,
     // Cycle-unit projections have no per-attempt hint event.
     #[sqlx(default)]
     pub spelling_hint_seen: bool,
@@ -185,7 +188,7 @@ pub async fn questions(tx: &mut Tx<'_>, id: Uuid) -> Result<Vec<QuestionRow>, Ap
     sqlx::query_as(
         "SELECT id, position, source_wordlist_id, source_membership_id, source_public_generation,
         entry_id, entry_archive_generation, publication_id, pos_id, sense_id, prompt_snapshot, answer_snapshot,
-        cycle_unit_id, practice_kind, custom_item_id,
+        cycle_unit_id, practice_kind, custom_item_id, translation_progress,
         EXISTS(SELECT FROM learning_question_spelling_hints h WHERE h.question_id=q.id) AS spelling_hint_seen
         FROM learning_questions q WHERE run_id=$1 ORDER BY position",
     )
@@ -508,7 +511,11 @@ impl SourceAccess {
         let entry_available = q
             .entry_id
             .and_then(|id| self.entries.get(&id))
-            .is_some_and(|p| Some(p.archive_generation) == q.entry_archive_generation);
+            .is_some_and(|p| {
+                Some(p.archive_generation) == q.entry_archive_generation
+                    && (q.answer_snapshot.get("translation").is_none()
+                        || (p.is_next && p.teaching_eligible))
+            });
         if let Some(generations) = self.grace.get(&q.source_wordlist_id) {
             // The wordlist and its membership may already be gone. Frozen question
             // snapshots remain sufficient for the in-flight run, but a borrowed
@@ -629,6 +636,14 @@ pub fn question_view(
         .follow_along
         .as_ref()
         .and_then(|prompt| super::follow_along::question_view(q, prompt, visible));
+    let translation = snapshot
+        .translation
+        .as_ref()
+        .filter(|_| visible)
+        .map(|example| match &q.translation_progress {
+            Some(progress) => progress.view(example, Utc::now()),
+            None => super::translation::TranslationProgress::default().view(example, Utc::now()),
+        });
     let feedback = a.filter(|_| visible).map(|a| LearningAnswerFeedback {
         follow_along_outcome: (a.grading_version == super::follow_along::GRADING_VERSION)
             .then_some(match a.submitted_answer.as_str() {
@@ -645,7 +660,9 @@ pub fn question_view(
         submitted_answer: a.submitted_answer.clone(),
         is_correct: a.is_correct,
         accepted_at: a.accepted_at,
-        accepted_answers: if let Some(multi) = &snapshot.multi_select {
+        accepted_answers: if let Some(example) = &snapshot.translation {
+            vec![example.reference.clone()]
+        } else if let Some(multi) = &snapshot.multi_select {
             multi
                 .options
                 .iter()
@@ -690,13 +707,19 @@ pub fn question_view(
         position: q.position,
         answered: a.is_some(),
         content_available: visible,
-        prompt: if visible && !spoken && meaning_choice.is_none() && multi_select.is_none() {
+        prompt: if visible
+            && translation.is_none()
+            && !spoken
+            && meaning_choice.is_none()
+            && multi_select.is_none()
+        {
             Some(serde_json::from_value(q.prompt_snapshot.clone()).map_err(AppError::internal)?)
         } else {
             None
         },
         meaning_choice,
         multi_select,
+        translation,
         feedback,
     })
 }
@@ -754,7 +777,19 @@ pub async fn run_view(
         .await
         .map_err(AppError::internal)?;
     let state = effective_run_state(row, qs, access, time);
+    let mut translations = super::translation::LearningTranslationSummary::default();
+    for q in qs
+        .iter()
+        .filter(|q| q.answer_snapshot.get("translation").is_some())
+    {
+        translations.question_count += 1;
+        if let Some(progress) = &q.translation_progress {
+            progress.count(&mut translations);
+        }
+    }
+    let translation_summary = (translations.question_count > 0).then_some(translations);
     Ok(LearningRun {
+        translation_summary,
         practice_mode: row.practice_mode.clone(),
         id: row.id,
         task_id: row.task_id,

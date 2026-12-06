@@ -1,10 +1,35 @@
 mod account_deletion_support;
 mod learning_tasks_support;
+#[path = "learning_runs_handler/translation.rs"]
+mod translation;
 mod wordlists_support;
 use account_deletion_support::call;
 use learning_tasks_support::*;
 use serde_json::Value;
 use sqlx::PgPool;
+
+#[sqlx::test]
+async fn translation_preview_recognizes_the_mode_without_advertising_an_unconfigured_reviewer(
+    pool: PgPool,
+) {
+    let (state, auth, list) = setup(&pool).await;
+    let (status, body) = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        serde_json::json!({
+            "task_type": "longterm",
+            "wordlist_ids": [list],
+            "daily_question_count": null,
+            "schedule": null,
+            "translation_mode": "only_v1"
+        }),
+    )
+    .await;
+    assert_eq!(status, 409, "{body}");
+}
+
 #[sqlx::test]
 async fn source_update_archive_and_deleted_source_receipt(pool: PgPool) {
     let (state, auth, _) = setup(&pool).await;
