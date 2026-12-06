@@ -6,7 +6,9 @@ import json
 import math
 from pathlib import Path
 import socketserver
+from string import digits
 import time
+from unicodedata import name
 
 import numpy as np
 import onnxruntime as ort
@@ -18,6 +20,7 @@ BOARD_HEIGHT = 256
 BOARD_PEN_WIDTH = BOARD_HEIGHT * 0.024
 MODEL_HEIGHT = 48
 MODEL_WIDTH = 320
+SPELLING_NON_LETTERS = frozenset(("", *digits, *" -'‘’ʼ‐‑‒–—−./,&+#!?"))
 
 
 def read_strokes(value):
@@ -74,10 +77,19 @@ def render_ink(strokes):
     return image
 
 
+def is_latin_letter(label):
+    return len(label) == 1 and label.isalpha() and name(label, "").startswith("LATIN ")
+
+
 def decode(scores, labels):
-    choices = scores.argmax(axis=1)
-    return "".join(labels[index] for i, index in enumerate(choices)
+    allowed = np.array([
+        index for index, label in enumerate(labels)
+        if label in SPELLING_NON_LETTERS or is_latin_letter(label)
+    ])
+    choices = allowed[scores[:, allowed].argmax(axis=1)]
+    text = "".join(labels[index] for i, index in enumerate(choices)
                    if index and (i == 0 or choices[i - 1] != index))
+    return text if any(map(is_latin_letter, text)) else ""
 
 
 def model_input(image):

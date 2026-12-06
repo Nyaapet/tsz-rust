@@ -1,14 +1,14 @@
 # 自托管手写识别
 
-PaddleOCR 是手写识别的唯一工作进程，接收包含笔迹坐标的单行 JSON 请求。Rust 只发送笔迹坐标和相对时间，不发送题目或标准答案。工作进程将整词绘制成单张图并做字符级 CTC 解码。识别结果仍由学生核对后提交。
+PaddleOCR 是手写识别的唯一工作进程，接收包含笔迹坐标的单行 JSON 请求。Rust 只发送笔迹坐标和相对时间，不发送题目或标准答案。工作进程将整词绘制成单张图并做字符级 CTC 解码。解码允许拉丁字母（含重音字母）、数字和拼写常用符号，要求结果至少含一个拉丁字母。无候选时返回空文本，识别结果仍由学生核对后提交。
 
 模型是 PaddlePaddle 的 PP-OCRv6 medium recognition，ONNX 转换件来自 [RapidOCR v3.10.0](https://github.com/RapidAI/RapidOCR/blob/main/python/MODEL_LICENSES.md)，采用 Apache-2.0 许可。镜像构建和启动各核对一次模型摘要。运行只需要 CPU。
 
-在开发机或 CI 构建 Linux x86_64 镜像。保留镜像摘要并将同一镜像导入服务主机。
+在开发机或 CI 为每次发布使用新标签构建 Linux x86_64 镜像。保留镜像摘要并将同一镜像导入服务主机。
 
 ```bash
 docker buildx build --platform linux/amd64 --load \
-  --tag tsz-handwriting-paddleocr:v6-medium-20261206-r2 ops/handwriting-paddleocr
+  --tag tsz-handwriting-paddleocr:v6-medium-english-spelling-r1 ops/handwriting-paddleocr
 ```
 
 在部署主机创建独立的 `tsz-paddleocr-private` Docker 网桥。容器用非 root 用户、只读根目录、无 Linux capabilities 运行，并将 `18767` 仅发布到主机回环地址。用 `--restart unless-stopped` 保持重启恢复。
@@ -19,7 +19,7 @@ docker run -d --name tsz-handwriting-paddleocr --restart unless-stopped \
   --network tsz-paddleocr-private --publish 127.0.0.1:18767:18767 \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   --cpus 3 --memory 1g --pids-limit 64 \
-  tsz-handwriting-paddleocr:v6-medium-20261206-r2 --bind 0.0.0.0
+  tsz-handwriting-paddleocr:v6-medium-english-spelling-r1 --bind 0.0.0.0
 python3 ops/handwriting-paddleocr/smoke.py
 ```
 
