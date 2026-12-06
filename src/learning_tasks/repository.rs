@@ -630,8 +630,7 @@ pub fn question_view(
         .as_ref()
         .and_then(|prompt| super::follow_along::question_view(q, prompt, visible));
     let feedback = a.filter(|_| visible).map(|a| LearningAnswerFeedback {
-        follow_along_outcome: (a.grading_version
-            == crate::speech::follow_along::ASSESSMENT_VERSION)
+        follow_along_outcome: (a.grading_version == super::follow_along::GRADING_VERSION)
             .then_some(match a.submitted_answer.as_str() {
                 "confirmed" => LearningFollowAlongOutcome::Confirmed,
                 "uncertain" => LearningFollowAlongOutcome::Uncertain,

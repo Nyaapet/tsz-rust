@@ -16,8 +16,8 @@ const WAV_HEADER_BYTES: usize = 44;
 const SAMPLE_RATE: usize = 16_000;
 const PCM_BYTES_PER_SECOND: usize = SAMPLE_RATE * 2;
 pub const MAX_WAV_BYTES: usize = WAV_HEADER_BYTES + 6 * PCM_BYTES_PER_SECOND;
-/// Persisted with each result. Bump when changing the assessment decision.
-pub const ASSESSMENT_VERSION: &str = "azure_word_follow_along_v1";
+/// Persisted with each assessment attempt. Bump when changing the assessment decision.
+pub const ASSESSMENT_VERSION: &str = "azure_word_follow_along_v2";
 const FRAME_BYTES: usize = PCM_BYTES_PER_SECOND / 100;
 const PRE_ROLL_FRAMES: usize = 18;
 // 10 ms of PCM at approximately -50 dBFS RMS.
@@ -261,9 +261,6 @@ struct Hypothesis {
     lexical: Option<String>,
     display: Option<String>,
     confidence: Option<f64>,
-    pronunciation_assessment: Option<Metrics>,
-    #[serde(flatten)]
-    metrics: Metrics,
     #[serde(default)]
     words: Vec<WordEvidence>,
 }
@@ -272,23 +269,14 @@ struct Hypothesis {
 #[serde(rename_all = "PascalCase")]
 struct WordEvidence {
     word: Option<String>,
-    pronunciation_assessment: Option<Metrics>,
-    #[serde(flatten)]
-    metrics: Metrics,
+    pronunciation_assessment: Option<WordAssessment>,
+    error_type: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
-struct Metrics {
-    accuracy_score: Option<f64>,
+struct WordAssessment {
     error_type: Option<String>,
-}
-
-impl Metrics {
-    fn has_accuracy_score(&self) -> bool {
-        self.accuracy_score
-            .is_some_and(|score| (0.0..=100.0).contains(&score))
-    }
 }
 
 impl AzureResult {
@@ -348,25 +336,19 @@ fn decide(word: &str, plain: &AzureResult, scored: &AzureResult) -> AssessmentOu
     let Some(best) = scored.nbest.first() else {
         return AssessmentOutcome::Uncertain;
     };
-    let score = best
-        .pronunciation_assessment
-        .as_ref()
-        .unwrap_or(&best.metrics);
     let has_target_evidence = best.words.iter().any(|entry| {
-        let metrics = entry
+        let error_type = entry
             .pronunciation_assessment
             .as_ref()
-            .unwrap_or(&entry.metrics);
-        matches!(
-            metrics.error_type.as_deref(),
-            Some("None" | "Mispronunciation")
-        ) && metrics.has_accuracy_score()
+            .and_then(|assessment| assessment.error_type.as_deref())
+            .or(entry.error_type.as_deref());
+        matches!(error_type, Some("None" | "Mispronunciation"))
             && entry
                 .word
                 .as_deref()
                 .is_some_and(|word| normalize_word(word) == target)
     });
-    if score.has_accuracy_score() && has_target_evidence {
+    if has_target_evidence {
         AssessmentOutcome::Confirmed
     } else {
         AssessmentOutcome::Uncertain
@@ -466,7 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn confirms_agreed_spelling_variant_with_valid_word_score() {
+    fn confirms_agreed_spelling_variant() {
         let scored = scored_result(json!([{
             "Word": "center",
             "AccuracyScore": 51,
@@ -479,17 +461,53 @@ mod tests {
     }
 
     #[test]
-    fn very_weak_transcription_is_unconfirmed_even_if_reference_agrees() {
+    fn pronunciation_scores_do_not_affect_word_confirmation() {
+        let words = json!([{"Word": "center", "ErrorType": "Mispronunciation"}]);
+        let scored = json!({
+            "RecognitionStatus": "Success",
+            "NBest": [{"Lexical": "center", "Words": words}]
+        });
+        assert_eq!(
+            outcome(plain_result("center"), scored.clone()),
+            AssessmentOutcome::Confirmed,
+            "scores are optional"
+        );
+
+        for score in [json!(0), json!(100), json!(101), json!("unavailable")] {
+            let mut scored = scored.clone();
+            scored["NBest"][0]["AccuracyScore"] = score.clone();
+            scored["NBest"][0]["PronunciationAssessment"] =
+                json!({"AccuracyScore": score.clone(), "PronScore": score.clone()});
+            scored["NBest"][0]["Words"][0]["PronunciationAssessment"] =
+                json!({"AccuracyScore": score.clone(), "ErrorType": "Mispronunciation"});
+            assert_eq!(
+                outcome(plain_result("center"), scored),
+                AssessmentOutcome::Confirmed,
+                "ignored pronunciation score: {score}"
+            );
+        }
+
+        let mut scored = scored;
+        scored["NBest"][0]["Words"][0]["PronunciationAssessment"] = json!({"AccuracyScore": 51});
+        assert_eq!(
+            outcome(plain_result("center"), scored),
+            AssessmentOutcome::Confirmed,
+            "a nested score does not override flat word evidence"
+        );
+    }
+
+    #[test]
+    fn transcription_below_point_ten_is_unconfirmed_even_if_reference_agrees() {
         let mut plain = plain_result("center");
         let scored = scored_result(json!([{
             "Word": "center", "AccuracyScore": 98, "ErrorType": "None"
         }]));
-        plain["NBest"][0]["Confidence"] = json!(0.06);
+        plain["NBest"][0]["Confidence"] = json!(0.099_794);
         assert_eq!(
             outcome(plain.clone(), scored.clone()),
             AssessmentOutcome::Uncertain
         );
-        plain["NBest"][0]["Confidence"] = json!(0.18);
+        plain["NBest"][0]["Confidence"] = json!(0.10);
         assert_eq!(outcome(plain, scored), AssessmentOutcome::Confirmed);
     }
 
@@ -515,8 +533,8 @@ mod tests {
     fn missing_invalid_or_nonmatching_word_evidence_cannot_confirm() {
         for words in [
             json!([]),
-            json!([{"Word": "center", "ErrorType": "None"}]),
-            json!([{"Word": "center", "AccuracyScore": 101, "ErrorType": "None"}]),
+            json!([{"Word": "center", "AccuracyScore": 100}]),
+            json!([{"Word": "center", "AccuracyScore": 100, "ErrorType": "Insertion"}]),
             json!([{"Word": "center", "AccuracyScore": 94, "ErrorType": "Omission"}]),
             json!([{"Word": "sender", "AccuracyScore": 94, "ErrorType": "None"}]),
         ] {
