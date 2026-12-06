@@ -20,7 +20,15 @@ async fn disabled_practice_is_reported_only_for_an_accessible_wordlist(pool: PgP
     assert_eq!(status, 200, "{body}");
     assert_eq!(body, json!({"available":false,"eligible_count":0}));
 
+    let entry = format!("{path}/entry");
+    let (status, body) = call(&state, &owner, "GET", &entry, Value::Null).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, json!({"available":false}));
     let (_, other, _) = setup(&pool).await;
+    assert_eq!(
+        call(&state, &other, "GET", &entry, Value::Null).await.0,
+        404
+    );
     assert_eq!(call(&state, &other, "GET", &path, Value::Null).await.0, 404);
 }
 
@@ -43,6 +51,29 @@ use tsz_rust::{
 async fn only_current_uncanceled_assessments_can_advance_once(pool: PgPool) {
     let (state, learner, list, entries, keys) = equipped(&pool).await;
     let list_path = format!("/api/v1/me/wordlists/{list}/follow-along");
+    // A detail-page entry check must stay independent of the candidate projection.
+    let mut holding = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE wordlist_items IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *holding)
+        .await
+        .unwrap();
+    let entry = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        call(
+            &state,
+            &learner,
+            "GET",
+            &format!("{list_path}/entry"),
+            Value::Null,
+        ),
+    )
+    .await
+    .expect("entry check should not read wordlist items");
+    assert_eq!(
+        entry,
+        (axum::http::StatusCode::OK, json!({"available":true}))
+    );
+    holding.rollback().await.unwrap();
     let availability = call(&state, &learner, "GET", &list_path, Value::Null).await;
     assert_eq!(
         availability,
@@ -459,9 +490,22 @@ async fn next_practice_reaches_words_past_the_first_ten(pool: PgPool) {
     assert_eq!(status, 200, "{second}");
     assert_eq!(second["current_question"]["word"], "tamarack");
     assert_eq!(second["total_count"], 10);
+    let finish_path = format!(
+        "/api/v1/me/follow-along-runs/{}/finish",
+        second["id"].as_str().unwrap()
+    );
+    assert_eq!(
+        call(&state, &learner, "POST", &finish_path, start())
+            .await
+            .0,
+        200
+    );
+    let (status, resumed) = call(&state, &learner, "POST", &list_path, start()).await;
+    assert_eq!(status, 200, "{resumed}");
+    assert_eq!(resumed["current_question"]["word"], "tamarack");
     let (status, wrapped) = call(&state, &learner, "POST", &format!(
-        "/api/v1/me/follow-along-runs/{}/advance", second["id"].as_str().unwrap()
-    ), json!({"operation_id":Uuid::now_v7(),"question_id":second["current_question"]["id"],"attempt_id":null})).await;
+        "/api/v1/me/follow-along-runs/{}/advance", resumed["id"].as_str().unwrap()
+    ), json!({"operation_id":Uuid::now_v7(),"question_id":resumed["current_question"]["id"],"attempt_id":null})).await;
     assert_eq!(status, 200, "{wrapped}");
     assert_eq!(wrapped["current_question"]["word"], "apple");
 }

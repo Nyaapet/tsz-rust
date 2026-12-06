@@ -169,16 +169,38 @@ async fn locale(tx: &mut Tx<'_>, auth: &AuthUser) -> Result<FollowAlongLocale, A
     })
 }
 
+async fn preview_locale(
+    tx: &mut Tx<'_>,
+    auth: &AuthUser,
+    wordlist: Uuid,
+) -> Result<FollowAlongLocale, AppError> {
+    let locale = locale(tx, auth).await?;
+    source::list_generation(tx, auth.subject, wordlist, false)
+        .await?
+        .ok_or_else(unavailable_list)?;
+    Ok(locale)
+}
+
+pub async fn entry(
+    state: &AppState,
+    auth: &AuthUser,
+    wordlist: Uuid,
+) -> Result<FollowAlongEntry, AppError> {
+    let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
+    preview_locale(&mut tx, auth, wordlist).await?;
+    tx.commit().await.map_err(AppError::internal)?;
+    Ok(FollowAlongEntry {
+        available: state.follow_along_speech.is_some(),
+    })
+}
+
 pub async fn availability(
     state: &AppState,
     auth: &AuthUser,
     wordlist: Uuid,
 ) -> Result<FollowAlongAvailability, AppError> {
     let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
-    let locale = locale(&mut tx, auth).await?;
-    source::list_generation(&mut tx, auth.subject, wordlist, false)
-        .await?
-        .ok_or_else(unavailable_list)?;
+    let locale = preview_locale(&mut tx, auth, wordlist).await?;
     let available = state.follow_along_speech.is_some();
     let eligible_count = if available {
         let active_count: Option<i32> = sqlx::query_scalar(
@@ -201,10 +223,7 @@ pub async fn availability(
         0
     };
     // A preview does not hold account or list locks while projecting the candidates.
-    learner(&mut tx, auth).await?;
-    source::list_generation(&mut tx, auth.subject, wordlist, false)
-        .await?
-        .ok_or_else(unavailable_list)?;
+    preview_locale(&mut tx, auth, wordlist).await?;
     tx.commit().await.map_err(AppError::internal)?;
     Ok(FollowAlongAvailability {
         available,

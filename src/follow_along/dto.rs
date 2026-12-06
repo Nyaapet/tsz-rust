@@ -5,6 +5,12 @@ use uuid::Uuid;
 
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+pub struct FollowAlongEntry {
+    pub available: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct FollowAlongAvailability {
     pub available: bool,
     pub eligible_count: i32,
