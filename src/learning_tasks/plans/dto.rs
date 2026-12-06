@@ -106,6 +106,8 @@ impl CreateLearningPlan {
 #[serde(rename_all = "snake_case")]
 pub enum ChoiceUnavailableReason {
     TargetIneligible,
+    MissingStructure,
+    InsufficientCorrectOptions,
     EvidenceIncomplete,
     TargetUnaligned,
     InsufficientDistractors,

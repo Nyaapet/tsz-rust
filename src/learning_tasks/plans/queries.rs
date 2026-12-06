@@ -20,7 +20,11 @@ pub(super) async fn summarize(
 ) -> Result<LearningCycle, AppError> {
     let refs: Vec<_> = rows.iter().map(|u| &u.question).collect();
     let access = sources_for_units(tx, auth, &t.wordlist_ids, &refs).await?;
-    let mastery = meta(tx, t.id).await?.generation_policy == mastery::MODE;
+    let plan_meta = meta(tx, t.id).await?;
+    let mastery = plan_meta.generation_policy == mastery::MODE;
+    let replacements =
+        super::replacement_options(tx, t, c, plan_meta.choice_policy.as_deref(), rows, &access)
+            .await?;
     let mut available = 0;
     // Only an active, unexpired run may lend its deletion grace to its own units.
     let time = now(tx).await?;
@@ -42,7 +46,8 @@ pub(super) async fn summarize(
             u.covered_answer_id.is_none()
         }
     }) {
-        if access.can_practice(&u.question)
+        if replacements.contains_key(&u.question.id)
+            || access.can_practice(&u.question)
             || grace.as_ref().is_some_and(|(qs, a)| {
                 qs.iter()
                     .any(|q| q.cycle_unit_id == Some(u.question.id) && a.can_practice(q))
@@ -159,12 +164,22 @@ pub async fn detail(pool: &PgPool, auth: &AuthUser, id: Uuid) -> Result<Learning
         let rows = units(&mut tx, c.id).await?;
         let refs: Vec<_> = rows.iter().map(|u| &u.question).collect();
         let access = sources_for_units(&mut tx, auth, &lists, &refs).await?;
-        let ids = mastery::eligible(&mut tx, c.id, day).await?;
+        let replacements =
+            super::replacement_options(&mut tx, &t, c, m.choice_policy.as_deref(), &rows, &access)
+                .await?;
+        let ids =
+            if t.question_type.as_deref() == Some(crate::question_bank::learning::MULTI_SELECT) {
+                mastery::eligible_structured(&mut tx, c.id, day).await?
+            } else {
+                mastery::eligible(&mut tx, c.id, day).await?
+            };
         let available = ids
             .iter()
             .filter(|id| {
-                rows.iter()
-                    .any(|u| u.question.id == **id && access.can_practice(&u.question))
+                rows.iter().any(|u| {
+                    u.question.id == **id
+                        && (replacements.contains_key(id) || access.can_practice(&u.question))
+                })
             })
             .count() as i64;
         let active = current_run
@@ -210,9 +225,13 @@ pub async fn detail(pool: &PgPool, auth: &AuthUser, id: Uuid) -> Result<Learning
     } else if let Some(c) = cycle.as_ref() {
         let started = c.earliest_day <= day;
         let active = c.state == "active";
-        let done = current_run
-            .as_ref()
-            .is_some_and(|r| r.state == LearningRunState::Completed);
+        let grouped_longterm = t.question_type.as_deref()
+            == Some(crate::question_bank::learning::MULTI_SELECT)
+            && t.task_type == LearningTaskType::Longterm;
+        let done = !grouped_longterm
+            && current_run
+                .as_ref()
+                .is_some_and(|r| r.state == LearningRunState::Completed);
         if open && started && active && !done {
             if let Some(r) = current_run
                 .as_ref()
@@ -310,6 +329,16 @@ pub async fn detail(pool: &PgPool, auth: &AuthUser, id: Uuid) -> Result<Learning
                 .is_some_and(|c| c.generation_version == WORDLIST_GENERATION_VERSION));
     let mut question_types = if m.follow_along_mode.as_deref() == Some("only_v1") {
         vec![]
+    } else if kind == crate::question_bank::learning::MULTI_SELECT {
+        use crate::question_bank::learning as choice;
+        let mut kinds = vec![kind.into()];
+        if choice::multi_allows_single(m.choice_policy.as_deref()) {
+            kinds.push(choice::CHOICE_EN_TO_ZH.into());
+        }
+        if choice::multi_allows_spelling(m.choice_policy.as_deref()) {
+            kinds.push("spelling_zh_to_en".into());
+        }
+        kinds
     } else if mixed {
         vec!["spelling_zh_to_en".into(), kind.into()]
     } else {

@@ -117,6 +117,8 @@ pub async fn list(
     use crate::question_bank::learning as choice;
     let unsupported: Vec<_> = [
         (choice::CHOICE, choice::capable(&headers)),
+        (choice::MULTI_SELECT, choice::structured_capable(&headers)),
+        (choice::FORM_SPELLING, choice::structured_capable(&headers)),
         (
             choice::CHOICE_EN_TO_ZH,
             choice::meaning_choice_capable(&headers),

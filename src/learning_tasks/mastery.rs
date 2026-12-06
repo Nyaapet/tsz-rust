@@ -6,6 +6,10 @@ use serde::Serialize;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+mod structured;
+pub use structured::{eligible_structured, prepare_review};
+
+pub const SET_GRADING: &str = "meaning_set_v1";
 pub const MODE: &str = "mastery_v1";
 pub const UNKNOWN: &str = "不确定";
 pub fn capable(headers: &axum::http::HeaderMap) -> bool {
@@ -69,11 +73,34 @@ fn advance(
     let interval = [1, 3, 7, 14, 30][step as usize];
     (days, Some(day), step, day + Duration::days(interval))
 }
-pub async fn record(tx: &mut Tx<'_>, q: &QuestionRow, correct: bool) -> Result<(), AppError> {
+pub async fn record(
+    tx: &mut Tx<'_>,
+    q: &QuestionRow,
+    correct: bool,
+    structured: bool,
+) -> Result<(), AppError> {
     let unit = q
         .cycle_unit_id
         .ok_or_else(|| conflict("练习缺少学习目标"))?;
     let day = business_window(now(tx).await?).0;
+    if structured && q.practice_kind == "retry" {
+        // A second attempt immediately after feedback is useful practice but has no
+        // independent evidence about recall. The first answer already set tomorrow's due date.
+        return Ok(());
+    }
+    if q.spelling_hint_seen && correct {
+        // Keep the previous independent evidence and arrange an unassisted attempt tomorrow.
+        sqlx::query(
+            "UPDATE learning_cycle_units SET practice_next_day=$2,practice_last_day=$3 WHERE id=$1",
+        )
+        .bind(unit)
+        .bind(day + Duration::days(1))
+        .bind(day)
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+        return Ok(());
+    }
     let (days,last,step):(i16,Option<NaiveDate>,i16)=sqlx::query_as("SELECT practice_success_days,practice_last_success_day,practice_interval_step FROM learning_cycle_units WHERE id=$1 FOR UPDATE").bind(unit).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
     let (days, last, step, due) = advance(days, last, step, correct, day);
     sqlx::query("UPDATE learning_cycle_units SET practice_success_days=$2,practice_last_success_day=$3,practice_interval_step=$4,practice_next_day=$5,practice_last_day=$6 WHERE id=$1").bind(unit).bind(days).bind(last).bind(step).bind(due).bind(day).execute(&mut **tx).await.map_err(AppError::internal)?;
@@ -117,6 +144,21 @@ pub async fn retry(
                 .iter()
                 .map(|o| o.candidate.source.entry_id),
         );
+    }
+    if let Some(multi) = &mut answer.multi_select {
+        // Reusing an option is a new use of its *specific* reviewed publication.
+        // A still-active entry with a replacement publication cannot stand in for it.
+        let publications: std::collections::HashSet<_> = multi
+            .options
+            .iter()
+            .map(|o| o.source.publication_id)
+            .collect();
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM learning_source.current_publications WHERE is_next AND teaching_eligible AND publication_id=ANY($1)")
+            .bind(publications.iter().copied().collect::<Vec<_>>()).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
+        if count as usize != publications.len() {
+            return Ok(false);
+        }
+        multi.shuffle();
     }
     referenced.sort_unstable();
     referenced.dedup();

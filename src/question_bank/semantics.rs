@@ -219,10 +219,21 @@ impl Evidence {
         Ok(Self::from_senses(complete, senses))
     }
     pub fn context(&self, target: &QuestionCandidate) -> Option<Context> {
+        self.sense_context(target, &[])
+    }
+
+    /// Only approved translations tied to this exact sense can disambiguate its dictionary
+    /// reading. The whole-headword equivalents on QuestionCandidate serve exclusion only.
+    pub(crate) fn sense_context(
+        &self,
+        target: &QuestionCandidate,
+        equivalents: &[String],
+    ) -> Option<Context> {
         if !self.complete {
             return None;
         }
-        let target_atoms = atoms(&target.definition);
+        let mut target_atoms = atoms(&target.definition);
+        target_atoms.extend(equivalents.iter().flat_map(|t| atoms(t)));
         let mut matching: Vec<_> = self
             .senses
             .iter()
@@ -340,9 +351,19 @@ impl Evidence {
         candidate: &QuestionCandidate,
     ) -> Option<u16> {
         let c = self.context(candidate)?;
-        let direct = context.related.contains(&key_v1(&candidate.spelling))
+        context.quality(target, &c, candidate)
+    }
+}
+impl Context {
+    pub(crate) fn quality(
+        &self,
+        target: &QuestionCandidate,
+        c: &Context,
+        candidate: &QuestionCandidate,
+    ) -> Option<u16> {
+        let direct = self.related.contains(&key_v1(&candidate.spelling))
             || c.related.contains(&key_v1(&target.spelling));
-        let common = context.domains.intersection(&c.domains).count();
+        let common = self.domains.intersection(&c.domains).count();
         if !direct && common == 0 {
             return None;
         }
@@ -402,6 +423,20 @@ mod evidence_tests {
                 .collect(),
         )
     }
+    #[test]
+    fn scoped_equivalents_align_long_definitions_without_borrowing_other_senses() {
+        let mut target = candidate("germination", "种子或孢子开始生长并发育的过程。");
+        target.other_definitions = vec!["萌生".into()];
+        let ev = evidence(json!([
+            {"translations":["发芽"],"glosses":["beginning of plant growth"],"parents":["botany"]},
+            {"translations":["萌生"],"glosses":["origin of an idea"],"parents":["cognition"]}
+        ]));
+        assert!(ev.context(&target).is_none());
+        let ctx = ev.sense_context(&target, &["发芽".into()]).unwrap();
+        assert!(ctx.domains.contains("botany"));
+        assert!(!ctx.domains.contains("cognition"));
+    }
+
     #[test]
     fn semantic_siblings_qualify_while_spelling_neighbours_do_not() {
         let apple = candidate("apple", "苹果");

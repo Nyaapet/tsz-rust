@@ -2,7 +2,7 @@ mod algorithm;
 pub mod dto;
 pub mod handler;
 pub(crate) mod learning;
-mod semantics;
+pub(crate) mod semantics;
 pub(crate) mod source;
 pub mod worker;
 

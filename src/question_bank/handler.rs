@@ -14,6 +14,13 @@ pub async fn capabilities(
     if super::learning::meaning_choice_capable(&headers) {
         question_types.push(super::learning::CHOICE_EN_TO_ZH.into());
     }
+    let structured = super::learning::structured_capable(&headers);
+    if structured {
+        question_types.extend([
+            super::learning::MULTI_SELECT.into(),
+            super::learning::FORM_SPELLING.into(),
+        ]);
+    }
     let handwriting_supported =
         state.handwriting.is_some() && crate::learning_tasks::handwriting::supported(&headers);
     if handwriting_supported {
@@ -36,6 +43,12 @@ pub async fn capabilities(
             let mut policies = vec![super::learning::STRICT_POLICY.into()];
             if super::learning::practice_config_capable(&headers) {
                 policies.push(super::learning::MIXED_POLICY.into());
+            }
+            if structured {
+                policies.extend([
+                    super::learning::MULTI_SINGLE_POLICY.into(),
+                    super::learning::MULTI_SINGLE_SPELLING_POLICY.into(),
+                ]);
             }
             policies
         }),

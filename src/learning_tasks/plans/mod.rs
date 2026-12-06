@@ -60,6 +60,67 @@ async fn latest(tx: &mut Tx<'_>, id: Uuid) -> Result<CycleRow, AppError> {
 async fn units(tx: &mut Tx<'_>, id: Uuid) -> Result<Vec<Unit>, AppError> {
     sqlx::query_as("SELECT *,id AS cycle_unit_id,'new' AS practice_kind FROM learning_cycle_units WHERE cycle_id=$1 ORDER BY position").bind(id).fetch_all(&mut **tx).await.map_err(AppError::internal)
 }
+/// A withdrawn distractor invalidates the issued exercise. A later batch may
+/// use a new exercise over the exact same, still-authorized learning target.
+async fn replacement_options(
+    tx: &mut Tx<'_>,
+    task: &LearningTask,
+    cycle: &CycleRow,
+    policy: Option<&str>,
+    rows: &[Unit],
+    access: &SourceAccess,
+) -> Result<std::collections::HashMap<Uuid, Candidate>, AppError> {
+    use crate::question_bank::learning::MULTI_SELECT;
+    let mut result = std::collections::HashMap::new();
+    if task.question_type.as_deref() != Some(MULTI_SELECT) {
+        return Ok(result);
+    }
+    let stale: std::collections::HashMap<_, _> = rows
+        .iter()
+        .map(|u| &u.question)
+        .filter(|q| {
+            q.answer_snapshot
+                .get("multi_select")
+                .is_some_and(serde_json::Value::is_object)
+                && !access.available(q)
+        })
+        .filter_map(|q| {
+            let entry = q.entry_id?;
+            let current = access.new_learning_publication(&entry)?;
+            if Some(current.archive_generation) != q.entry_archive_generation
+                || access.members.get(&(q.source_wordlist_id, entry))
+                    != Some(&q.source_membership_id)
+                || !access
+                    .lists
+                    .get(&q.source_wordlist_id)
+                    .is_some_and(|(_, g)| *g == q.source_public_generation)
+            {
+                return None;
+            }
+            Some((
+                (entry, q.pos_id?, q.sense_id?, q.source_membership_id),
+                q.id,
+            ))
+        })
+        .collect();
+    if stale.is_empty() {
+        return Ok(result);
+    }
+    let settings =
+        serde_json::from_value(cycle.settings_snapshot.clone()).map_err(AppError::internal)?;
+    let pool =
+        service::candidates_for_sources(tx, access, &settings, Some(MULTI_SELECT), true, policy)
+            .await?;
+    for candidate in pool.candidates {
+        if let (Some(entry), Some(pos), Some(sense)) =
+            (candidate.entry_id, candidate.pos_id, candidate.sense_id)
+            && let Some(id) = stale.get(&(entry, pos, sense, candidate.source_membership_id))
+        {
+            result.insert(*id, candidate);
+        }
+    }
+    Ok(result)
+}
 fn schedule(m: &PlanMeta) -> Option<LearningSchedule> {
     m.start_date
         .zip(m.end_date)
@@ -94,15 +155,27 @@ fn validate(input: &PreviewLearningPlan) -> Result<(), AppError> {
     {
         return Err(invalid("纯跟读任务只能选择跟读题型"));
     }
-    if input.choice_policy.as_deref().is_some_and(|p| {
-        ![
-            crate::question_bank::learning::STRICT_POLICY,
-            crate::question_bank::learning::MIXED_POLICY,
-        ]
-        .contains(&p)
-            || !crate::question_bank::learning::is_choice(input.question_type.as_deref())
-    }) {
-        return Err(invalid("严格单选策略只适用于单选任务"));
+    use crate::question_bank::learning as choice;
+    let kind = input.question_type.as_deref();
+    let policy = input.choice_policy.as_deref();
+    let valid_policy = match kind {
+        Some(choice::MULTI_SELECT) => matches!(
+            policy,
+            Some(
+                choice::STRICT_POLICY
+                    | choice::MIXED_POLICY
+                    | choice::MULTI_SINGLE_POLICY
+                    | choice::MULTI_SINGLE_SPELLING_POLICY
+            )
+        ),
+        Some(choice::CHOICE | choice::CHOICE_EN_TO_ZH) => matches!(
+            policy,
+            None | Some(choice::STRICT_POLICY | choice::MIXED_POLICY)
+        ),
+        _ => policy.is_none(),
+    };
+    if !valid_policy {
+        return Err(invalid("题型与可用的回退策略不匹配"));
     }
     if input
         .practice_mode
@@ -122,6 +195,8 @@ fn validate(input: &PreviewLearningPlan) -> Result<(), AppError> {
             crate::question_bank::learning::CHOICE,
             crate::question_bank::learning::CHOICE_EN_TO_ZH,
             super::handwriting::KIND,
+            choice::MULTI_SELECT,
+            choice::FORM_SPELLING,
         ]
         .contains(&t)
     }) {
@@ -199,7 +274,10 @@ async fn preview_in(
         reasons.push("词表中没有符合当前口音的正式示范音，暂不能创建跟读任务".into());
     } else if count == 0 {
         reasons.push(
-            if crate::question_bank::learning::is_strict(input.choice_policy.as_deref())
+            if input.question_type.as_deref() == Some(crate::question_bank::learning::MULTI_SELECT)
+            {
+                "所选内容暂不可出所选题型，请查看不可用原因"
+            } else if crate::question_bank::learning::is_strict(input.choice_policy.as_deref())
                 && pool
                     .choice_preview
                     .as_ref()
@@ -279,7 +357,9 @@ async fn write_cycle(
     candidates: &[Candidate],
 ) -> Result<Uuid, AppError> {
     let id = Uuid::now_v7();
-    let choice = candidates.iter().any(|c| c.answer.choice.is_some());
+    let choice = candidates
+        .iter()
+        .any(|c| c.answer.choice.is_some() || c.answer.multi_select.is_some());
     sqlx::query("INSERT INTO learning_cycles(id,task_id,user_id,cycle_number,state,total_count,settings_snapshot,generation_version,grading_version,after_cycle_id,earliest_day) VALUES($1,$2,$3,$4,'active',$5,$6,$7,$8,$9,$10)").bind(id).bind(task_id).bind(auth.subject).bind(predecessor.map_or(1, |c| c.cycle_number+1)).bind(candidates.len() as i32).bind(serde_json::to_value(&preview.settings).map_err(AppError::internal)?).bind(WORDLIST_GENERATION_VERSION).bind(if choice {WORDLIST_GRADING_VERSION} else {GRADING_VERSION}).bind(predecessor.map(|c|c.id)).bind(earliest).execute(&mut **tx).await.map_err(AppError::internal)?;
     for (position, c) in candidates.iter().enumerate() {
         let mut answer = c.answer.clone();
@@ -365,7 +445,12 @@ pub async fn create(
     }
     if p.choice.as_ref().is_some_and(|c| c.unavailable_count > 0) && !input.accept_partial_choice {
         return Err(invalid(
-            "部分内容暂不可出单选，请核对预览并确认仅使用可用内容创建",
+            if input.question_type.as_deref() == Some(crate::question_bank::learning::MULTI_SELECT)
+            {
+                "部分内容暂不可出所选题型，请确认可用范围"
+            } else {
+                "部分内容暂不可出单选，请核对预览并确认仅使用可用内容创建"
+            },
         ));
     }
     if !p.can_create {
@@ -379,6 +464,8 @@ pub async fn create(
             .cloned()
             .map(|mut candidate| {
                 candidate.answer.choice = None;
+                candidate.answer.multi_select = None;
+                candidate.answer.multi_select_variants.clear();
                 candidate
             })
             .collect();
@@ -676,7 +763,11 @@ pub async fn cycle_create(
         && !input.accept_partial_choice
     {
         return Err(invalid(
-            "部分内容暂不可出单选，请确认仅使用可用内容开启新轮",
+            if t.question_type.as_deref() == Some(crate::question_bank::learning::MULTI_SELECT) {
+                "部分内容暂不可出所选题型，请确认可用范围"
+            } else {
+                "部分内容暂不可出单选，请确认仅使用可用内容开启新轮"
+            },
         ));
     }
     if !p.preview.can_create {
@@ -737,5 +828,33 @@ mod tests {
         assert_eq!(remaining_days(175, 100, 0), 2);
         assert_eq!(remaining_days(35, 100, 35), 1);
         assert_eq!(remaining_days(0, 100, 0), 0);
+    }
+}
+
+#[cfg(test)]
+mod structured_policy_tests {
+    use super::*;
+
+    #[test]
+    fn structured_plans_reject_an_implicit_or_unrelated_fallback_policy() {
+        let mut plan = PreviewLearningPlan {
+            choice_policy: Some("multi_single_v1".into()),
+            follow_along_mode: None,
+            practice_mode: None,
+            question_type: Some("multi_select_en_to_zh".into()),
+            task_type: LearningTaskType::Longterm,
+            wordlist_ids: vec![Uuid::now_v7()],
+            daily_question_count: None,
+            schedule: None,
+        };
+        assert!(validate(&plan).is_ok());
+        plan.choice_policy = None;
+        assert!(validate(&plan).is_err());
+        plan.question_type = Some("form_spelling_zh_to_en".into());
+        assert!(validate(&plan).is_ok());
+        plan.choice_policy = Some("multi_single_v1".into());
+        assert!(validate(&plan).is_err());
+        plan.question_type = Some("choice_en_to_zh".into());
+        assert!(validate(&plan).is_err());
     }
 }

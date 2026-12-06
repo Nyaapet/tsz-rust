@@ -21,6 +21,34 @@ use std::collections::HashSet;
 use uuid::Uuid;
 pub const STRICT_POLICY: &str = "strict_tiered_v1";
 pub const MIXED_POLICY: &str = "mixed_tiered_v1";
+pub const MULTI_SELECT: &str = "multi_select_en_to_zh";
+pub const FORM_SPELLING: &str = "form_spelling_zh_to_en";
+pub const MULTI_SINGLE_POLICY: &str = "multi_single_v1";
+pub const MULTI_SINGLE_SPELLING_POLICY: &str = "multi_single_spelling_v1";
+
+pub fn multi_allows_single(policy: Option<&str>) -> bool {
+    matches!(
+        policy,
+        Some(MULTI_SINGLE_POLICY | MULTI_SINGLE_SPELLING_POLICY)
+    )
+}
+pub fn multi_allows_spelling(policy: Option<&str>) -> bool {
+    matches!(policy, Some(MIXED_POLICY | MULTI_SINGLE_SPELLING_POLICY))
+}
+pub fn structured_capable(headers: &HeaderMap) -> bool {
+    meaning_choice_capable(headers)
+        && practice_config_capable(headers)
+        && strict_capable(headers)
+        && wordlist_capable(headers)
+        && headers
+            .get("x-tsz-learning-capabilities")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| {
+                value
+                    .split(',')
+                    .any(|token| token.trim() == "multi-select-v1")
+            })
+}
 pub fn practice_config_capable(headers: &HeaderMap) -> bool {
     headers
         .get("x-tsz-learning-capabilities")
@@ -38,7 +66,15 @@ pub fn strict_capable(headers: &HeaderMap) -> bool {
         .is_some_and(|v| v.split(',').any(|s| s.trim() == "strict-choice-v1"))
 }
 pub fn require_strict(headers: &HeaderMap, policy: Option<&str>) -> Result<(), AppError> {
-    if policy.is_some_and(|p| ![STRICT_POLICY, MIXED_POLICY].contains(&p)) {
+    if policy.is_some_and(|p| {
+        ![
+            STRICT_POLICY,
+            MIXED_POLICY,
+            MULTI_SINGLE_POLICY,
+            MULTI_SINGLE_SPELLING_POLICY,
+        ]
+        .contains(&p)
+    }) {
         return Err(super::invalid("单选策略无效"));
     }
     if policy.is_some() && !strict_capable(headers) {
@@ -52,7 +88,7 @@ pub fn require_strict(headers: &HeaderMap, policy: Option<&str>) -> Result<(), A
 pub const CHOICE: &str = "choice_zh_to_en";
 pub const CHOICE_EN_TO_ZH: &str = "choice_en_to_zh";
 pub fn is_choice(kind: Option<&str>) -> bool {
-    matches!(kind, Some(CHOICE | CHOICE_EN_TO_ZH))
+    matches!(kind, Some(CHOICE | CHOICE_EN_TO_ZH | MULTI_SELECT))
 }
 pub fn meaning_choice_capable(headers: &HeaderMap) -> bool {
     capable(headers)
@@ -110,11 +146,16 @@ pub fn require_capability(
             "spelling_zh_to_en",
             CHOICE,
             CHOICE_EN_TO_ZH,
+            MULTI_SELECT,
+            FORM_SPELLING,
             crate::learning_tasks::handwriting::KIND,
         ]
         .contains(&kind)
         {
             return Err(super::invalid("题型无效"));
+        }
+        if matches!(kind, FORM_SPELLING | MULTI_SELECT) && !structured_capable(headers) {
+            return Err(super::conflict("请更新客户端后使用此题型"));
         }
         if kind == crate::learning_tasks::handwriting::KIND
             && !crate::learning_tasks::handwriting::supported(headers)
@@ -142,7 +183,8 @@ pub async fn capability_guard(
     let handwriting = crate::learning_tasks::handwriting::supported(request.headers());
     let meaning_choice = meaning_choice_capable(request.headers());
     let follow_along = crate::learning_tasks::plans::mixed_follow_along_capable(request.headers());
-    if meaning_choice
+    let structured = structured_capable(request.headers());
+    if structured
         && mastery_capable
         && spelling_capable
         && strict
@@ -223,7 +265,8 @@ pub async fn capability_guard(
         return Err(super::conflict("此客户端不支持手写拼写，请更新后继续"));
     }
     if kind.as_ref().is_some_and(|(kind, _, mixed, _)| {
-        (kind == CHOICE_EN_TO_ZH && !meaning_choice)
+        (matches!(kind.as_str(), MULTI_SELECT | FORM_SPELLING) && !structured)
+            || (kind == CHOICE_EN_TO_ZH && !meaning_choice)
             || (is_choice(Some(kind))
                 && (!choice_capable
                     || ((*mixed
@@ -352,6 +395,7 @@ pub async fn materialize(
     settings: &LearningContext,
     spelling_fallback: bool,
     meaning_choice: bool,
+    structured: bool,
 ) -> Result<(), AppError> {
     let mut has_deferred = false;
     for unit in units {
@@ -391,7 +435,7 @@ pub async fn materialize(
             )
             .await?;
         let Some(content) = content else {
-            if !spelling_fallback {
+            if !spelling_fallback || (structured && !answer.form_spelling) {
                 return Err(super::conflict(
                     "当前词库没有足够可靠且不含已知歧义的干扰项，请检查来源后重试",
                 ));

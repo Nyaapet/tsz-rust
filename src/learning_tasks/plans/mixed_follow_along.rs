@@ -7,27 +7,38 @@ use crate::{
     },
     question_bank::learning as choice,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     FollowAlong,
     Choice,
+    MultiSelect,
     Spelling,
 }
 
 impl Kind {
     fn existing(unit: &Unit) -> Self {
         let snapshot = &unit.question.answer_snapshot;
-        if snapshot
-            .get("follow_along")
-            .is_some_and(serde_json::Value::is_object)
-        {
-            Self::FollowAlong
-        } else if snapshot
-            .get("choice")
-            .is_some_and(serde_json::Value::is_object)
-        {
+        [
+            ("follow_along", Self::FollowAlong),
+            ("multi_select", Self::MultiSelect),
+            ("choice", Self::Choice),
+        ]
+        .into_iter()
+        .find_map(|(key, kind)| {
+            snapshot
+                .get(key)
+                .is_some_and(serde_json::Value::is_object)
+                .then_some(kind)
+        })
+        .unwrap_or(Self::Spelling)
+    }
+
+    fn configured(candidate: &Candidate) -> Self {
+        if candidate.answer.multi_select.is_some() {
+            Self::MultiSelect
+        } else if candidate.answer.choice.is_some() {
             Self::Choice
         } else {
             Self::Spelling
@@ -36,28 +47,42 @@ impl Kind {
 }
 
 struct Slot {
-    spelling: Candidate,
-    choice: Option<Candidate>,
+    base: Candidate,
+    configured: Option<Candidate>,
     spoken: Option<TaskPrompt>,
+    legacy_spelling: bool,
 }
 
 impl Slot {
     fn supports(&self, kind: Kind) -> bool {
         match kind {
             Kind::FollowAlong => self.spoken.is_some(),
-            Kind::Choice => self.choice.is_some(),
-            Kind::Spelling => true,
+            _ => {
+                (kind == Kind::Spelling && self.legacy_spelling)
+                    || self
+                        .configured
+                        .as_ref()
+                        .is_some_and(|c| Kind::configured(c) == kind)
+            }
         }
     }
 
     fn take(mut self, kind: Kind) -> Candidate {
         match kind {
             Kind::FollowAlong => {
-                self.spelling.answer.follow_along = self.spoken.take();
-                self.spelling
+                self.base.answer.follow_along = self.spoken.take();
+                self.base.answer.choice = None;
+                self.base.answer.multi_select = None;
+                self.base.answer.multi_select_variants.clear();
+                self.base.answer.form_spelling = false;
+                self.base.answer.spelling_phonetic = None;
+                self.base
             }
-            Kind::Choice => self.choice.take().expect("selected a single-choice unit"),
-            Kind::Spelling => self.spelling,
+            Kind::Spelling if self.legacy_spelling => self.base,
+            _ => self
+                .configured
+                .take()
+                .expect("selected a configured exercise"),
         }
     }
 }
@@ -77,13 +102,13 @@ fn interleave(mut slots: Vec<Option<Slot>>, kinds: &[Kind]) -> Vec<Candidate> {
                     slot.as_ref().is_some_and(|slot| {
                         slot.supports(kind)
                             && (!matches!(kind, Kind::FollowAlong)
-                                || !followed.contains(&slot.spelling.entry_id))
+                                || !followed.contains(&slot.base.entry_id))
                     })
                 })
                 .min_by_key(|slot| {
                     let slot = slot.as_ref().expect("slot is available");
                     (
-                        slot.spelling
+                        slot.base
                             .entry_id
                             .is_some_and(|entry| seen.contains(&entry)),
                         kinds.iter().filter(|&&kind| slot.supports(kind)).count(),
@@ -132,7 +157,7 @@ pub(super) async fn refresh_pool(
         available_slots(tx, access, context, question_type, policy, mode).await?;
     let mut by_key: HashMap<_, _> = slots
         .into_iter()
-        .map(|slot| (slot.spelling.unit_key.clone(), slot))
+        .map(|slot| (slot.base.unit_key.clone(), slot))
         .collect();
     let mut followed = HashSet::new();
     let mut fallback = Vec::new();
@@ -144,7 +169,7 @@ pub(super) async fn refresh_pool(
         let previous = Kind::existing(unit);
         if kinds.contains(&previous) && slot.supports(previous) {
             if previous == Kind::FollowAlong {
-                followed.insert(slot.spelling.entry_id);
+                followed.insert(slot.base.entry_id);
             }
             result.candidates.push(slot.take(previous));
         } else {
@@ -154,10 +179,10 @@ pub(super) async fn refresh_pool(
     for slot in fallback {
         if let Some(kind) = kinds.iter().copied().find(|&kind| {
             slot.supports(kind)
-                && (kind != Kind::FollowAlong || !followed.contains(&slot.spelling.entry_id))
+                && (kind != Kind::FollowAlong || !followed.contains(&slot.base.entry_id))
         }) {
             if kind == Kind::FollowAlong {
-                followed.insert(slot.spelling.entry_id);
+                followed.insert(slot.base.entry_id);
             }
             result.candidates.push(slot.take(kind));
         }
@@ -173,28 +198,44 @@ async fn available_slots(
     policy: Option<&str>,
     mode: FollowAlongMode,
 ) -> Result<(CandidatePool, Vec<Slot>, Vec<Kind>), AppError> {
-    let include_choice =
-        matches!(mode, FollowAlongMode::MixedV1) && choice::is_choice(question_type);
-    let include_spelling =
-        matches!(mode, FollowAlongMode::MixedV1) && (!include_choice || !choice::is_strict(policy));
+    let mixed = matches!(mode, FollowAlongMode::MixedV1);
+    let multi = question_type == Some(choice::MULTI_SELECT);
+    let structured = multi || question_type == Some(choice::FORM_SPELLING);
+    let include_choice = mixed
+        && if multi {
+            choice::multi_allows_single(policy)
+        } else {
+            choice::is_choice(question_type)
+        };
+    let include_spelling = mixed
+        && if multi {
+            choice::multi_allows_spelling(policy)
+        } else {
+            !include_choice || !choice::is_strict(policy)
+        };
     let mut result = service::candidates_for_sources(tx, access, context, None, true, None).await?;
-    let mut choice_targets = if include_choice {
-        let choices =
+    let mut configured = if mixed && (structured || include_choice) {
+        let questions =
             service::candidates_for_sources(tx, access, context, question_type, true, policy)
                 .await?;
-        result.choice_preview = choices.choice_preview;
-        choices
+        result.choice_preview = questions.choice_preview;
+        if structured {
+            result.exclusions = questions.exclusions;
+            result.choice_failures = questions.choice_failures;
+        }
+        questions
             .candidates
             .into_iter()
-            .filter(|c| c.answer.choice.is_some())
+            .filter(|c| structured || c.answer.choice.is_some())
             .map(|c| (c.unit_key.clone(), c))
-            .collect::<HashMap<_, _>>()
+            .collect::<BTreeMap<_, _>>()
     } else {
-        HashMap::new()
+        BTreeMap::new()
     };
     let mut entries: Vec<_> = result
         .candidates
         .iter()
+        .chain(configured.values())
         .filter_map(|c| c.entry_id)
         .collect();
     entries.sort_unstable();
@@ -206,30 +247,40 @@ async fn available_slots(
     };
     let prompts = task_prompts(tx, &entries, locale).await?;
     let mut kinds = vec![Kind::FollowAlong];
+    if mixed && multi {
+        kinds.push(Kind::MultiSelect);
+    }
     if include_choice {
         kinds.push(Kind::Choice);
     }
     if include_spelling {
         kinds.push(Kind::Spelling);
     }
-    let slots = std::mem::take(&mut result.candidates)
+    let slot = |base: Candidate, configured| {
+        let spoken = base
+            .entry_id
+            .and_then(|id| prompts.get(&id))
+            .filter(|prompt| {
+                base.publication_id == Some(prompt.publication_id)
+                    && base.form_ids.contains(&prompt.form_id)
+            })
+            .cloned();
+        Slot {
+            base,
+            configured,
+            spoken,
+            legacy_spelling: !structured,
+        }
+    };
+    let mut slots: Vec<_> = std::mem::take(&mut result.candidates)
         .into_iter()
-        .map(|spelling| {
-            let spoken = spelling
-                .entry_id
-                .and_then(|id| prompts.get(&id))
-                .filter(|prompt| {
-                    spelling.publication_id == Some(prompt.publication_id)
-                        && spelling.form_ids.contains(&prompt.form_id)
-                })
-                .cloned();
-            let choice = choice_targets.remove(&spelling.unit_key);
-            Slot {
-                spelling,
-                choice,
-                spoken,
-            }
+        .map(|base| {
+            let question = configured.remove(&base.unit_key);
+            slot(base, question)
         })
         .collect();
+    if structured {
+        slots.extend(configured.into_values().map(|c| slot(c.clone(), Some(c))));
+    }
     Ok((result, slots, kinds))
 }

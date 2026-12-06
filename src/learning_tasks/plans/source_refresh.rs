@@ -25,6 +25,27 @@ fn candidate_identity(c: &Candidate) -> Identity {
         c.custom_item_id.map(|item| (c.source_wordlist_id, item)),
     )
 }
+#[derive(PartialEq)]
+struct StructureTarget<'a> {
+    id: Uuid,
+    prompt: &'a str,
+    meanings: std::collections::BTreeSet<(Uuid, &'a str)>,
+}
+fn multi_target(answer: &AnswerSnapshot) -> Option<StructureTarget<'_>> {
+    answer.multi_select.as_ref().map(|set| {
+        let meanings = set
+            .options
+            .iter()
+            .filter(|o| o.correct)
+            .map(|o| (o.source.sense_id, o.definition.as_str()))
+            .collect();
+        StructureTarget {
+            id: set.structure_id,
+            prompt: &set.prompt,
+            meanings,
+        }
+    })
+}
 fn same_content(unit: &Unit, candidate: &Candidate) -> Result<bool, AppError> {
     let old: AnswerSnapshot = serde_json::from_value(unit.question.answer_snapshot.clone())
         .map_err(AppError::internal)?;
@@ -34,8 +55,10 @@ fn same_content(unit: &Unit, candidate: &Candidate) -> Result<bool, AppError> {
         == serde_json::to_value(&candidate.prompt).map_err(AppError::internal)?
         && old.normalization_version == candidate.answer.normalization_version
         && old.choice.is_some() == candidate.answer.choice.is_some()
-        && serde_json::to_value(old.follow_along).map_err(AppError::internal)?
+        && serde_json::to_value(&old.follow_along).map_err(AppError::internal)?
             == serde_json::to_value(&candidate.answer.follow_along).map_err(AppError::internal)?
+        && old.form_spelling == candidate.answer.form_spelling
+        && multi_target(&old) == multi_target(&candidate.answer)
         && old_keys == new_keys)
 }
 pub(super) async fn preview_in(
@@ -185,7 +208,7 @@ pub(super) async fn apply(
         refreshed.push(unit.question.id);
     }
     // Refreshed units use the new projection; keep old runs/answers on their original versions.
-    sqlx::query("UPDATE learning_cycles c SET generation_version=$2,grading_version=CASE WHEN t.question_type IN ('choice_zh_to_en','choice_en_to_zh') THEN $3 ELSE $4 END FROM learning_tasks t WHERE c.id=$1 AND t.id=c.task_id")
+    sqlx::query("UPDATE learning_cycles c SET generation_version=$2,grading_version=CASE WHEN t.question_type IN ('choice_zh_to_en','choice_en_to_zh','multi_select_en_to_zh') THEN $3 ELSE $4 END FROM learning_tasks t WHERE c.id=$1 AND t.id=c.task_id")
         .bind(c.id).bind(WORDLIST_GENERATION_VERSION).bind(WORDLIST_GRADING_VERSION).bind(GRADING_VERSION)
         .execute(&mut **tx).await.map_err(AppError::internal)?;
     // Existing questions/answers remain untouched; their original source and grading

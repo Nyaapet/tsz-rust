@@ -1,5 +1,7 @@
 mod account_deletion_support;
 mod learning_tasks_support;
+#[path = "question_bank_handler/structured_hints.rs"]
+mod structured_hints;
 mod wordlists_support;
 use axum::{
     body::Body,
@@ -3488,14 +3490,7 @@ async fn a_learning_plan_with_follow_along_presents_all_selected_question_types(
     let targets = f.entries[..3].to_vec();
     fixture_list(&mut f, &targets).await;
     publish_test_read_aloud_demo(&pool, targets[0]).await;
-    let config = tsz_rust::speech::AzureSpeechConfig::from_pairs([
-        ("AZURE_SPEECH_ENABLED".into(), "true".into()),
-        ("AZURE_SPEECH_KEY".into(), "unused-in-plan-tests".into()),
-        ("AZURE_SPEECH_REGION".into(), "eastus".into()),
-    ])
-    .unwrap()
-    .unwrap();
-    f.state.follow_along_speech = Some(std::sync::Arc::new(config.build_follow_along().unwrap()));
+    enable_test_read_aloud(&mut f);
 
     let caps = format!("{ACTIVE_CHOICE_CAPS},mixed-follow-along-v1");
     let mut input = json!({
@@ -3626,6 +3621,17 @@ async fn a_learning_plan_with_follow_along_presents_all_selected_question_types(
     assert_eq!((speech, choice, success_days), (false, false, 1));
 }
 
+fn enable_test_read_aloud(f: &mut Fixture) {
+    let config = tsz_rust::speech::AzureSpeechConfig::from_pairs([
+        ("AZURE_SPEECH_ENABLED".into(), "true".into()),
+        ("AZURE_SPEECH_KEY".into(), "unused-in-plan-tests".into()),
+        ("AZURE_SPEECH_REGION".into(), "eastus".into()),
+    ])
+    .unwrap()
+    .unwrap();
+    f.state.follow_along_speech = Some(std::sync::Arc::new(config.build_follow_along().unwrap()));
+}
+
 async fn publish_test_read_aloud_demo(pool: &PgPool, entry: Uuid) {
     let actor = wordlists_support::admin(pool).await;
     let asset = Uuid::now_v7();
@@ -3645,4 +3651,335 @@ async fn publish_test_read_aloud_demo(pool: &PgPool, entry: Uuid) {
                 "original_name":"fixture.mp3","created_at":"2026-12-06T00:00:00Z"}]);
     })
     .await;
+}
+
+const STRUCTURED_CAPS: &str = "choice-v1,choice-en-to-zh-v1,mastery-v1,wordlist-spelling-v1,strict-choice-v1,practice-config-v1,multi-select-v1";
+
+async fn structured_request(f: &Fixture, method: &str, path: &str, body: Value) -> Value {
+    let (status, value) = call_with_capabilities(f, method, path, body, STRUCTURED_CAPS).await;
+    assert_eq!(status, 200, "{method} {path}: {value}");
+    value
+}
+
+// Each distractor has its own reviewed meaning and a different, attested contrast with cricket.
+async fn structured_cricket_list(pool: &PgPool, f: &Fixture) -> Value {
+    let dataset: i64 =
+        sqlx::query_scalar("SELECT id FROM dictionary.datasets WHERE status='active'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    for (word, senses) in [
+        (
+            "cricket",
+            vec![
+                ("板球", "outdoor team bat and ball game", "sport"),
+                ("蟋蟀", "jumping chirping six-legged animal", "insect"),
+            ],
+        ),
+        (
+            "tennis",
+            vec![("网球", "racket game played across a net", "sport")],
+        ),
+        (
+            "beetle",
+            vec![("甲虫", "hard winged small animal", "insect")],
+        ),
+    ] {
+        let meanings: Vec<_> = senses.iter().map(|(zh,en,parent)| json!({
+            "glosses":[en],"hypernyms":[{"word":parent}],"translations":[{"code":"zh","word":zh}]
+        })).collect();
+        sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator) VALUES($1,$2,$2,'noun',$3,'structured-practice-test')")
+            .bind(dataset).bind(word).bind(json!(meanings)).execute(pool).await.unwrap();
+    }
+    let cricket = wordlists_support::next::reviewed_entry(pool, "cricket", &["板球", "蟋蟀"]).await;
+    wordlists_support::next::republish(pool,cricket,|draft| {
+        let grammar=Uuid::now_v7();
+        draft["grammar_structures"]=json!([{"id":grammar,"part_of_speech":"noun","sub_pos":draft["senses"][0]["sub_pos"],"variants":[{"id":Uuid::now_v7(),"locale":"en","content":{"version":2,"text":"cricket","annotations":[]}}]}]);
+        for sense in draft["senses"].as_array_mut().unwrap() {
+            for definition in sense["definitions"].as_array_mut().unwrap() {
+                definition.as_object_mut().unwrap().remove("grammar_unbound");
+                definition["grammar_structure_id"]=json!(grammar);
+            }
+        }
+    }).await;
+    wordlists_support::next::reviewed_entry(pool, "tennis", &["网球"]).await;
+    wordlists_support::next::reviewed_entry(pool, "beetle", &["甲虫"]).await;
+    let (status, list) = call(
+        f,
+        "POST",
+        "/api/v1/me/wordlists",
+        wordlists_support::create_body(&[cricket]),
+    )
+    .await;
+    assert_eq!(status, 200, "{list}");
+    list["id"].clone()
+}
+
+#[sqlx::test]
+async fn structured_selection_is_graded_once_and_changes_the_next_due_skill(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let list = structured_cricket_list(&pool, &f).await;
+    for policy in ["strict_tiered_v1", "mixed_tiered_v1"] {
+        let mut input = json!({"task_type":"longterm","wordlist_ids":[list],"daily_question_count":null,"schedule":null,"question_type":"multi_select_en_to_zh","choice_policy":policy,"practice_mode":"mastery_v1"});
+        let preview = structured_request(
+            &f,
+            "POST",
+            "/api/v1/me/learning-plans/preview",
+            input.clone(),
+        )
+        .await;
+        assert_eq!(preview["eligible_count"], 2, "{preview}");
+        input["idempotency_key"] = json!(Uuid::now_v7());
+        input["name"] = json!("结构释义");
+        input["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+        let plan = structured_request(&f, "POST", "/api/v1/me/learning-plans", input).await;
+        let task = plan["task"]["id"].as_str().unwrap();
+        let plan_path = format!("/api/v1/me/learning-plans/{task}");
+        assert_eq!(
+            call_with_capabilities(&f, "GET", &plan_path, Value::Null, ACTIVE_CHOICE_CAPS)
+                .await
+                .0,
+            409
+        );
+        let run_path = format!("{plan_path}/runs");
+        let start = || json!({"idempotency_key":Uuid::now_v7(),"expected_revision":plan["task"]["revision"],"after_run_id":null});
+        let run = structured_request(&f, "POST", &run_path, start()).await;
+        let get_path = format!(
+            "/api/v1/me/learning-runs/{}/questions",
+            run["id"].as_str().unwrap()
+        );
+        let before = structured_request(&f, "GET", &get_path, Value::Null).await;
+        assert_eq!(before["items"].as_array().unwrap().len(), 1);
+        let question = &before["items"][0];
+        assert_eq!(question["multi_select"]["text"], "cricket");
+        assert!(question["feedback"].is_null());
+        let mut selected: Vec<_> = question["multi_select"]["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|o| matches!(o["definition"].as_str(), Some("板球" | "蟋蟀")))
+            .map(|o| o["option_id"].clone())
+            .collect();
+        assert_eq!(selected.len(), 2);
+        let answer_path = learning_tasks_support::answer_path(&run);
+        let key = Uuid::now_v7();
+        let body = |choices: &[Value]| json!({"idempotency_key":key,"question_id":question["id"],"selected_option_ids":choices});
+        let receipt = structured_request(&f, "POST", &answer_path, body(&selected)).await;
+        assert_eq!(receipt["is_correct"], true, "{receipt}");
+        selected.reverse();
+        let replay = structured_request(&f, "POST", &answer_path, body(&selected)).await;
+        assert_eq!(replay["answer_id"], receipt["answer_id"]);
+        let restored = structured_request(&f, "GET", &get_path, Value::Null).await;
+        assert_eq!(
+            restored["items"][0]["feedback"]["correct_option_ids"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            restored["items"][0]["multi_select"],
+            question["multi_select"]
+        );
+        let cycle: Uuid = plan["current_cycle"]["id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        sqlx::query("UPDATE learning_cycle_units SET practice_last_success_day=practice_last_success_day-1,practice_last_day=practice_last_day-1,practice_next_day=practice_next_day-1 WHERE cycle_id=$1 AND covered_answer_id IS NOT NULL")
+            .bind(cycle).execute(&pool).await.unwrap();
+        let review = structured_request(&f, "POST", &run_path, start()).await;
+        let qs = structured_request(
+            &f,
+            "GET",
+            &format!(
+                "/api/v1/me/learning-runs/{}/questions",
+                review["id"].as_str().unwrap()
+            ),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(qs["items"][0]["practice_kind"], "review", "{qs}");
+        assert_eq!(
+            qs["items"][0]["multi_select"].is_object(),
+            policy == "strict_tiered_v1",
+            "{qs}"
+        );
+        if policy == "mixed_tiered_v1" {
+            assert!(qs["items"][0]["prompt"].is_object());
+            let spelling = structured_request(
+                &f,
+                "POST",
+                &learning_tasks_support::answer_path(&review),
+                learning_tasks_support::answer_body(&qs["items"][0], "cricket"),
+            )
+            .await;
+            assert_eq!(spelling["is_correct"], true, "{spelling}");
+            // A stale distractor must invalidate the issued multi-select, but not prevent a
+            // fresh, permitted spelling attempt for the other uncovered sense in this plan.
+            let retired: Uuid =
+                sqlx::query_scalar("SELECT id FROM lexicon_next.entries WHERE headword='tennis'")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            wordlists_support::next::review(&pool, retired, false).await;
+            let withdrawn = structured_request(&f, "GET", &get_path, Value::Null).await;
+            assert_eq!(withdrawn["items"][0]["content_available"], false);
+            assert_eq!(withdrawn["items"][0]["answered"], true);
+            let after_withdrawal = structured_request(&f, "POST", &run_path, start()).await;
+            let qs = structured_request(
+                &f,
+                "GET",
+                &format!(
+                    "/api/v1/me/learning-runs/{}/questions",
+                    after_withdrawal["id"].as_str().unwrap()
+                ),
+                Value::Null,
+            )
+            .await;
+            assert_eq!(qs["items"][0]["practice_kind"], Value::Null);
+            assert!(qs["items"][0]["multi_select"].is_null());
+            assert!(qs["items"][0]["prompt"].is_object());
+        }
+    }
+}
+
+#[sqlx::test]
+async fn structured_fallback_uses_only_the_enabled_answer_formats(pool: PgPool) {
+    let f = fixture(&pool).await;
+    for (policy, expect_spelling, expect_single) in [
+        ("strict_tiered_v1", false, false),
+        ("mixed_tiered_v1", true, false),
+        ("multi_single_v1", false, true),
+        ("multi_single_spelling_v1", true, true),
+    ] {
+        let mut body = preview(&f);
+        body["question_type"] = json!("multi_select_en_to_zh");
+        body["choice_policy"] = json!(policy);
+        let pre = structured_request(
+            &f,
+            "POST",
+            "/api/v1/me/learning-plans/preview",
+            body.clone(),
+        )
+        .await;
+        if !expect_spelling && !expect_single {
+            assert_eq!(pre["can_create"], false);
+            assert_eq!(
+                pre["choice"]["unavailable_items"][0]["reason"],
+                "missing_structure"
+            );
+            continue;
+        }
+        assert_eq!(pre["eligible_count"], 1, "{pre}");
+        body["name"] = json!("已选题型");
+        body["idempotency_key"] = json!(Uuid::now_v7());
+        body["preview_fingerprint"] = pre["preview_fingerprint"].clone();
+        let plan = structured_request(&f, "POST", "/api/v1/me/learning-plans", body).await;
+        let types = plan["question_types"].as_array().unwrap();
+        assert_eq!(types.contains(&json!("spelling_zh_to_en")), expect_spelling);
+        assert_eq!(types.contains(&json!("choice_en_to_zh")), expect_single);
+        let run=structured_request(&f,"POST",&format!("/api/v1/me/learning-plans/{}/runs",plan["task"]["id"].as_str().unwrap()),json!({"idempotency_key":Uuid::now_v7(),"expected_revision":plan["task"]["revision"],"after_run_id":null})).await;
+        let qs = structured_request(
+            &f,
+            "GET",
+            &format!(
+                "/api/v1/me/learning-runs/{}/questions",
+                run["id"].as_str().unwrap()
+            ),
+            Value::Null,
+        )
+        .await;
+        let q = &qs["items"][0];
+        assert!(q["multi_select"].is_null());
+        assert_eq!(q["meaning_choice"].is_object(), expect_single, "{q}");
+        assert_eq!(q["prompt"].is_object(), !expect_single, "{q}");
+    }
+}
+
+#[sqlx::test]
+async fn new_question_formats_can_share_a_plan_with_follow_along(pool: PgPool) {
+    let mut f = fixture(&pool).await;
+    let apple = f.entries[0];
+    let orange = f.entries[2];
+    fixture_list(&mut f, &[apple, orange]).await;
+    publish_test_read_aloud_demo(&pool, apple).await;
+    enable_test_read_aloud(&mut f);
+    let cricket_list = structured_cricket_list(&pool, &f).await;
+    let caps = format!("{STRUCTURED_CAPS},mixed-follow-along-v1");
+
+    for (kind, policy, lists, format) in [
+        (
+            "multi_select_en_to_zh",
+            Some("strict_tiered_v1"),
+            json!([f.list, cricket_list]),
+            "multi_select",
+        ),
+        (
+            "form_spelling_zh_to_en",
+            None,
+            json!([f.list]),
+            "form_spelling",
+        ),
+    ] {
+        let mut input = json!({
+            "question_type": kind, "choice_policy": policy,
+            "follow_along_mode": "mixed_v1", "practice_mode": "mastery_v1",
+            "task_type": "longterm", "wordlist_ids": lists,
+            "daily_question_count": null, "schedule": null,
+        });
+        let (status, preview) = call_with_capabilities(
+            &f,
+            "POST",
+            "/api/v1/me/learning-plans/preview",
+            input.clone(),
+            &caps,
+        )
+        .await;
+        assert_eq!(status, 200, "{preview}");
+        assert_eq!(preview["can_create"], true, "{preview}");
+        input["name"] = json!("混合跟读");
+        input["idempotency_key"] = json!(Uuid::now_v7());
+        input["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+        input["accept_partial_choice"] = json!(true);
+        let (status, plan) =
+            call_with_capabilities(&f, "POST", "/api/v1/me/learning-plans", input, &caps).await;
+        assert_eq!(status, 200, "{plan}");
+        assert_eq!(plan["question_types"], json!([kind, "follow_along"]));
+        let task_path = format!(
+            "/api/v1/me/learning-plans/{}",
+            plan["task"]["id"].as_str().unwrap()
+        );
+        let mixed_only = format!("{ACTIVE_CHOICE_CAPS},mixed-follow-along-v1");
+        assert_eq!(
+            call_with_capabilities(&f, "GET", &task_path, Value::Null, &mixed_only)
+                .await
+                .0,
+            409
+        );
+        let (status, run) = call_with_capabilities(
+            &f, "POST", &format!("{task_path}/runs"),
+            json!({"idempotency_key":Uuid::now_v7(),"expected_revision":plan["task"]["revision"],"after_run_id":null}),
+            &caps,
+        ).await;
+        assert_eq!(status, 200, "{run}");
+        let (status, page) = call_with_capabilities(
+            &f,
+            "GET",
+            &format!(
+                "/api/v1/me/learning-runs/{}/questions",
+                run["id"].as_str().unwrap()
+            ),
+            Value::Null,
+            &caps,
+        )
+        .await;
+        assert_eq!(status, 200, "{page}");
+        let items = page["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2, "{page}");
+        assert_eq!(items[0]["follow_along"]["word"], "apple", "{page}");
+        assert!(items[0][format].is_null(), "{page}");
+        assert!(!items[1][format].is_null(), "{page}");
+        assert!(items[1]["follow_along"].is_null(), "{page}");
+    }
 }

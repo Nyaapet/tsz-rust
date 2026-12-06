@@ -90,11 +90,11 @@ fn signature(
     })
 }
 
-fn current_signature(
+fn current_candidate(
     question: &QuestionRow,
     context: &LearningContext,
     access: &SourceAccess,
-) -> Result<Option<Vec<u8>>, AppError> {
+) -> Result<Option<crate::learning_tasks::question::Candidate>, AppError> {
     let Some(entry_id) = question.entry_id else {
         return Ok(None);
     };
@@ -112,9 +112,18 @@ fn current_signature(
         content: publication.question_content(Some(&context.english_variant))?,
     };
     let pool = build_candidates(&[source], context)?;
-    pool.candidates
-        .iter()
-        .find(|c| c.pos_id == question.pos_id && c.sense_id == question.sense_id)
+    Ok(pool
+        .candidates
+        .into_iter()
+        .find(|c| c.pos_id == question.pos_id && c.sense_id == question.sense_id))
+}
+
+fn current_signature(
+    question: &QuestionRow,
+    context: &LearningContext,
+    access: &SourceAccess,
+) -> Result<Option<Vec<u8>>, AppError> {
+    current_candidate(question, context, access)?
         .map(|c| {
             signature(
                 question,
@@ -211,7 +220,7 @@ pub(crate) async fn record_answer(
         serde_json::from_value(question.prompt_snapshot.clone()).map_err(AppError::internal)?;
     let answer: AnswerSnapshot =
         serde_json::from_value(question.answer_snapshot.clone()).map_err(AppError::internal)?;
-    let submitted_signature = signature(
+    let mut submitted_signature = signature(
         question,
         &context,
         &prompt,
@@ -227,7 +236,45 @@ pub(crate) async fn record_answer(
             &run.grading_version
         },
     )?;
-    let current_signature = current_signature(question, &context, access)?;
+    let canonical = current_candidate(question, &context, access)?;
+    let current_signature = canonical
+        .as_ref()
+        .map(|candidate| {
+            signature(
+                question,
+                &context,
+                &candidate.prompt,
+                &candidate.answer,
+                GENERATION_VERSION,
+                GRADING_VERSION,
+            )
+        })
+        .transpose()?;
+    if answer.form_spelling
+        && let Some(canonical) = &canonical
+    {
+        // Different approved clues can test the same form. Credit the canonical memory
+        // only while the issued publication and accepted answer family still match.
+        let key_set = |keys: &[String]| {
+            keys.iter()
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let same_publication: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM learning_questions WHERE id=$1 AND publication_id=$2)",
+        )
+        .bind(question.id)
+        .bind(canonical.publication_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+        if same_publication
+            && key_set(&answer.keys) == key_set(&canonical.answer.keys)
+            && let Some(signature) = &current_signature
+        {
+            submitted_signature.clone_from(signature);
+        }
+    }
     let current: Option<Memory> = sqlx::query_as("SELECT id,memory_epoch,content_signature,stage,interval_step,due_at,last_feedback_at,revision FROM learning_memories WHERE user_id=$1 AND entry_id=$2 AND pos_id=$3 AND sense_id=$4 AND skill=$5 AND answer_profile=$6 FOR UPDATE")
         .bind(user).bind(question.entry_id).bind(question.pos_id).bind(question.sense_id)
         .bind(SKILL).bind(&context.english_variant).fetch_optional(&mut **tx).await.map_err(AppError::internal)?;
