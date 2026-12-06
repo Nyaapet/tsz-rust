@@ -153,7 +153,7 @@ pub async fn answer(
     }
     let spoken = snapshot.follow_along.is_some();
     let grading_version = if spoken {
-        crate::speech::follow_along::ASSESSMENT_VERSION
+        crate::learning_tasks::follow_along::GRADING_VERSION
     } else if snapshot.multi_select.is_some() {
         mastery::SET_GRADING
     } else if snapshot.choice.is_some() {

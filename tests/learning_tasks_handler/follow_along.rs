@@ -647,6 +647,24 @@ async fn task_follow_along_requires_a_saved_evaluation_and_recovers_the_progress
     );
     assert_eq!(receipt.1["run"]["answered_count"], 1);
     assert_eq!(receipt.1["run"]["target_count"], 2);
+    let versions: (String, String) = sqlx::query_as(
+        "SELECT a.grading_version, spoken.assessment_version FROM learning_answers a
+         JOIN follow_along_attempts spoken ON spoken.question_id=a.question_id AND spoken.id=$2
+         WHERE a.id=$1",
+    )
+    .bind(Uuid::parse_str(receipt.1["answer_id"].as_str().unwrap()).unwrap())
+    .bind(attempt_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        versions,
+        (
+            "azure_word_follow_along_v1".to_owned(),
+            ASSESSMENT_VERSION.to_owned(),
+        ),
+        "task history keeps the v1 grading identifier while attempts record the current assessment"
+    );
     let replay = task_call(&state, &learner, "POST", &answer, input).await;
     assert_eq!(replay.0, 200, "{}", replay.1);
     assert_eq!(replay.1["answer_id"], receipt.1["answer_id"]);

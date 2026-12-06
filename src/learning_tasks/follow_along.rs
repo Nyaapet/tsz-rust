@@ -12,6 +12,10 @@ use crate::{
 use sqlx::{PgPool, types::Json};
 use uuid::Uuid;
 
+/// Version of the task answer grading contract, shared with older readers of task history.
+/// The provider decision version is tracked separately on each assessment attempt.
+pub(super) const GRADING_VERSION: &str = "azure_word_follow_along_v1";
+
 pub(crate) struct TaskRun {
     task: LearningTask,
     run: RunRow,
