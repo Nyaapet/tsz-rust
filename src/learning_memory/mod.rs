@@ -260,15 +260,7 @@ pub(crate) async fn record_answer(
                 .cloned()
                 .collect::<std::collections::BTreeSet<_>>()
         };
-        let same_publication: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM learning_questions WHERE id=$1 AND publication_id=$2)",
-        )
-        .bind(question.id)
-        .bind(canonical.publication_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(AppError::internal)?;
-        if same_publication
+        if question.publication_id == canonical.publication_id
             && key_set(&answer.keys) == key_set(&canonical.answer.keys)
             && let Some(signature) = &current_signature
         {

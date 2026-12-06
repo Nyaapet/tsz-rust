@@ -12,13 +12,21 @@ WITH targets AS (
     FROM targets t
     JOIN dictionary.choice_semantics s ON s.normalized_term=ANY(t.keys) AND s.pos=t.part_of_speech
     JOIN dictionary.datasets d ON d.id=s.dataset_id AND d.status='active'
-), features AS (
+), indexed_features AS (
     SELECT t.*,
         ARRAY(SELECT DISTINCT domain FROM evidence e,unnest(e.domains) domain WHERE e.entry_id=t.entry_id AND e.part_of_speech=t.part_of_speech) AS domains,
         ARRAY(SELECT term FROM evidence e,unnest(e.antonyms) term WHERE e.entry_id=t.entry_id AND e.part_of_speech=t.part_of_speech
               UNION SELECT term FROM evidence e,jsonb_array_elements(e.meanings) m,
                   jsonb_array_elements_text(m->'coordinates') term WHERE e.entry_id=t.entry_id AND e.part_of_speech=t.part_of_speech) AS related
     FROM targets t
+), features AS (
+    SELECT entry_id,part_of_speech,
+        COALESCE(i.keys,'{}') || COALESCE(t.keys,'{}') AS keys,
+        COALESCE(i.domains,'{}') || COALESCE(t.domains,'{}') AS domains,
+        COALESCE(i.related,'{}') || COALESCE(t.related,'{}') AS related
+    FROM indexed_features i
+    FULL JOIN jsonb_to_recordset($4) AS t(entry_id uuid,part_of_speech text,keys text[],domains text[],related text[])
+        USING (entry_id,part_of_speech)
 )
 SELECT DISTINCT hit.entry_id
 FROM features f

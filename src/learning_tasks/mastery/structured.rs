@@ -111,7 +111,8 @@ pub async fn prepare_review(
          FROM learning_questions q LEFT JOIN LATERAL (
             SELECT a.grading_version,a.is_correct,EXISTS(SELECT FROM learning_question_spelling_hints h WHERE h.question_id=p.id) AS spelling_hint_seen FROM learning_questions p JOIN learning_answers a ON a.question_id=p.id
             WHERE p.cycle_unit_id=q.cycle_unit_id AND p.run_id<>q.run_id AND p.practice_kind<>'retry'
-              AND q.practice_kind='review' AND p.publication_id=q.publication_id AND p.fingerprint=q.fingerprint
+              AND q.practice_kind='review' AND p.publication_id=q.publication_id
+              AND p.prompt_snapshot=q.prompt_snapshot AND p.answer_snapshot->'keys'=q.answer_snapshot->'keys'
             ORDER BY a.accepted_at DESC,a.id DESC LIMIT 1
          ) prior ON true WHERE q.run_id=$1 ORDER BY q.position")
         .bind(run).fetch_all(&mut **tx).await.map_err(AppError::internal)?;

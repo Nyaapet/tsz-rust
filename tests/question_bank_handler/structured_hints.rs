@@ -3,6 +3,8 @@ use super::*;
 #[sqlx::test]
 async fn opened_spelling_hint_does_not_count_as_independent_recall(pool: PgPool) {
     let mut f = fixture(&pool).await;
+    // Publish a formal audio reference without storing the file. The matching IPA remains usable.
+    publish_test_read_aloud_demo(&pool, f.entries[0]).await;
     f.state.learning_memory_enabled = true;
     sqlx::query("INSERT INTO learning_memory_enrollments(user_id,enabled) VALUES($1,true)")
         .bind(f.auth.subject)
@@ -63,6 +65,7 @@ async fn opened_spelling_hint_does_not_count_as_independent_recall(pool: PgPool)
                 hint["phonetic"].as_str().is_some_and(|ipa| !ipa.is_empty()),
                 "{hint}"
             );
+            assert!(hint["audio"].is_null());
         }
         let receipt = structured_request(
             &f,
@@ -82,4 +85,128 @@ async fn opened_spelling_hint_does_not_count_as_independent_recall(pool: PgPool)
             (assisted, i16::from(!assisted), i64::from(!assisted))
         );
     }
+}
+
+#[sqlx::test]
+async fn structured_direct_spelling_resumes_a_matching_legacy_run(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let mut legacy = json!({
+        "task_type":"longterm","wordlist_ids":[f.list],"practice_mode":"mastery_v1",
+        "daily_question_count":null,"schedule":null
+    });
+    let preview = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        legacy.clone(),
+    )
+    .await;
+    legacy["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    legacy["reuse_active"] = json!(true);
+    legacy["idempotency_key"] = json!(Uuid::now_v7());
+    legacy["name"] = json!("旧词表直练");
+    let plan = structured_request(&f, "POST", "/api/v1/me/learning-plans", legacy).await;
+    let id = plan["task"]["id"].as_str().unwrap();
+    let path = format!("/api/v1/me/learning-plans/{id}/runs");
+    let run = structured_request(&f, "POST", &path, learning_tasks_support::start_body(None)).await;
+
+    let mut upgraded = json!({
+        "task_type":"longterm","wordlist_ids":[f.list],"practice_mode":"mastery_v1",
+        "daily_question_count":null,"schedule":null,"reuse_active":true,
+        "question_type":"form_spelling_zh_to_en"
+    });
+    let preview = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        upgraded.clone(),
+    )
+    .await;
+    assert_eq!(preview["can_create"], true, "{preview}");
+    upgraded["name"] = json!("新版词表直练");
+    upgraded["idempotency_key"] = json!(Uuid::now_v7());
+    upgraded["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    let resumed =
+        structured_request(&f, "POST", "/api/v1/me/learning-plans", upgraded.clone()).await;
+    assert_eq!(resumed["task"]["id"], id);
+    assert_eq!(resumed["current_run"]["id"], run["id"]);
+    assert_eq!(
+        structured_request(&f, "POST", "/api/v1/me/learning-plans", upgraded).await["current_run"]
+            ["id"],
+        run["id"]
+    );
+}
+
+#[sqlx::test]
+async fn structured_coverage_replaces_the_active_batch_after_a_distractor_is_withdrawn(
+    pool: PgPool,
+) {
+    let f = fixture(&pool).await;
+    let list = structured_cricket_list(&pool, &f).await;
+    let mut input = json!({
+        "task_type":"longterm","wordlist_ids":[list],"daily_question_count":null,"schedule":null,
+        "question_type":"multi_select_en_to_zh","choice_policy":"mixed_tiered_v1"
+    });
+    let preview = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        input.clone(),
+    )
+    .await;
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    input["name"] = json!("覆盖多选");
+    input["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    let plan = structured_request(&f, "POST", "/api/v1/me/learning-plans", input).await;
+    let path = format!(
+        "/api/v1/me/learning-plans/{}/runs",
+        plan["task"]["id"].as_str().unwrap()
+    );
+    let run = structured_request(&f, "POST", &path, learning_tasks_support::start_body(None)).await;
+    let old_id = run["id"].as_str().unwrap();
+    let tennis: Uuid =
+        sqlx::query_scalar("SELECT id FROM lexicon_next.entries WHERE headword='tennis'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    wordlists_support::next::review(&pool, tennis, false).await;
+    let withdrawn = structured_request(
+        &f,
+        "GET",
+        &format!("/api/v1/me/learning-runs/{old_id}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(withdrawn["state"], "invalidated");
+    let replacement = structured_request(
+        &f,
+        "POST",
+        &path,
+        learning_tasks_support::start_body(Some(old_id)),
+    )
+    .await;
+    assert_ne!(replacement["id"], run["id"]);
+    let replacement_id = replacement["id"].as_str().unwrap();
+    let items = structured_request(
+        &f,
+        "GET",
+        &format!("/api/v1/me/learning-runs/{replacement_id}/questions"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(items["items"][0]["form_spelling"], true);
+    assert!(items["items"][0]["multi_select"].is_null());
+    let mut tx = pool.begin().await.unwrap();
+    let rollback = sqlx::raw_sql(include_str!(
+        "../../migrations/20261206150500_structured_gloss_recall.down.sql"
+    ))
+    .execute(&mut *tx)
+    .await
+    .unwrap_err();
+    tx.rollback().await.unwrap();
+    assert!(
+        rollback
+            .to_string()
+            .contains("cannot roll back structured practice")
+    );
 }

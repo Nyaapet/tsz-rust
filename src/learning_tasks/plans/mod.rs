@@ -7,6 +7,7 @@ pub(super) mod mixed_follow_along;
 mod queries;
 mod runs;
 mod source_refresh;
+mod spelling_resume;
 
 use super::{dto::*, question::*, repository::*, service};
 use crate::{auth::extract::AuthUser, error::AppError, platform::hash_json as hash};
@@ -87,7 +88,8 @@ async fn replacement_options(
         .filter_map(|q| {
             let entry = q.entry_id?;
             let current = access.new_learning_publication(&entry)?;
-            if Some(current.archive_generation) != q.entry_archive_generation
+            if Some(current.publication_id) != q.publication_id
+                || Some(current.archive_generation) != q.entry_archive_generation
                 || access.members.get(&(q.source_wordlist_id, entry))
                     != Some(&q.source_membership_id)
                 || !access
@@ -157,6 +159,15 @@ fn validate(input: &PreviewLearningPlan) -> Result<(), AppError> {
     }
     use crate::question_bank::learning as choice;
     let kind = input.question_type.as_deref();
+    if input.reuse_active
+        && (kind != Some(choice::FORM_SPELLING)
+            || input.task_type != LearningTaskType::Longterm
+            || input.wordlist_ids.len() != 1
+            || input.schedule.is_some()
+            || input.follow_along_mode.is_some())
+    {
+        return Err(invalid("原形拼写续练仅适用于单份词表的长期练习"));
+    }
     let policy = input.choice_policy.as_deref();
     let valid_policy = match kind {
         Some(choice::MULTI_SELECT) => matches!(
@@ -231,6 +242,46 @@ pub fn remaining_days(r: i64, n: i64, a: i64) -> i64 {
         ceil(r, n)
     }
 }
+fn snapshot_structure(snapshot: &serde_json::Value) -> Option<Uuid> {
+    snapshot
+        .pointer("/multi_select/structure_id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|id| id.parse().ok())
+}
+
+fn multi_select_batches<T>(
+    pending: impl IntoIterator<Item = (T, Option<Uuid>)>,
+    limit: usize,
+) -> Vec<Vec<T>> {
+    use std::collections::{BTreeSet, HashMap};
+
+    let mut batches: Vec<Vec<T>> = Vec::new();
+    let mut open = BTreeSet::new();
+    let mut next_for_structure = HashMap::new();
+    // Assign each unit to the earliest batch that can take it. This preserves the
+    // same order as taking one batch from the pending units on each learning day.
+    for (unit, structure) in pending {
+        let earliest = structure
+            .and_then(|id| next_for_structure.get(&id).copied())
+            .unwrap_or(0);
+        let index = open.range(earliest..).next().copied().unwrap_or_else(|| {
+            let index = batches.len();
+            batches.push(Vec::new());
+            open.insert(index);
+            index
+        });
+        let batch = &mut batches[index];
+        batch.push(unit);
+        if batch.len() == limit {
+            open.remove(&index);
+        }
+        if let Some(id) = structure {
+            next_for_structure.insert(id, index + 1);
+        }
+    }
+    batches
+}
+
 async fn preview_in(
     tx: &mut Tx<'_>,
     auth: &AuthUser,
@@ -260,9 +311,20 @@ async fn preview_in(
     let estimated = if input.practice_mode.is_some() {
         None
     } else {
-        input
-            .daily_question_count
-            .map(|n| ceil(count, i64::from(n)))
+        input.daily_question_count.map(|n| {
+            if input.question_type.as_deref() == Some(crate::question_bank::learning::MULTI_SELECT)
+            {
+                multi_select_batches(
+                    pool.candidates
+                        .iter()
+                        .map(|c| ((), c.answer.multi_select.as_ref().map(|m| m.structure_id))),
+                    n as usize,
+                )
+                .len() as i64
+            } else {
+                ceil(count, i64::from(n))
+            }
+        })
     };
     let mut reasons = vec![];
     if input.follow_along_mode.is_some()
@@ -342,8 +404,24 @@ pub async fn preview(
     auth: &AuthUser,
     input: PreviewLearningPlan,
 ) -> Result<LearningPlanPreview, AppError> {
+    preview_with_handwriting(pool, auth, input, false).await
+}
+
+async fn preview_with_handwriting(
+    pool: &PgPool,
+    auth: &AuthUser,
+    input: PreviewLearningPlan,
+    allow_handwriting: bool,
+) -> Result<LearningPlanPreview, AppError> {
+    validate(&input)?;
     let mut tx = begin(pool, auth, &input.wordlist_ids).await?;
-    let (p, _) = preview_in(&mut tx, auth, &input, None).await?;
+    let p = if let Some((prior, _)) =
+        spelling_resume::preview(&mut tx, auth, &input, allow_handwriting).await?
+    {
+        prior
+    } else {
+        preview_in(&mut tx, auth, &input, None).await?.0
+    };
     tx.commit().await.map_err(AppError::internal)?;
     Ok(p)
 }
@@ -439,7 +517,19 @@ pub async fn create(
         tx.commit().await.map_err(AppError::internal)?;
         return detail(pool, auth, id).await;
     }
-    let (p, candidates) = preview_in(&mut tx, auth, &input.preview(), None).await?;
+    let configuration = input.preview();
+    if let Some((prior, id)) =
+        spelling_resume::preview(&mut tx, auth, &configuration, reuse_handwriting).await?
+    {
+        if prior.preview_fingerprint != input.preview_fingerprint {
+            return Err(conflict("续练进度已变化，请重新核对预览"));
+        }
+        sqlx::query("INSERT INTO learning_plan_reuse_receipts(user_id,request_key,request_hash,task_id) VALUES($1,$2,$3,$4)")
+            .bind(auth.subject).bind(input.idempotency_key).bind(&h).bind(id).execute(&mut *tx).await.map_err(AppError::internal)?;
+        tx.commit().await.map_err(AppError::internal)?;
+        return detail(pool, auth, id).await;
+    }
+    let (p, candidates) = preview_in(&mut tx, auth, &configuration, None).await?;
     if p.preview_fingerprint != input.preview_fingerprint {
         return Err(conflict("题量、来源或学习设置已变化，请重新核对预览后创建"));
     }
@@ -472,7 +562,8 @@ pub async fn create(
         // Choice availability can reorder the pool without changing its learning targets.
         scope.sort_by(|a, b| a.unit_key.cmp(&b.unit_key));
         use crate::question_bank::learning::{CHOICE, CHOICE_EN_TO_ZH};
-        let mut configuration = input.preview();
+        let mut configuration = configuration;
+        configuration.reuse_active = false;
         let key = hash(&(&configuration, &p.settings, &scope))?;
         let legacy_kind = match configuration.question_type.as_deref() {
             Some(CHOICE_EN_TO_ZH) => Some(CHOICE),
@@ -669,6 +760,7 @@ async fn cycle_preview_in(
         earliest = earliest.max(m.start_date.unwrap_or(day));
     }
     let req = PreviewLearningPlan {
+        reuse_active: false,
         follow_along_mode: m
             .follow_along_mode
             .as_deref()
@@ -838,6 +930,7 @@ mod structured_policy_tests {
     #[test]
     fn structured_plans_reject_an_implicit_or_unrelated_fallback_policy() {
         let mut plan = PreviewLearningPlan {
+            reuse_active: false,
             choice_policy: Some("multi_single_v1".into()),
             follow_along_mode: None,
             practice_mode: None,

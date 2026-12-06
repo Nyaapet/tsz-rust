@@ -1,5 +1,5 @@
 //! Open or recover a plan run; selection, source checks and materialization share one transaction.
-use super::{latest, meta, units};
+use super::{latest, meta, multi_select_batches, snapshot_structure, units};
 use crate::{
     auth::extract::AuthUser,
     error::AppError,
@@ -61,7 +61,7 @@ pub async fn start(
     let mut recover = None;
     if let Some(last) = last {
         let mut row = run(&mut tx, auth, last).await?;
-        if row.practice_mode.is_some() && row.state == LearningRunState::Active {
+        if (row.practice_mode.is_some() || multi) && row.state == LearningRunState::Active {
             let qs = questions(&mut tx, last).await?;
             let access = sources_for_questions(&mut tx, auth, &lists, &row, &qs).await?;
             let view = run_view(&mut tx, &row, &qs, &access).await?;
@@ -155,19 +155,18 @@ pub async fn start(
                 .collect()
         } else if multi {
             let limit = t.daily_question_count.map_or(usize::MAX, |n| n as usize);
-            let mut structures = std::collections::HashSet::new();
-            pending
-                .into_iter()
-                .filter(|unit| {
-                    unit.question
-                        .answer_snapshot
-                        .pointer("/multi_select/structure_id")
-                        .and_then(serde_json::Value::as_str)
-                        .is_none_or(|id| structures.insert(id))
-                })
-                .take(limit)
-                .map(|unit| unit.question.id)
-                .collect()
+            multi_select_batches(
+                pending.into_iter().map(|unit| {
+                    (
+                        unit.question.id,
+                        snapshot_structure(&unit.question.answer_snapshot),
+                    )
+                }),
+                limit,
+            )
+            .into_iter()
+            .next()
+            .unwrap_or_default()
         } else if daily {
             pending
                 .iter()

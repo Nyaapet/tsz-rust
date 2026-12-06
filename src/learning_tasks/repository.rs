@@ -165,6 +165,7 @@ pub struct QuestionRow {
     // Cycle-unit projections have no per-attempt hint event.
     #[sqlx(default)]
     pub spelling_hint_seen: bool,
+    pub publication_id: Option<Uuid>,
     pub custom_item_id: Option<Uuid>,
     pub practice_kind: String,
     pub cycle_unit_id: Option<Uuid>,
@@ -183,7 +184,7 @@ pub struct QuestionRow {
 pub async fn questions(tx: &mut Tx<'_>, id: Uuid) -> Result<Vec<QuestionRow>, AppError> {
     sqlx::query_as(
         "SELECT id, position, source_wordlist_id, source_membership_id, source_public_generation,
-        entry_id, entry_archive_generation, pos_id, sense_id, prompt_snapshot, answer_snapshot,
+        entry_id, entry_archive_generation, publication_id, pos_id, sense_id, prompt_snapshot, answer_snapshot,
         cycle_unit_id, practice_kind, custom_item_id,
         EXISTS(SELECT FROM learning_question_spelling_hints h WHERE h.question_id=q.id) AS spelling_hint_seen
         FROM learning_questions q WHERE run_id=$1 ORDER BY position",
@@ -718,7 +719,9 @@ pub(crate) fn effective_run_state(
 ) -> LearningRunState {
     if row.state == LearningRunState::Active {
         if qs.iter().any(|q| !super::question::valid_question(q))
-            || ((row.cycle_id.is_none() || row.practice_mode.is_some())
+            || ((row.cycle_id.is_none()
+                || row.practice_mode.is_some()
+                || row.question_type == crate::question_bank::learning::MULTI_SELECT)
                 && qs.iter().any(|q| !access.available(q)))
         {
             LearningRunState::Invalidated

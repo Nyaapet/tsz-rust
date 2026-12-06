@@ -5,17 +5,74 @@ use crate::question_bank::{
     semantics::{Context, Evidence},
     source,
 };
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 pub(super) struct Catalogue {
     pub rows: Vec<QuestionCandidate>,
+    pub positives: HashMap<(QuestionSource, String), QuestionCandidate>,
     pub local: HashSet<Uuid>,
-    pub evidence: HashMap<Vec<String>, Evidence>,
+    pub positive_semantics: CandidateSemantics,
+    pub distractor_semantics: CandidateSemantics,
     equivalents: HashMap<(Uuid, Uuid), Vec<String>>,
-    pub contexts: HashMap<String, Option<Context>>,
     synonyms: HashMap<Uuid, (HashSet<Uuid>, HashSet<String>)>,
     spelling: Vec<Rival>,
     sub_pos_names: HashMap<String, String>,
+}
+
+#[derive(Default)]
+pub(super) struct CandidateSemantics {
+    pub evidence: HashMap<Vec<String>, Evidence>,
+    pub contexts: HashMap<String, Option<Context>>,
+}
+
+#[derive(Default)]
+struct RecallSeed {
+    keys: BTreeSet<String>,
+    domains: BTreeSet<String>,
+    related: BTreeSet<String>,
+}
+
+async fn unindexed_recall_seeds<'a>(
+    tx: &mut Tx<'_>,
+    rows: &[QuestionCandidate],
+    positives: impl Iterator<Item = &'a QuestionCandidate>,
+    level: &str,
+    semantics: &mut CandidateSemantics,
+) -> Result<Vec<serde_json::Value>, AppError> {
+    let indexed: HashSet<_> = rows
+        .iter()
+        .filter(|r| within_level(&r.level, level))
+        .flat_map(|r| {
+            r.accepted_spellings
+                .iter()
+                .map(|s| (r.source.entry_id, r.part_of_speech.as_str(), s))
+        })
+        .collect();
+    let mut seeds = BTreeMap::<_, RecallSeed>::new();
+    for r in positives.filter(|r| within_level(&r.level, level)) {
+        if r.accepted_spellings
+            .iter()
+            .all(|s| indexed.contains(&(r.source.entry_id, r.part_of_speech.as_str(), s)))
+        {
+            continue;
+        }
+        if let std::collections::hash_map::Entry::Vacant(slot) =
+            semantics.evidence.entry(r.accepted_spellings.clone())
+        {
+            slot.insert(Evidence::load_for_structure(tx, &r.accepted_spellings).await?);
+        }
+        let context = semantics.evidence[&r.accepted_spellings].recall_context(&r.part_of_speech);
+        let seed = seeds
+            .entry((r.source.entry_id, r.part_of_speech.as_str()))
+            .or_default();
+        seed.keys
+            .extend(r.accepted_spellings.iter().map(|s| key_v1(s)));
+        seed.domains.extend(context.domains);
+        seed.related.extend(context.related);
+    }
+    Ok(seeds.into_iter().map(|((entry, pos), seed)| serde_json::json!({
+        "entry_id": entry, "part_of_speech": pos, "keys": seed.keys, "domains": seed.domains, "related": seed.related
+    })).collect())
 }
 struct Rival {
     keys: Vec<String>,
@@ -139,25 +196,52 @@ impl Catalogue {
         let needle = GlossLookup::new(&glosses);
         indexed.retain(|row| row.3.iter().any(|g| needle.overlaps(g)));
         ids.extend(indexed.iter().map(|r| r.0));
-        if multi {
-            let targets: Vec<_> = materials
+        let targets = if multi {
+            materials
                 .values()
                 .filter(|m| m.clues.iter().any(|c| c.structure.is_some()))
                 .map(|m| m.entry)
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        let mut rows = Vec::new();
+        let mut positives = HashMap::new();
+        let target_ids: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|id| targets.contains(id))
+            .collect();
+        for chunk in target_ids.chunks(64) {
+            let projected =
+                source::catalogue_candidates(tx, chunk, &ctx.english_variant, &targets).await?;
+            rows.extend(projected.regular);
+            positives.extend(projected.structured_positives);
+        }
+        let mut positive_semantics = CandidateSemantics::default();
+        if !targets.is_empty() {
+            // The normal choice index excludes context-dependent senses. Use the explicitly
+            // bound positive forms to seed recall when a spelling is absent from that index.
+            let extra = unindexed_recall_seeds(
+                tx,
+                &rows,
+                positives.values(),
+                &ctx.cefr_level,
+                &mut positive_semantics,
+            )
+            .await?;
             let supplement: Vec<Uuid> = sqlx::query_scalar(include_str!("recall.sql"))
-                .bind(targets)
+                .bind(&target_ids)
                 .bind(&ctx.english_variant)
                 .bind(&ctx.cefr_level)
+                .bind(sqlx::types::Json(extra))
                 .fetch_all(&mut **tx)
                 .await
                 .map_err(AppError::internal)?;
             ids.extend(supplement);
         }
-        let mut rows = Vec::new();
-        for chunk in ids.into_iter().collect::<Vec<_>>().chunks(64) {
+        let remaining: Vec<_> = ids.into_iter().filter(|id| !targets.contains(id)).collect();
+        for chunk in remaining.chunks(64) {
             rows.extend(source::candidates(tx, chunk, "C2", &ctx.english_variant).await?);
         }
         let outside: Vec<_> = rows
@@ -256,12 +340,13 @@ impl Catalogue {
         }
         Ok(Self {
             rows,
+            positives,
             local,
             spelling,
             sub_pos_names,
             equivalents,
-            contexts: HashMap::new(),
-            evidence: HashMap::new(),
+            positive_semantics,
+            distractor_semantics: CandidateSemantics::default(),
             synonyms: HashMap::new(),
         })
     }
@@ -321,17 +406,31 @@ impl Catalogue {
         &mut self,
         tx: &mut Tx<'_>,
         rows: &[QuestionCandidate],
+        positive: bool,
     ) -> Result<(), AppError> {
+        let semantics = if positive {
+            &mut self.positive_semantics
+        } else {
+            &mut self.distractor_semantics
+        };
         for r in rows {
-            if !self.evidence.contains_key(&r.accepted_spellings) {
-                self.evidence.insert(
-                    r.accepted_spellings.clone(),
-                    Evidence::load(tx, &r.accepted_spellings).await?,
-                );
+            if !semantics.evidence.contains_key(&r.accepted_spellings) {
+                let evidence = if positive {
+                    Evidence::load_for_structure(tx, &r.accepted_spellings).await?
+                } else {
+                    Evidence::load(tx, &r.accepted_spellings).await?
+                };
+                semantics
+                    .evidence
+                    .insert(r.accepted_spellings.clone(), evidence);
             }
-            if !self.contexts.contains_key(&r.candidate_ref) {
-                let mapped = self.evidence[&r.accepted_spellings].sense_context(r, self.terms(r));
-                self.contexts.insert(r.candidate_ref.clone(), mapped);
+            if !semantics.contexts.contains_key(&r.candidate_ref) {
+                let terms: &[String] = self
+                    .equivalents
+                    .get(&(r.source.publication_id, r.source.sense_id))
+                    .map_or(&[], Vec::as_slice);
+                let mapped = semantics.evidence[&r.accepted_spellings].sense_context(r, terms);
+                semantics.contexts.insert(r.candidate_ref.clone(), mapped);
             }
             if let std::collections::hash_map::Entry::Vacant(slot) =
                 self.synonyms.entry(r.source.entry_id)
@@ -357,6 +456,17 @@ impl Catalogue {
         }) || b_terms
             .iter()
             .any(|term| meanings_overlap(term, &a.definition))
+    }
+
+    pub(super) fn same_dictionary_sense(
+        &self,
+        a: &QuestionCandidate,
+        b: &QuestionCandidate,
+    ) -> bool {
+        let aligned = |r: &QuestionCandidate| {
+            self.positive_semantics.evidence[&r.accepted_spellings].explicit_sense(r, self.terms(r))
+        };
+        aligned(a).is_some_and(|id| aligned(b) == Some(id))
     }
 
     pub(super) fn synonyms(&self, a: &QuestionCandidate, b: &QuestionCandidate) -> bool {

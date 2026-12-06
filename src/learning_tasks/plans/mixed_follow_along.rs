@@ -141,6 +141,10 @@ pub(in crate::learning_tasks) async fn pool(
     let (mut result, slots, kinds) =
         available_slots(tx, access, context, question_type, policy, mode).await?;
     result.candidates = interleave(slots.into_iter().map(Some).collect(), &kinds);
+    if result.choice_preview.is_some() {
+        // A target assigned to follow-along is part of the plan's usable scope.
+        service::strict_choice_preview(&mut result, access, context)?;
+    }
     Ok(result)
 }
 
@@ -219,9 +223,9 @@ async fn available_slots(
             service::candidates_for_sources(tx, access, context, question_type, true, policy)
                 .await?;
         result.choice_preview = questions.choice_preview;
+        result.choice_failures = questions.choice_failures;
         if structured {
             result.exclusions = questions.exclusions;
-            result.choice_failures = questions.choice_failures;
         }
         questions
             .candidates

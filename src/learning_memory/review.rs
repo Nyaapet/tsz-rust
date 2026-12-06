@@ -42,6 +42,7 @@ impl ItemRow {
     fn question(&self) -> QuestionRow {
         QuestionRow {
             spelling_hint_seen: false,
+            publication_id: None,
             custom_item_id: None,
             practice_kind: "new".into(),
             cycle_unit_id: None,

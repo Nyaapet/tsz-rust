@@ -8,6 +8,7 @@ struct Frame<'a> {
     start: usize,
     end: usize,
     form: Uuid,
+    spelling: &'a str,
 }
 
 fn word_char(c: char) -> bool {
@@ -64,14 +65,14 @@ fn frame<'a>(material: &'a Material<'_>, id: Uuid, dialect: Dialect) -> Option<F
                 {
                     continue;
                 }
-                if matched.is_some_and(|prior| prior != (at, end, form.id)) {
+                if matched.is_some_and(|(a, b, id, _)| (a, b, id) != (at, end, form.id)) {
                     return None;
                 }
-                matched = Some((at, end, form.id));
+                matched = Some((at, end, form.id, spelling));
             }
         }
     }
-    let (at, end, form) = matched?;
+    let (at, end, form, spelling) = matched?;
     // A content word can narrow a polysemous frame ("draw a picture"). A shared structure
     // binding alone cannot prove all senses apply to that example; leave it unassessed.
     let neutral = |s: &str| {
@@ -122,6 +123,7 @@ fn frame<'a>(material: &'a Material<'_>, id: Uuid, dialect: Dialect) -> Option<F
         id,
         text,
         form,
+        spelling,
         start: text[..at].chars().count(),
         end: text[..end].chars().count(),
     })
@@ -218,12 +220,15 @@ fn positives(
             if *gid != frame.id {
                 continue;
             }
-            if let Some(row) = catalog.rows.iter().find(|r| {
-                r.source.publication_id == material.publication
-                    && r.source.pos_id == material.pos.pos_id
-                    && r.source.sense_id == sense.id
-                    && r.source.definition_id == *id
-            }) {
+            let source = QuestionSource {
+                entry_id: material.entry,
+                publication_id: material.publication,
+                pos_id: material.pos.pos_id,
+                sense_id: sense.id,
+                definition_id: *id,
+                form_id: frame.form,
+            };
+            if let Some(row) = catalog.positives.get(&(source, frame.spelling.to_owned())) {
                 options.push(row.clone());
                 break;
             }
@@ -234,13 +239,16 @@ fn positives(
 }
 
 fn conflicts(a: &QuestionCandidate, b: &QuestionCandidate) -> bool {
-    a.accepted_spellings
-        .iter()
-        .any(|x| b.accepted_spellings.iter().any(|y| key_v1(x) == key_v1(y)))
-        || a.other_definitions
+    a.accepted_spellings.iter().chain([&a.spelling]).any(|x| {
+        b.accepted_spellings
             .iter()
-            .chain([&a.definition])
-            .any(|d| meanings_overlap(d, &b.definition))
+            .chain([&b.spelling])
+            .any(|y| key_v1(x) == key_v1(y))
+    }) || a
+        .other_definitions
+        .iter()
+        .chain([&a.definition])
+        .any(|d| meanings_overlap(d, &b.definition))
         || b.other_definitions
             .iter()
             .any(|d| meanings_overlap(d, &a.definition))
@@ -254,7 +262,7 @@ fn wrong_quality(
     positive: &[QuestionCandidate],
     c: &QuestionCandidate,
 ) -> Option<u16> {
-    let c_ev = &catalog.evidence[&c.accepted_spellings];
+    let c_ev = &catalog.distractor_semantics.evidence[&c.accepted_spellings];
     let mut best = 0;
     let mut all_curated = true;
     let mut all_aligned = true;
@@ -262,7 +270,7 @@ fn wrong_quality(
         if conflicts(a, c) || catalog.equivalent_labels(a, c) || catalog.synonyms(a, c) {
             return None;
         }
-        let a_ev = &catalog.evidence[&a.accepted_spellings];
+        let a_ev = &catalog.positive_semantics.evidence[&a.accepted_spellings];
         let curated = m
             .meanings
             .senses
@@ -281,9 +289,9 @@ fn wrong_quality(
         {
             return None;
         }
-        let aligned = catalog.contexts[&a.candidate_ref]
+        let aligned = catalog.positive_semantics.contexts[&a.candidate_ref]
             .as_ref()
-            .zip(catalog.contexts[&c.candidate_ref].as_ref());
+            .zip(catalog.distractor_semantics.contexts[&c.candidate_ref].as_ref());
         all_aligned &= aligned.is_some();
         if let Some((ctx, other)) = aligned {
             best = best.max(ctx.quality(a, other, c).unwrap_or(0));
@@ -327,8 +335,13 @@ fn choose_wrong<'a>(
                 let redundancy = picked
                     .iter()
                     .filter_map(|p| {
-                        let prior = catalog.contexts[&p.candidate_ref].as_ref()?;
-                        prior.quality(p, catalog.contexts[&c.candidate_ref].as_ref()?, c)
+                        let prior =
+                            catalog.distractor_semantics.contexts[&p.candidate_ref].as_ref()?;
+                        prior.quality(
+                            p,
+                            catalog.distractor_semantics.contexts[&c.candidate_ref].as_ref()?,
+                            c,
+                        )
                     })
                     .max()
                     .unwrap_or(0);
@@ -375,10 +388,16 @@ pub(super) async fn multi_select(
         {
             continue;
         }
+        if all.len() < 2 {
+            continue;
+        }
+        catalog.prepare_evidence(tx, &all, true).await?;
         let mut shown = Vec::new();
         for row in &all {
             if shown.iter().all(|prev| {
-                independent(prev, row, material, dialect) && !catalog.equivalent_labels(prev, row)
+                independent(prev, row, material, dialect)
+                    && !catalog.equivalent_labels(prev, row)
+                    && !catalog.same_dictionary_sense(prev, row)
             }) {
                 shown.push(row.clone());
                 if shown.len() == 3 {
@@ -401,8 +420,7 @@ pub(super) async fn multi_select(
             })
             .cloned()
             .collect();
-        catalog.prepare_evidence(tx, &all).await?;
-        catalog.prepare_evidence(tx, &possible).await?;
+        catalog.prepare_evidence(tx, &possible, false).await?;
         let wrong_limit =
             2 + usize::from((id.as_bytes()[15] ^ material.sense.id.as_bytes()[15]) & 1);
         let wrong = choose_wrong(catalog, material, &all, &possible, level, wrong_limit);

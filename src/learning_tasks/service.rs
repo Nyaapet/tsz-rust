@@ -239,7 +239,7 @@ pub(super) async fn candidates_for_sources(
     Ok(candidates)
 }
 
-fn strict_choice_preview(
+pub(super) fn strict_choice_preview(
     pool: &mut CandidatePool,
     access: &SourceAccess,
     context: &LearningContext,

@@ -789,8 +789,8 @@ use utoipa::{
 )]
 pub struct ApiDoc;
 
-/// Utoipa emits internally tagged enum branches as open objects. Close the
-/// tagged unions that stay on the wire so OpenAPI mirrors serde's strict union.
+/// Utoipa can emit strict enum branches as open objects. Close the affected
+/// wire unions so OpenAPI matches Serde validation.
 struct DetectionSnapshotSchemaAddon;
 
 impl Modify for DetectionSnapshotSchemaAddon {
@@ -803,6 +803,7 @@ impl Modify for DetectionSnapshotSchemaAddon {
             "SurfaceMatchCandidateV2",
             "ExistingSurfaceSourceV2",
             "SurfaceMatchItemV3",
+            "SubmitLearningAnswer",
         ] {
             let mut tagged_union = component_schema_json(components, name);
             for branch in tagged_union["oneOf"]

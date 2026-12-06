@@ -1,5 +1,7 @@
 mod account_deletion_support;
 mod learning_tasks_support;
+#[path = "question_bank_handler/structured_context.rs"]
+mod structured_context;
 #[path = "question_bank_handler/structured_hints.rs"]
 mod structured_hints;
 mod wordlists_support;
@@ -3716,6 +3718,105 @@ async fn structured_cricket_list(pool: &PgPool, f: &Fixture) -> Value {
 }
 
 #[sqlx::test]
+async fn daily_structured_coverage_reserves_separate_days_for_a_shared_structure(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let list = structured_cricket_list(&pool, &f).await;
+    let mut input = json!({
+        "task_type":"daily", "wordlist_ids":[list], "daily_question_count":2,
+        "question_type":"multi_select_en_to_zh", "choice_policy":"strict_tiered_v1",
+    });
+    let preview_path = "/api/v1/me/learning-plans/preview";
+    let preview = structured_request(&f, "POST", preview_path, input.clone()).await;
+    let today: chrono::NaiveDate = serde_json::from_value(preview["business_day"].clone()).unwrap();
+    let tomorrow = today.succ_opt().unwrap();
+
+    input["schedule"] = json!({"start_date":today,"end_date":today});
+    let short = structured_request(&f, "POST", preview_path, input.clone()).await;
+    assert_eq!(short["eligible_count"], 2, "{short}");
+    assert_eq!(short["estimated_learning_days"], 2, "{short}");
+    assert_eq!(short["can_create"], false, "{short}");
+
+    let mut rejected_input = input.clone();
+    rejected_input["name"] = json!("分日练习");
+    rejected_input["idempotency_key"] = json!(Uuid::now_v7());
+    rejected_input["preview_fingerprint"] = short["preview_fingerprint"].clone();
+    let create_path = "/api/v1/me/learning-plans";
+    let (status, rejected) =
+        call_with_capabilities(&f, "POST", create_path, rejected_input, STRUCTURED_CAPS).await;
+    assert_eq!(status, 400, "{rejected}");
+
+    input["schedule"]["end_date"] = json!(tomorrow);
+    let preview = structured_request(&f, "POST", preview_path, input.clone()).await;
+    assert_eq!(preview["can_create"], true, "{preview}");
+    input["name"] = json!("分日练习");
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    input["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    let plan = structured_request(&f, "POST", create_path, input).await;
+    assert_eq!(plan["today_available_count"], 1, "{plan}");
+    assert_eq!(plan["estimated_learning_days"], 2, "{plan}");
+    assert_eq!(plan["schedule_at_risk"], false, "{plan}");
+    let task_id: Uuid = serde_json::from_value(plan["task"]["id"].clone()).unwrap();
+    let task_path = format!("/api/v1/me/learning-plans/{task_id}");
+    let run_path = format!("{task_path}/runs");
+    let start = |after: Value| {
+        json!({
+            "idempotency_key":Uuid::now_v7(),
+            "expected_revision":plan["task"]["revision"], "after_run_id":after,
+        })
+    };
+    let first = structured_request(&f, "POST", &run_path, start(Value::Null)).await;
+    assert_eq!(first["target_count"], 1, "{first}");
+    let active = structured_request(&f, "GET", &task_path, Value::Null).await;
+    assert_eq!(active["estimated_learning_days"], 2, "{active}");
+
+    let questions_path = format!(
+        "/api/v1/me/learning-runs/{}/questions",
+        first["id"].as_str().unwrap()
+    );
+    let questions = structured_request(&f, "GET", &questions_path, Value::Null).await;
+    let question = &questions["items"][0];
+    let choices: Vec<_> = question["multi_select"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| matches!(o["definition"].as_str(), Some("板球" | "蟋蟀")))
+        .map(|o| o["option_id"].clone())
+        .collect();
+    assert_eq!(choices.len(), 2);
+    let answer = structured_request(
+        &f, "POST", &learning_tasks_support::answer_path(&first),
+        json!({"idempotency_key":Uuid::now_v7(),"question_id":question["id"],"selected_option_ids":choices}),
+    ).await;
+    assert_eq!(answer["is_correct"], true, "{answer}");
+    let completed_day = structured_request(&f, "GET", &task_path, Value::Null).await;
+    assert_eq!(completed_day["today_available_count"], 0, "{completed_day}");
+    assert_eq!(
+        completed_day["estimated_learning_days"], 1,
+        "{completed_day}"
+    );
+    assert_eq!(completed_day["estimate_from_day"], json!(tomorrow));
+
+    // Shift the isolated first-day facts back by one business day to open the second batch.
+    sqlx::query("UPDATE learning_runs SET business_day=business_day-1,window_start=window_start-interval '1 day',window_end=window_end-interval '1 day',expires_at=expires_at-interval '1 day' WHERE task_id=$1")
+        .bind(task_id).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE learning_completions SET business_day=business_day-1,completed_at=completed_at-interval '1 day' WHERE task_id=$1")
+        .bind(task_id).execute(&pool).await.unwrap();
+    let second = structured_request(&f, "POST", &run_path, start(first["id"].clone())).await;
+    assert_eq!(second["target_count"], 1, "{second}");
+    let second_id: Uuid = serde_json::from_value(second["id"].clone()).unwrap();
+    let first_id: Uuid = serde_json::from_value(first["id"].clone()).unwrap();
+    let distinct_targets: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT cycle_unit_id) FROM learning_questions WHERE run_id IN ($1,$2)",
+    )
+    .bind(first_id)
+    .bind(second_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(distinct_targets, 2);
+}
+
+#[sqlx::test]
 async fn structured_selection_is_graded_once_and_changes_the_next_due_skill(pool: PgPool) {
     let f = fixture(&pool).await;
     let list = structured_cricket_list(&pool, &f).await;
@@ -3900,6 +4001,7 @@ async fn structured_fallback_uses_only_the_enabled_answer_formats(pool: PgPool) 
 #[sqlx::test]
 async fn new_question_formats_can_share_a_plan_with_follow_along(pool: PgPool) {
     let mut f = fixture(&pool).await;
+    let apple_list = f.list;
     let apple = f.entries[0];
     let orange = f.entries[2];
     fixture_list(&mut f, &[apple, orange]).await;
@@ -3912,7 +4014,7 @@ async fn new_question_formats_can_share_a_plan_with_follow_along(pool: PgPool) {
         (
             "multi_select_en_to_zh",
             Some("strict_tiered_v1"),
-            json!([f.list, cricket_list]),
+            json!([apple_list, cricket_list]),
             "multi_select",
         ),
         (
@@ -3938,10 +4040,30 @@ async fn new_question_formats_can_share_a_plan_with_follow_along(pool: PgPool) {
         .await;
         assert_eq!(status, 200, "{preview}");
         assert_eq!(preview["can_create"], true, "{preview}");
+        if policy.is_some() {
+            assert_eq!(preview["choice"]["unavailable_count"], 0, "{preview}");
+            assert_eq!(preview["choice"]["total_count"], preview["eligible_count"]);
+            let mut with_orange = input.clone();
+            with_orange["wordlist_ids"][0] = json!(f.list);
+            let (status, partial) = call_with_capabilities(
+                &f,
+                "POST",
+                "/api/v1/me/learning-plans/preview",
+                with_orange,
+                &caps,
+            )
+            .await;
+            assert_eq!(status, 200, "{partial}");
+            assert_eq!(partial["choice"]["unavailable_count"], 1, "{partial}");
+            assert_eq!(
+                partial["choice"]["unavailable_items"][0]["entry_id"],
+                json!(orange)
+            );
+            assert_eq!(partial["eligible_count"], preview["eligible_count"]);
+        }
         input["name"] = json!("混合跟读");
         input["idempotency_key"] = json!(Uuid::now_v7());
         input["preview_fingerprint"] = preview["preview_fingerprint"].clone();
-        input["accept_partial_choice"] = json!(true);
         let (status, plan) =
             call_with_capabilities(&f, "POST", "/api/v1/me/learning-plans", input, &caps).await;
         assert_eq!(status, 200, "{plan}");
@@ -3957,6 +4079,41 @@ async fn new_question_formats_can_share_a_plan_with_follow_along(pool: PgPool) {
                 .0,
             409
         );
+        if policy.is_some() {
+            let (status, listing) =
+                call_with_capabilities(&f, "GET", "/api/v1/me/learning-plans", Value::Null, &caps)
+                    .await;
+            assert_eq!(status, 200, "{listing}");
+            let listed = listing["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["task"]["id"] == plan["task"]["id"])
+                .unwrap();
+            assert_eq!(listed["can_start"], true, "{listed}");
+            assert_eq!(
+                listed["current_cycle"]["total_count"],
+                preview["eligible_count"]
+            );
+
+            let (status, refreshed) = call_with_capabilities(
+                &f,
+                "POST",
+                &format!("{}/preview", cycle_path(&plan)),
+                refresh_request(&plan),
+                &caps,
+            )
+            .await;
+            assert_eq!(status, 200, "{refreshed}");
+            assert_eq!(
+                refreshed["source_refresh"]["unavailable_count"], 0,
+                "{refreshed}"
+            );
+            assert_eq!(
+                refreshed["preview"]["eligible_count"],
+                preview["eligible_count"]
+            );
+        }
         let (status, run) = call_with_capabilities(
             &f, "POST", &format!("{task_path}/runs"),
             json!({"idempotency_key":Uuid::now_v7(),"expected_revision":plan["task"]["revision"],"after_run_id":null}),
