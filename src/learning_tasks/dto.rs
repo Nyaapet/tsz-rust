@@ -224,6 +224,9 @@ pub struct LearningTaskPage {
 pub struct LearningRun {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
+    pub translation_summary: Option<super::translation::LearningTranslationSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub practice_mode: Option<String>,
     pub id: Uuid,
     pub task_id: Uuid,
@@ -313,6 +316,9 @@ pub struct LearningFollowAlongQuestion {
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LearningQuestion {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub translation: Option<super::translation::LearningTranslationQuestion>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub follow_along: Option<LearningFollowAlongQuestion>,

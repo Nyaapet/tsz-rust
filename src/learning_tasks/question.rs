@@ -22,6 +22,10 @@ pub const ANSWER_NORMALIZATION_VERSION: i16 = 1;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnswerSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) translation: Option<super::translation::TranslationExample>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) translation_variants: Vec<super::translation::TranslationExample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) follow_along: Option<crate::follow_along::source::TaskPrompt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_word: Option<crate::wordlists::dto::CustomWord>,
@@ -174,6 +178,19 @@ pub(crate) fn valid_question(q: &super::repository::QuestionRow) -> bool {
     let Ok(answer) = serde_json::from_value::<AnswerSnapshot>(q.answer_snapshot.clone()) else {
         return false;
     };
+    if let Some(example) = &answer.translation {
+        return answer.follow_along.is_none()
+            && answer.choice.is_none()
+            && answer.multi_select.is_none()
+            && q.entry_id.is_some()
+            && q.sense_id.is_some()
+            && example
+                .clues
+                .first()
+                .is_some_and(|clue| clue.text == prompt.definition && chinese_prompt(&clue.text))
+            && !example.reference.trim().is_empty()
+            && !example.target_forms.is_empty();
+    }
     chinese_prompt(&prompt.definition)
         && !answer.answers.is_empty()
         && answer.answers.iter().all(|s| english_spelling(s))
@@ -265,6 +282,8 @@ fn build_with_policy(
                     .collect();
                 let has_base = forms.iter().any(|f| f.form_type.as_str() == "base");
                 let mut answer = AnswerSnapshot {
+                    translation: None,
+                    translation_variants: vec![],
                     custom_word: None,
                     wordlist_fallback: false,
                     follow_along: None,
@@ -395,6 +414,8 @@ pub fn custom_candidate(
             part_of_speech: String::new(),
         },
         answer: AnswerSnapshot {
+            translation: None,
+            translation_variants: vec![],
             custom_word: Some(word.clone()),
             wordlist_fallback: true,
             follow_along: None,
@@ -518,6 +539,8 @@ mod tests {
         assert_eq!(business_window(before).0.to_string(), "2026-10-07");
         assert_eq!(business_window(after).0.to_string(), "2026-10-08");
         let snapshot = AnswerSnapshot {
+            translation: None,
+            translation_variants: vec![],
             custom_word: None,
             wordlist_fallback: false,
             follow_along: None,
@@ -540,6 +563,8 @@ mod tests {
             ("ＣＥＮＴＥＲ", "center"),
         ] {
             let historical = AnswerSnapshot {
+                translation: None,
+                translation_variants: vec![],
                 custom_word: None,
                 wordlist_fallback: false,
                 follow_along: None,

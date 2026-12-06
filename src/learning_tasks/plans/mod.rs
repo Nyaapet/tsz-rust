@@ -3,13 +3,13 @@
 //! Main record: tsz/docs/features/task-spelling-creation/.
 pub mod dto;
 pub mod handler;
-pub(super) mod mixed_follow_along;
+pub(super) mod mixed_questions;
 mod queries;
 mod runs;
 mod source_refresh;
 mod spelling_resume;
 
-use super::{dto::*, question::*, repository::*, service};
+use super::{dto::*, question::*, repository::*, service, translation};
 use crate::{auth::extract::AuthUser, error::AppError, platform::hash_json as hash};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use dto::*;
@@ -24,6 +24,7 @@ struct PlanMeta {
     generation_policy: String,
     choice_policy: Option<String>,
     follow_along_mode: Option<String>,
+    translation_mode: Option<String>,
     start_date: Option<NaiveDate>,
     end_date: Option<NaiveDate>,
 }
@@ -49,11 +50,25 @@ struct Unit {
     practice_success_days: i16,
 }
 async fn meta(tx: &mut Tx<'_>, id: Uuid) -> Result<PlanMeta, AppError> {
-    sqlx::query_as("SELECT generation_policy,choice_policy,follow_along_mode,start_date,end_date FROM learning_tasks WHERE id=$1")
+    sqlx::query_as("SELECT generation_policy,choice_policy,follow_along_mode,translation_mode,start_date,end_date FROM learning_tasks WHERE id=$1")
         .bind(id)
         .fetch_one(&mut **tx)
         .await
         .map_err(AppError::internal)
+}
+impl PlanMeta {
+    fn extra_questions(&self) -> ExtraQuestions {
+        ExtraQuestions {
+            follow_along: self
+                .follow_along_mode
+                .as_deref()
+                .map(FollowAlongMode::from_stored),
+            translation: self
+                .translation_mode
+                .as_deref()
+                .map(TranslationMode::from_stored),
+        }
+    }
 }
 async fn latest(tx: &mut Tx<'_>, id: Uuid) -> Result<CycleRow, AppError> {
     sqlx::query_as("SELECT * FROM learning_cycles WHERE task_id=$1 ORDER BY cycle_number DESC LIMIT 1 FOR UPDATE").bind(id).fetch_one(&mut **tx).await.map_err(AppError::internal)
@@ -148,6 +163,21 @@ pub(crate) fn mixed_follow_along_capable(headers: &axum::http::HeaderMap) -> boo
         })
 }
 fn validate(input: &PreviewLearningPlan) -> Result<(), AppError> {
+    if input.translation_mode == Some(TranslationMode::OnlyV1)
+        && (input.follow_along_mode.is_some()
+            || input.choice_policy.is_some()
+            || input
+                .question_type
+                .as_deref()
+                .is_some_and(|kind| kind != "spelling_zh_to_en"))
+    {
+        return Err(invalid("纯翻译任务只能选择翻译题型"));
+    }
+    if input.translation_mode.is_some()
+        && input.question_type.as_deref() == Some(super::handwriting::KIND)
+    {
+        return Err(invalid("请使用统一拼写与翻译混练"));
+    }
     if matches!(input.follow_along_mode, Some(FollowAlongMode::OnlyV1))
         && (input.choice_policy.is_some()
             || input
@@ -164,7 +194,8 @@ fn validate(input: &PreviewLearningPlan) -> Result<(), AppError> {
             || input.task_type != LearningTaskType::Longterm
             || input.wordlist_ids.len() != 1
             || input.schedule.is_some()
-            || input.follow_along_mode.is_some())
+            || input.follow_along_mode.is_some()
+            || input.translation_mode.is_some())
     {
         return Err(invalid("原形拼写续练仅适用于单份词表的长期练习"));
     }
@@ -295,7 +326,10 @@ async fn preview_in(
         &input.wordlist_ids,
         input.question_type.as_deref(),
         input.choice_policy.as_deref(),
-        input.follow_along_mode,
+        ExtraQuestions {
+            follow_along: input.follow_along_mode,
+            translation: input.translation_mode,
+        },
     )
     .await?;
     let custom_word_count: i64 = sqlx::query_scalar(
@@ -308,6 +342,12 @@ async fn preview_in(
     let at = now(tx).await?;
     let day = business_window(at).0;
     let count = pool.candidates.len() as i64;
+    let translation_count = input.translation_mode.map(|_| {
+        pool.candidates
+            .iter()
+            .filter(|c| c.answer.translation.is_some())
+            .count() as i64
+    });
     let estimated = if input.practice_mode.is_some() {
         None
     } else {
@@ -334,6 +374,8 @@ async fn preview_in(
             .any(|c| c.answer.follow_along.is_some())
     {
         reasons.push("词表中没有符合当前口音的正式示范音，暂不能创建跟读任务".into());
+    } else if translation_count == Some(0) && count == 0 {
+        reasons.push("这份词表暂无可练的中英例句".into());
     } else if count == 0 {
         reasons.push(
             if input.question_type.as_deref() == Some(crate::question_bank::learning::MULTI_SELECT)
@@ -382,6 +424,7 @@ async fn preview_in(
     Ok((
         LearningPlanPreview {
             choice: pool.choice_preview,
+            translation_count,
             entry_count,
             eligible_count: count,
             custom_word_count,
@@ -598,8 +641,8 @@ pub async fn create(
     }
     let id = Uuid::now_v7();
     let s = input.schedule.as_ref();
-    sqlx::query("INSERT INTO learning_tasks(id,user_id,name,task_type,wordlist_ids,daily_question_count,ends_at,create_key,create_hash,generation_policy,start_date,end_date,question_type,choice_policy,follow_along_mode) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$13,$10,$11,$12,$14,$15)")
- .bind(id).bind(auth.subject).bind(input.name.trim()).bind(input.task_type).bind(&input.wordlist_ids).bind(input.daily_question_count).bind(s.map(|s|boundary(s.end_date+Duration::days(1)))).bind(input.idempotency_key).bind(h).bind(s.map(|s|s.start_date)).bind(s.map(|s|s.end_date)).bind(input.question_type.as_deref().unwrap_or("spelling_zh_to_en")).bind(input.practice_mode.as_deref().unwrap_or("coverage_v1")).bind(input.choice_policy.as_deref()).bind(input.follow_along_mode.map(FollowAlongMode::as_str)).execute(&mut *tx).await.map_err(AppError::internal)?;
+    sqlx::query("INSERT INTO learning_tasks(id,user_id,name,task_type,wordlist_ids,daily_question_count,ends_at,create_key,create_hash,generation_policy,start_date,end_date,question_type,choice_policy,follow_along_mode,translation_mode) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$13,$10,$11,$12,$14,$15,$16)")
+ .bind(id).bind(auth.subject).bind(input.name.trim()).bind(input.task_type).bind(&input.wordlist_ids).bind(input.daily_question_count).bind(s.map(|s|boundary(s.end_date+Duration::days(1)))).bind(input.idempotency_key).bind(h).bind(s.map(|s|s.start_date)).bind(s.map(|s|s.end_date)).bind(input.question_type.as_deref().unwrap_or("spelling_zh_to_en")).bind(input.practice_mode.as_deref().unwrap_or("coverage_v1")).bind(input.choice_policy.as_deref()).bind(input.follow_along_mode.map(FollowAlongMode::as_str)).bind(input.translation_mode.map(TranslationMode::as_str)).execute(&mut *tx).await.map_err(AppError::internal)?;
     if let Some((key, _)) = direct_keys {
         sqlx::query("UPDATE learning_tasks SET direct_practice_key=$2 WHERE id=$1")
             .bind(id)
@@ -657,7 +700,7 @@ pub(super) async fn require_legacy_in(
     auth: &AuthUser,
     id: Option<Uuid>,
 ) -> Result<(), AppError> {
-    let has:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM learning_tasks WHERE user_id=$1 AND ($2::uuid IS NULL OR id=$2) AND generation_policy<>'legacy_v1' AND ($2::uuid IS NOT NULL OR (question_type='spelling_zh_to_en' AND follow_along_mode IS NULL)))").bind(auth.subject).bind(id).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
+    let has:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM learning_tasks WHERE user_id=$1 AND ($2::uuid IS NULL OR id=$2) AND generation_policy<>'legacy_v1' AND ($2::uuid IS NOT NULL OR (question_type='spelling_zh_to_en' AND follow_along_mode IS NULL AND translation_mode IS NULL)))").bind(auth.subject).bind(id).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
     if has {
         return Err(conflict("任务功能已更新，请刷新页面后继续"));
     }
@@ -765,6 +808,7 @@ async fn cycle_preview_in(
             .follow_along_mode
             .as_deref()
             .map(FollowAlongMode::from_stored),
+        translation_mode: m.extra_questions().translation,
         choice_policy: m.choice_policy.clone(),
         practice_mode: None,
         question_type: t.question_type.clone(),
@@ -933,6 +977,7 @@ mod structured_policy_tests {
             reuse_active: false,
             choice_policy: Some("multi_single_v1".into()),
             follow_along_mode: None,
+            translation_mode: None,
             practice_mode: None,
             question_type: Some("multi_select_en_to_zh".into()),
             task_type: LearningTaskType::Longterm,

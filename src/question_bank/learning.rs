@@ -183,6 +183,7 @@ pub async fn capability_guard(
     let handwriting = crate::learning_tasks::handwriting::supported(request.headers());
     let meaning_choice = meaning_choice_capable(request.headers());
     let follow_along = crate::learning_tasks::plans::mixed_follow_along_capable(request.headers());
+    let translation = crate::learning_tasks::translation::capable(request.headers());
     let structured = structured_capable(request.headers());
     if structured
         && mastery_capable
@@ -191,6 +192,7 @@ pub async fn capability_guard(
         && configured
         && handwriting
         && follow_along
+        && translation
     {
         return Ok(run_with_vary(request, next).await);
     }
@@ -240,17 +242,19 @@ pub async fn capability_guard(
         }
     }
     let sql = if is_run {
-        "SELECT r.question_type,t.generation_policy,r.generation_version='wordlist_all_v1',t.follow_along_mode IS NOT NULL FROM learning_runs r JOIN learning_tasks t ON t.id=r.task_id WHERE r.id=$1 AND r.user_id=$2"
+        "SELECT r.question_type,t.generation_policy,r.generation_version='wordlist_all_v1',t.follow_along_mode IS NOT NULL,t.translation_mode IS NOT NULL FROM learning_runs r JOIN learning_tasks t ON t.id=r.task_id WHERE r.id=$1 AND r.user_id=$2"
     } else {
-        "SELECT t.question_type,t.generation_policy,EXISTS(SELECT 1 FROM learning_cycles c WHERE c.task_id=t.id AND c.generation_version='wordlist_all_v1'),t.follow_along_mode IS NOT NULL FROM learning_tasks t WHERE t.id=$1 AND t.user_id=$2"
+        "SELECT t.question_type,t.generation_policy,EXISTS(SELECT 1 FROM learning_cycles c WHERE c.task_id=t.id AND c.generation_version='wordlist_all_v1'),t.follow_along_mode IS NOT NULL,t.translation_mode IS NOT NULL FROM learning_tasks t WHERE t.id=$1 AND t.user_id=$2"
     };
-    let kind: Option<(String, String, bool, bool)> = sqlx::query_as(sql)
+    let kind: Option<(String, String, bool, bool, bool)> = sqlx::query_as(sql)
         .bind(id)
         .bind(auth.subject)
         .fetch_optional(&state.pool)
         .await
         .map_err(AppError::internal)?;
-    if !follow_along && kind.as_ref().is_some_and(|(_, _, _, spoken)| *spoken) {
+    if kind.as_ref().is_some_and(|(_, _, _, spoken, written)| {
+        (!follow_along && *spoken) || (!translation && *written)
+    }) {
         return Err(AppError::not_found(if is_run {
             "轮次不存在"
         } else {
@@ -260,11 +264,11 @@ pub async fn capability_guard(
     if !handwriting
         && kind
             .as_ref()
-            .is_some_and(|(kind, _, _, _)| kind == crate::learning_tasks::handwriting::KIND)
+            .is_some_and(|(kind, _, _, _, _)| kind == crate::learning_tasks::handwriting::KIND)
     {
         return Err(super::conflict("此客户端不支持手写拼写，请更新后继续"));
     }
-    if kind.as_ref().is_some_and(|(kind, _, mixed, _)| {
+    if kind.as_ref().is_some_and(|(kind, _, mixed, _, _)| {
         (matches!(kind.as_str(), MULTI_SELECT | FORM_SPELLING) && !structured)
             || (kind == CHOICE_EN_TO_ZH && !meaning_choice)
             || (is_choice(Some(kind))
@@ -277,7 +281,7 @@ pub async fn capability_guard(
     }
     if kind
         .as_ref()
-        .is_some_and(|(_, mode, _, _)| mode == crate::learning_tasks::mastery::MODE)
+        .is_some_and(|(_, mode, _, _, _)| mode == crate::learning_tasks::mastery::MODE)
         && !mastery_capable
     {
         return Err(super::conflict("请更新客户端后使用按掌握情况练习"));

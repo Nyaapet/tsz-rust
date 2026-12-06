@@ -7,6 +7,7 @@ use crate::{
     platform::hash_json as hash,
 };
 use sqlx::PgPool;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 async fn answer_receipt(
@@ -117,6 +118,9 @@ pub async fn answer(
     }
     let snapshot: AnswerSnapshot =
         serde_json::from_value(q.answer_snapshot.clone()).map_err(AppError::internal)?;
+    if snapshot.translation.is_some() {
+        return Err(invalid("请通过翻译题提交作答"));
+    }
     if row.practice_mode.is_some()
         && qs
             .iter()
@@ -231,57 +235,148 @@ pub async fn answer(
             _ => return Err(invalid("答案格式与本题题型不符")),
         }
     };
-    let at = now(&mut tx).await?;
+    let context = AnswerContext {
+        auth,
+        row: &row,
+        qs: &qs,
+        q,
+        ans: &ans,
+        access: &access,
+        lists: &lists,
+        invitation_rewards_enabled,
+        memory_enabled,
+    };
+    let result = GradedAnswer {
+        submitted,
+        normalized,
+        correct,
+        grading_version,
+        practice: if spoken {
+            PracticeEvidence::Speech
+        } else {
+            PracticeEvidence::Standard
+        },
+    };
+    let answer_id = record(&mut tx, context, result, request_key, h).await?;
+    tx.commit().await.map_err(AppError::internal)?;
+    receipt_view(pool, auth, id, answer_id).await
+}
+
+pub(in crate::learning_tasks) struct AnswerContext<'a> {
+    pub auth: &'a AuthUser,
+    pub row: &'a RunRow,
+    pub qs: &'a [QuestionRow],
+    pub q: &'a QuestionRow,
+    pub ans: &'a HashMap<Uuid, AnswerRow>,
+    pub access: &'a SourceAccess,
+    pub lists: &'a [Uuid],
+    pub invitation_rewards_enabled: bool,
+    pub memory_enabled: bool,
+}
+
+pub(in crate::learning_tasks) struct GradedAnswer {
+    pub submitted: String,
+    pub normalized: String,
+    pub correct: bool,
+    pub grading_version: &'static str,
+    pub practice: PracticeEvidence,
+}
+
+#[derive(PartialEq, Eq)]
+pub(in crate::learning_tasks) enum PracticeEvidence {
+    Standard,
+    Speech,
+    TranslationIndependent,
+    TranslationMistake,
+    TranslationAssisted,
+    TranslationDeferred,
+}
+
+pub(in crate::learning_tasks) async fn record(
+    tx: &mut Tx<'_>,
+    context: AnswerContext<'_>,
+    answer: GradedAnswer,
+    request_key: Uuid,
+    h: Vec<u8>,
+) -> Result<Uuid, AppError> {
+    let AnswerContext {
+        auth,
+        row,
+        qs,
+        q,
+        ans,
+        access,
+        lists,
+        invitation_rewards_enabled,
+        memory_enabled,
+    } = context;
+    let GradedAnswer {
+        submitted,
+        normalized,
+        correct,
+        grading_version,
+        practice,
+    } = answer;
+    let id = row.id;
+    let task_id = row.task_id;
+    let at = now(tx).await?;
     let answer_id = Uuid::now_v7();
-    sqlx::query("INSERT INTO learning_answers(id,run_id,question_id,request_key,request_hash,submitted_answer,normalized_answer,is_correct,accepted_at,grading_version,cycle_unit_id,is_repeat) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)").bind(answer_id).bind(id).bind(q.id).bind(request_key).bind(h).bind(submitted).bind(normalized).bind(correct).bind(at).bind(grading_version).bind(q.cycle_unit_id).bind(q.practice_kind!="new").execute(&mut *tx).await.map_err(AppError::internal)?;
-    plans::cover(&mut tx, q.cycle_unit_id, answer_id).await?;
+    sqlx::query("INSERT INTO learning_answers(id,run_id,question_id,request_key,request_hash,submitted_answer,normalized_answer,is_correct,accepted_at,grading_version,cycle_unit_id,is_repeat) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)").bind(answer_id).bind(id).bind(q.id).bind(request_key).bind(h).bind(submitted).bind(normalized).bind(correct).bind(at).bind(grading_version).bind(q.cycle_unit_id).bind(q.practice_kind!="new").execute(&mut **tx).await.map_err(AppError::internal)?;
+    plans::cover(tx, q.cycle_unit_id, answer_id).await?;
     let mut target_count = row.target_count;
     if row.practice_mode.is_some() {
-        if spoken && !correct {
-            mastery::defer_unconfirmed(&mut tx, q).await?;
-        } else {
-            mastery::record(
-                &mut tx,
-                q,
-                correct,
-                matches!(
-                    row.question_type.as_str(),
-                    crate::question_bank::learning::FORM_SPELLING
-                        | crate::question_bank::learning::MULTI_SELECT
-                ),
-            )
-            .await?;
+        match practice {
+            PracticeEvidence::TranslationIndependent => mastery::record(tx, q, true, true).await?,
+            PracticeEvidence::TranslationMistake => mastery::record(tx, q, false, true).await?,
+            PracticeEvidence::TranslationAssisted => mastery::schedule_assisted(tx, q).await?,
+            PracticeEvidence::TranslationDeferred => mastery::defer_unconfirmed(tx, q).await?,
+            PracticeEvidence::Speech if !correct => mastery::defer_unconfirmed(tx, q).await?,
+            PracticeEvidence::Standard | PracticeEvidence::Speech => {
+                mastery::record(
+                    tx,
+                    q,
+                    correct,
+                    matches!(
+                        row.question_type.as_str(),
+                        crate::question_bank::learning::FORM_SPELLING
+                            | crate::question_bank::learning::MULTI_SELECT
+                    ),
+                )
+                .await?;
+            }
         }
-        let remaining = qs
-            .iter()
-            .filter(|other| {
-                other.id != q.id && !ans.contains_key(&other.id) && access.can_practice(other)
-            })
-            .count();
-        if !spoken && !correct && mastery::retry(&mut tx, &row, q, remaining).await? {
-            target_count += 1;
+        if practice == PracticeEvidence::Standard && !correct {
+            let remaining = qs
+                .iter()
+                .filter(|other| {
+                    other.id != q.id && !ans.contains_key(&other.id) && access.can_practice(other)
+                })
+                .count();
+            if mastery::retry(tx, row, q, remaining).await? {
+                target_count += 1;
+            }
         }
     }
     let (answered, correct_count): (i64, i64) = sqlx::query_as(
         "SELECT count(*),count(*) FILTER(WHERE is_correct) FROM learning_answers WHERE run_id=$1",
     )
     .bind(id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(AppError::internal)?;
     let mut completed = false;
     if answered == i64::from(target_count) {
         completed = true;
         let completion_id = Uuid::now_v7();
-        sqlx::query("INSERT INTO learning_completions(id,run_id,task_id,user_id,task_type,business_day,task_revision,target_count,answered_count,correct_count,completed_at,generation_version,grading_version,question_type) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)").bind(completion_id).bind(id).bind(task_id).bind(auth.subject).bind(row.task_type).bind(row.business_day).bind(row.task_revision).bind(target_count).bind(answered as i32).bind(correct_count as i32).bind(at).bind(&row.generation_version).bind(&row.grading_version).bind(&row.question_type).execute(&mut *tx).await.map_err(AppError::internal)?;
+        sqlx::query("INSERT INTO learning_completions(id,run_id,task_id,user_id,task_type,business_day,task_revision,target_count,answered_count,correct_count,completed_at,generation_version,grading_version,question_type) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)").bind(completion_id).bind(id).bind(task_id).bind(auth.subject).bind(row.task_type).bind(row.business_day).bind(row.task_revision).bind(target_count).bind(answered as i32).bind(correct_count as i32).bind(at).bind(&row.generation_version).bind(&row.grading_version).bind(&row.question_type).execute(&mut **tx).await.map_err(AppError::internal)?;
         sqlx::query("UPDATE learning_runs SET state='completed' WHERE id=$1")
             .bind(id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(AppError::internal)?;
-        rewards::settle_completion_in(&mut tx, completion_id).await?;
+        rewards::settle_completion_in(tx, completion_id).await?;
         crate::invitations::service::settle_qualified_in(
-            &mut tx,
+            tx,
             completion_id,
             auth.subject,
             invitation_rewards_enabled,
@@ -289,7 +384,7 @@ pub async fn answer(
         .await?;
     }
     // Source owners can cross their deletion deadline while locks are held.
-    let final_access = sources_for_questions(&mut tx, auth, &lists, &row, &qs).await?;
+    let final_access = sources_for_questions(tx, auth, lists, row, qs).await?;
     if !final_access.can_practice(q)
         || (row.cycle_id.is_none() && qs.iter().any(|q| !final_access.available(q)))
     {
@@ -302,7 +397,7 @@ pub async fn answer(
             "UPDATE learning_tasks SET state='archived',revision=revision+1 WHERE id=$1 AND state='active'",
         )
         .bind(task_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(AppError::internal)?;
         sqlx::query(
@@ -310,33 +405,25 @@ pub async fn answer(
         )
         .bind(task_id)
         .bind(id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(AppError::internal)?;
     }
     if completed && !access.grace.is_empty() {
-        plans::cancel_cycles(&mut tx, task_id).await?;
+        plans::cancel_cycles(tx, task_id).await?;
     }
     if memory_enabled
         && grading_version == GRADING_VERSION
         && q.practice_kind != "retry"
         && !q.spelling_hint_seen
     {
-        crate::learning_memory::record_answer(
-            &mut tx,
-            auth.subject,
-            &row,
-            q,
-            answer_id,
-            &final_access,
-        )
-        .await?;
+        crate::learning_memory::record_answer(tx, auth.subject, row, q, answer_id, &final_access)
+            .await?;
     }
-    learner(&mut tx, auth).await?;
-    let end = now(&mut tx).await?;
+    learner(tx, auth).await?;
+    let end = now(tx).await?;
     if row.expires_at.is_some_and(|e| e <= end) {
         return Err(unavailable());
     }
-    tx.commit().await.map_err(AppError::internal)?;
-    receipt_view(pool, auth, id, answer_id).await
+    Ok(answer_id)
 }

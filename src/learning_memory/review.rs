@@ -41,6 +41,7 @@ struct ItemRow {
 impl ItemRow {
     fn question(&self) -> QuestionRow {
         QuestionRow {
+            translation_progress: None,
             spelling_hint_seen: false,
             publication_id: None,
             custom_item_id: None,

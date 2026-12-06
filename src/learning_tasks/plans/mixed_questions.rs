@@ -1,5 +1,5 @@
 //! Convert authorized lexical units into the selected mix without duplicating targets.
-use super::{dto::FollowAlongMode, *};
+use super::*;
 use crate::{
     follow_along::{
         dto::FollowAlongLocale,
@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     FollowAlong,
+    Translation,
     Choice,
     MultiSelect,
     Spelling,
@@ -22,6 +23,7 @@ impl Kind {
         let snapshot = &unit.question.answer_snapshot;
         [
             ("follow_along", Self::FollowAlong),
+            ("translation", Self::Translation),
             ("multi_select", Self::MultiSelect),
             ("choice", Self::Choice),
         ]
@@ -50,6 +52,7 @@ struct Slot {
     base: Candidate,
     configured: Option<Candidate>,
     spoken: Option<TaskPrompt>,
+    translation: Option<Candidate>,
     legacy_spelling: bool,
 }
 
@@ -57,6 +60,7 @@ impl Slot {
     fn supports(&self, kind: Kind) -> bool {
         match kind {
             Kind::FollowAlong => self.spoken.is_some(),
+            Kind::Translation => self.translation.is_some(),
             _ => {
                 (kind == Kind::Spelling && self.legacy_spelling)
                     || self
@@ -78,6 +82,10 @@ impl Slot {
                 self.base.answer.spelling_phonetic = None;
                 self.base
             }
+            Kind::Translation => self
+                .translation
+                .take()
+                .expect("selected a translation example"),
             Kind::Spelling if self.legacy_spelling => self.base,
             _ => self
                 .configured
@@ -136,10 +144,10 @@ pub(in crate::learning_tasks) async fn pool(
     context: &LearningContext,
     question_type: Option<&str>,
     policy: Option<&str>,
-    mode: FollowAlongMode,
+    extra: ExtraQuestions,
 ) -> Result<CandidatePool, AppError> {
     let (mut result, slots, kinds) =
-        available_slots(tx, access, context, question_type, policy, mode).await?;
+        available_slots(tx, access, context, question_type, policy, extra).await?;
     result.candidates = interleave(slots.into_iter().map(Some).collect(), &kinds);
     if result.choice_preview.is_some() {
         // A target assigned to follow-along is part of the plan's usable scope.
@@ -154,11 +162,11 @@ pub(super) async fn refresh_pool(
     context: &LearningContext,
     question_type: Option<&str>,
     policy: Option<&str>,
-    mode: FollowAlongMode,
+    extra: ExtraQuestions,
     units: &[Unit],
 ) -> Result<CandidatePool, AppError> {
     let (mut result, slots, kinds) =
-        available_slots(tx, access, context, question_type, policy, mode).await?;
+        available_slots(tx, access, context, question_type, policy, extra).await?;
     let mut by_key: HashMap<_, _> = slots
         .into_iter()
         .map(|slot| (slot.base.unit_key.clone(), slot))
@@ -200,9 +208,10 @@ async fn available_slots(
     context: &LearningContext,
     question_type: Option<&str>,
     policy: Option<&str>,
-    mode: FollowAlongMode,
+    extra: ExtraQuestions,
 ) -> Result<(CandidatePool, Vec<Slot>, Vec<Kind>), AppError> {
-    let mixed = matches!(mode, FollowAlongMode::MixedV1);
+    let mixed = !matches!(extra.follow_along, Some(FollowAlongMode::OnlyV1))
+        && extra.translation != Some(TranslationMode::OnlyV1);
     let multi = question_type == Some(choice::MULTI_SELECT);
     let structured = multi || question_type == Some(choice::FORM_SPELLING);
     let include_choice = mixed
@@ -249,8 +258,27 @@ async fn available_slots(
     } else {
         FollowAlongLocale::EnUs
     };
-    let prompts = task_prompts(tx, &entries, locale).await?;
-    let mut kinds = vec![Kind::FollowAlong];
+    let prompts = if extra.follow_along.is_some() {
+        task_prompts(tx, &entries, locale).await?
+    } else {
+        Default::default()
+    };
+    let mut translations = if extra.translation.is_some() {
+        translation::candidates(tx, access, context)
+            .await?
+            .into_iter()
+            .map(|c| (c.unit_key.clone(), c))
+            .collect::<BTreeMap<_, _>>()
+    } else {
+        BTreeMap::new()
+    };
+    let mut kinds = Vec::new();
+    if extra.follow_along.is_some() {
+        kinds.push(Kind::FollowAlong);
+    }
+    if extra.translation.is_some() {
+        kinds.push(Kind::Translation);
+    }
     if mixed && multi {
         kinds.push(Kind::MultiSelect);
     }
@@ -260,7 +288,7 @@ async fn available_slots(
     if include_spelling {
         kinds.push(Kind::Spelling);
     }
-    let slot = |base: Candidate, configured| {
+    let mut slot = |base: Candidate, configured| {
         let spoken = base
             .entry_id
             .and_then(|id| prompts.get(&id))
@@ -270,6 +298,7 @@ async fn available_slots(
             })
             .cloned();
         Slot {
+            translation: translations.remove(&base.unit_key),
             base,
             configured,
             spoken,
@@ -286,5 +315,12 @@ async fn available_slots(
     if structured {
         slots.extend(configured.into_values().map(|c| slot(c.clone(), Some(c))));
     }
+    slots.extend(translations.into_values().map(|c| Slot {
+        base: c.clone(),
+        configured: None,
+        spoken: None,
+        translation: Some(c),
+        legacy_spelling: false,
+    }));
     Ok((result, slots, kinds))
 }

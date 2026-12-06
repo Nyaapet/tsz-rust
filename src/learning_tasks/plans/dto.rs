@@ -36,6 +36,36 @@ impl FollowAlongMode {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TranslationMode {
+    MixedV1,
+    OnlyV1,
+}
+
+impl TranslationMode {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::MixedV1 => "mixed_v1",
+            Self::OnlyV1 => "only_v1",
+        }
+    }
+
+    pub(super) fn from_stored(value: &str) -> Self {
+        match value {
+            "mixed_v1" => Self::MixedV1,
+            "only_v1" => Self::OnlyV1,
+            _ => unreachable!("translation_mode check constraint"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(in crate::learning_tasks) struct ExtraQuestions {
+    pub follow_along: Option<FollowAlongMode>,
+    pub translation: Option<TranslationMode>,
+}
+
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewLearningPlan {
@@ -44,6 +74,9 @@ pub struct PreviewLearningPlan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub follow_along_mode: Option<FollowAlongMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub translation_mode: Option<TranslationMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub choice_policy: Option<String>,
@@ -66,6 +99,9 @@ pub struct CreateLearningPlan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub follow_along_mode: Option<FollowAlongMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub translation_mode: Option<TranslationMode>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub reuse_active: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -96,6 +132,7 @@ impl CreateLearningPlan {
                 && self.question_type.as_deref()
                     == Some(crate::question_bank::learning::FORM_SPELLING),
             follow_along_mode: self.follow_along_mode,
+            translation_mode: self.translation_mode,
             choice_policy: self.choice_policy.clone(),
             practice_mode: self.practice_mode.clone(),
             question_type: self.question_type.clone(),
@@ -146,6 +183,9 @@ pub struct LearningPlanPreview {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub choice: Option<ChoicePlanPreview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub translation_count: Option<i64>,
     pub entry_count: i64,
     pub eligible_count: i64,
     pub custom_word_count: i64,

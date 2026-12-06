@@ -1,5 +1,5 @@
 //! Task lifecycle and legacy runs. Answer transactions are owned by `answers`.
-mod answers;
+pub(super) mod answers;
 pub use answers::answer;
 
 use super::{dto::*, question::*, repository::*};
@@ -85,7 +85,7 @@ pub(super) async fn pool_for_type(
         choice.then_some(crate::question_bank::learning::CHOICE),
         false,
         None,
-        None,
+        Default::default(),
     )
     .await
 }
@@ -95,18 +95,9 @@ pub(super) async fn pool_for_plan(
     ids: &[Uuid],
     question_type: Option<&str>,
     policy: Option<&str>,
-    follow_along_mode: Option<super::plans::dto::FollowAlongMode>,
+    extra: super::plans::dto::ExtraQuestions,
 ) -> Result<(CandidatePool, i64, LearningContext), AppError> {
-    pool_for_policy(
-        tx,
-        auth,
-        ids,
-        question_type,
-        true,
-        policy,
-        follow_along_mode,
-    )
-    .await
+    pool_for_policy(tx, auth, ids, question_type, true, policy, extra).await
 }
 async fn pool_for_policy(
     tx: &mut Tx<'_>,
@@ -115,7 +106,7 @@ async fn pool_for_policy(
     question_type: Option<&str>,
     wordlist: bool,
     policy: Option<&str>,
-    follow_along_mode: Option<super::plans::dto::FollowAlongMode>,
+    extra: super::plans::dto::ExtraQuestions,
 ) -> Result<(CandidatePool, i64, LearningContext), AppError> {
     let context = learner(tx, auth).await?;
     let access = sources(tx, auth, ids).await?;
@@ -126,8 +117,8 @@ async fn pool_for_policy(
     if entries.len() > 1000 {
         return Err(invalid("来源超过 1000 个词条，请拆分任务"));
     }
-    let candidates = if let Some(mode) = follow_along_mode {
-        super::plans::mixed_follow_along::pool(tx, &access, &context, question_type, policy, mode)
+    let candidates = if extra.follow_along.is_some() || extra.translation.is_some() {
+        super::plans::mixed_questions::pool(tx, &access, &context, question_type, policy, extra)
             .await?
     } else {
         candidates_for_sources(tx, &access, &context, question_type, wordlist, policy).await?
@@ -667,13 +658,13 @@ pub async fn list(
     super::plans::require_legacy_in(&mut tx, auth, None).await?;
     let state = query.state.unwrap_or(LearningTaskState::Active);
     let total: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM learning_tasks WHERE user_id=$1 AND state=$2 AND question_type='spelling_zh_to_en' AND follow_along_mode IS NULL")
+        sqlx::query_scalar("SELECT count(*) FROM learning_tasks WHERE user_id=$1 AND state=$2 AND question_type='spelling_zh_to_en' AND follow_along_mode IS NULL AND translation_mode IS NULL")
             .bind(auth.subject)
             .bind(state)
             .fetch_one(&mut *tx)
             .await
             .map_err(AppError::internal)?;
-    let ids:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM learning_tasks WHERE user_id=$1 AND state=$2 AND question_type='spelling_zh_to_en' AND follow_along_mode IS NULL ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4").bind(auth.subject).bind(state).bind(i64::from(s)).bind(i64::from(p-1)*i64::from(s)).fetch_all(&mut *tx).await.map_err(AppError::internal)?;
+    let ids:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM learning_tasks WHERE user_id=$1 AND state=$2 AND question_type='spelling_zh_to_en' AND follow_along_mode IS NULL AND translation_mode IS NULL ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4").bind(auth.subject).bind(state).bind(i64::from(s)).bind(i64::from(p-1)*i64::from(s)).fetch_all(&mut *tx).await.map_err(AppError::internal)?;
     tx.commit().await.map_err(AppError::internal)?;
     let mut items = vec![];
     for id in ids {

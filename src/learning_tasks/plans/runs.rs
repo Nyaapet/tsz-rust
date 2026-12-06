@@ -3,7 +3,7 @@ use super::{latest, meta, multi_select_batches, snapshot_structure, units};
 use crate::{
     auth::extract::AuthUser,
     error::AppError,
-    learning_tasks::{dto::*, mastery, question::*, repository::*, service},
+    learning_tasks::{dto::*, mastery, question::*, repository::*, service, translation},
     platform::hash_json as hash,
     question_bank::learning as choice_learning,
 };
@@ -215,7 +215,10 @@ pub async fn start(
                                 .is_some_and(serde_json::Value::is_object))
                 })
                 .map(|u| &u.question)
-                .filter(|q| q.answer_snapshot.get("follow_along").is_none())
+                .filter(|q| {
+                    q.answer_snapshot.get("follow_along").is_none()
+                        && q.answer_snapshot.get("translation").is_none()
+                })
                 .collect();
             let settings =
                 serde_json::from_value(c.settings_snapshot.clone()).map_err(AppError::internal)?;
@@ -246,6 +249,9 @@ pub async fn start(
                 choice_learning::multi_allows_spelling(m.choice_policy.as_deref()),
             )
             .await?;
+        }
+        if m.translation_mode.is_some() && m.generation_policy == mastery::MODE {
+            translation::rotate_review_examples(&mut tx, run_id).await?;
         }
         if choice_task && m.generation_policy == mastery::MODE {
             shuffle_review_choices(&mut tx, id, run_id).await?;

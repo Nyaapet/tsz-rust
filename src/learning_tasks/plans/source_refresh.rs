@@ -57,6 +57,13 @@ fn same_content(unit: &Unit, candidate: &Candidate) -> Result<bool, AppError> {
         && old.choice.is_some() == candidate.answer.choice.is_some()
         && serde_json::to_value(&old.follow_along).map_err(AppError::internal)?
             == serde_json::to_value(&candidate.answer.follow_along).map_err(AppError::internal)?
+        && serde_json::to_value((&old.translation, &old.translation_variants))
+            .map_err(AppError::internal)?
+            == serde_json::to_value((
+                &candidate.answer.translation,
+                &candidate.answer.translation_variants,
+            ))
+            .map_err(AppError::internal)?
         && old.form_spelling == candidate.answer.form_spelling
         && multi_target(&old) == multi_target(&candidate.answer)
         && old_keys == new_keys)
@@ -93,14 +100,15 @@ pub(super) async fn preview_in(
     let access = sources_for_entries(tx, auth, &t.wordlist_ids, &entries).await?;
     let settings: LearningContext =
         serde_json::from_value(c.settings_snapshot.clone()).map_err(AppError::internal)?;
-    let pool = if let Some(mode) = m.follow_along_mode.as_deref() {
-        mixed_follow_along::refresh_pool(
+    let extra = m.extra_questions();
+    let pool = if extra.follow_along.is_some() || extra.translation.is_some() {
+        mixed_questions::refresh_pool(
             tx,
             &access,
             &settings,
             t.question_type.as_deref(),
             m.choice_policy.as_deref(),
-            FollowAlongMode::from_stored(mode),
+            extra,
             &rows,
         )
         .await?
@@ -146,6 +154,12 @@ pub(super) async fn preview_in(
                 unavailable_count: rows.len() as i64 - count,
             }),
             preview: LearningPlanPreview {
+                translation_count: extra.translation.map(|_| {
+                    candidates
+                        .iter()
+                        .filter(|c| c.answer.translation.is_some())
+                        .count() as i64
+                }),
                 choice: None,
                 entry_count: candidates
                     .iter()
