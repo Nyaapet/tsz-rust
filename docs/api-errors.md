@@ -37,20 +37,21 @@ Content-Type: application/problem+json
 | 404 | Resource not found | `not_found` |
 | 409 | Unique-resource conflict | `user_already_exists`, `phone_already_registered` |
 | 413 | Request body, or a declared upload object, exceeds the byte limit | `payload_too_large`, `audio_file_too_large` |
-| 422 | JSON body cannot be deserialized | `invalid_request_body` |
+| 422 | JSON body cannot be deserialized or fails endpoint validation | `invalid_request_body`, `validation_failed` |
 | 423 | Account temporarily locked | `account_locked` |
 | 429 | OTP rate limit | `otp_rate_limited` |
 | 500 | Unexpected internal failure | `internal_error` |
 | 501 | Optional capability is not configured in this environment | `audio_storage_not_configured` |
 | 503 | Infrastructure temporarily unavailable | `otp_unavailable`, `password_hash_unavailable`, `service_unavailable` |
 
-`invalid_request_body` 只表示请求 JSON 无法反序列化为 DTO，并固定为 422。非法 JSON 语法使用
-`400 invalid_json`；领域层的手机号/邮箱二选一等错误使用更准确的 400 错误码。
+`422 invalid_request_body` 可表示请求 JSON 无法反序列化为 DTO，也用于部分端点的内容校验。
+非法 JSON 语法使用 `400 invalid_json`。手机号/邮箱二选一等输入错误使用对应的 400 错误码。
 
-`payload_too_large` 只表示请求体超过了该路由的字节上限——JSON 本身可能完全合法，服务端根本
-没读完就拒绝了，因此不带 `field` 也不带 `field_issues`。各路由的具体上限见
-[`frontend-integration.md` §13](frontend-integration.md#13-词条录入的体积与长度上限后端已实现)。内容本身超出词条节点数或正文长度
-上限是另一回事，走 `422 validation_failed` 并在 `field_issues` 里给出具体 code。
+`413 payload_too_large` 表示请求体超过当前路由的字节上限，响应省略 `field` 与 `field_issues`。
+请求体大小由路由配置控制。 [旧版词库路由](../src/lexicon/router.rs) · [新版词库路由](../src/lexicon_next/mod.rs)
+
+- V3 草稿的词条节点数或正文长度超限时返回 `422 validation_failed`，`field_issues` 包含具体错误码。 [V3 草稿校验](../src/lexicon/v3_contract.rs)
+- `lexicon-next` 草稿的节点数或释义正文长度超限时返回 `422 invalid_request_body`，响应省略 `field_issues`。 [新版草稿校验](../src/lexicon_next/language.rs)
 
 ## Indistinguishable security groups
 
@@ -83,8 +84,7 @@ Content-Type: application/problem+json
 建条冲突的 `entries` 仍列出整组供只读展示，但 `annotation_updates` 只需覆盖当前管理员
 有权改的条目：少填走 `409 annotation_conflict` / `required`，多填走 `403`。唯一性判据是
 「新值不得与组内任何已有非空标注重复」，没提交的成员保留原标注同样占用取值，因此
-`duplicate` 可能指向一条前端未提供编辑入口的行。口径与权限规则见
-[frontend-integration.md §24.2](frontend-integration.md)。
+`duplicate` 可能指向一条前端未提供编辑入口的行。 [同原形词条创建与标注](frontend-integration.md#同原形词条创建与标注)
 
 冲突条目带 `created_by`（可选键），前端据此在弹窗里区分可改与只读的行，把这个 403 降级成
 点不下去的灰按钮而不是提交后的报错。

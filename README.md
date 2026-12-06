@@ -1,8 +1,7 @@
 # tsz-rust
 
-天生会背 Rust 后端，使用 Axum、Tokio、SQLx、PostgreSQL 与 Redis。
+天生会背 Rust 后端，使用 Axum、Tokio、SQLx、PostgreSQL 与 Redis。本仓提供 Web 与 Admin 所用的 API，并与独立 Agent 服务对接。
 
-- [文档导航](docs/README.md)：接口契约、业务设计、测试与运维。
-- [开发规范](AGENTS.md)：任务工作流与交付边界。
-- [前后端对接](docs/frontend-integration.md)：联调入口与能力边界。
-- 业务范围以本仓相关设计、实现和 OpenAPI 为依据；共享文档仓保留历史说明，使用前核实时效，不作为缺失的产品/品牌规范入口。
+- 开发、测试与授权边界。 [开发规范](AGENTS.md)
+- API 字段、兼容边界和联调入口。 [OpenAPI](docs/openapi.json) · [前后端对接](docs/frontend-integration.md)
+- 业务设计、运行配置、部署与清理。 [文档导航](docs/README.md)

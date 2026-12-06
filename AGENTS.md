@@ -1,68 +1,41 @@
 # AGENTS.md
 
-## 工作流
+`tsz-rust` 维护天生会背的 Rust API、PostgreSQL 迁移、OpenAPI 和后端发布。Web 与共享前端包由 `tsz` 维护，平台后台由 `tsz-admin` 维护，委托服务由 `tsz-agent` 维护。 [项目结构](docs/project-structure.md) · [文档导航](docs/README.md)
 
-### 通用流程与项目约束
+## 工作区与任务记录
 
-Superpowers 可用时，按任务调用对应技能：新功能的 `brainstorming`、`writing-plans` 和执行技能，Bug 的 `systematic-debugging`，需要回归测试时的 `test-driven-development`，完成前的 `verification-before-completion`。复用相同设计、验证和审查证据，避免重复执行。新功能、Bug 和测试任务分别加载项目专用补充 [feature](.agents/skills/feature/SKILL.md)、[bugfix](.agents/skills/bugfix/SKILL.md) 和 [test](.agents/skills/test/SKILL.md)，无论插件是否可用均遵守其中项目约束；接口变化按需使用 [contract-sync](.agents/skills/contract-sync/SKILL.md)。旧 assess/build 仅作兼容入口。
+- 新任务先 `git fetch origin`，从最新 `origin/main` 创建独立任务分支和 worktree，默认 `codex/<slug>`。复用本任务已有的 worktree 和 PR。保留用户改动，确保同一 checkout/index 只有一个写入者。经 PR 进入 main，禁止在 main 或 dev 上直接开发、提交或推送。
+- 跨仓只维护一份主记录。小改动用任务描述，一般单模块改动在对话或已有记录中写清方案与验收。复杂跨仓、契约、权限或迁移改动在 `docs/features/<slug>/` 记录必要的设计、验收和剩余依赖，各仓 PR 引用同一记录。
+- 多步骤任务先核对已有实现、可复用能力和阻塞，再确定剩余步骤与验证。仅较长任务需要估时，超出估计 50% 时说明原因和后续路径。需求、方案及授权明确后连续推进，仅在产品行为、范围、不可逆风险或授权需要决定时提问。
 
-Superpowers 不可用时使用本地技能及项目规则完成任务，不假装已调用插件；在交付结果中说明不可用。项目规则和用户明确指令优先于插件通用流程，尤其是：
+## 按任务选择入口
 
-- 小改动直接实施并定向验证；仅评估交付方案，需求、方案和授权已明确时继续实施。只有影响产品行为、范围、不可逆风险或缺少授权的决定才提问，不为流程单独要求设计审批。
-- 业务逻辑及可稳定复现的 Bug 优先测试先行，先确认失败再修复；纯文案、静态样式、文档等低风险变更不强制新建测试。不得为了形式删除已完成的有效代码或覆盖用户改动。
-- 定向检查、全量测试、审查及交付按本文件和项目技能执行；不因通用技能重复全量检查、逐任务审查或自动提交。子代理仅在宿主能力和授权允许时使用。
+项目流程维护在 `.agents/skills/`，`.claude/skills/` 提供兼容入口及宿主适配。按阶段主动调用 Superpowers，复用已有设计、实施与验证。Superpowers 不可用时沿用项目流程并在交付时说明。子代理须有宿主支持及相应授权。
 
-新任务先 `git fetch origin`，从最新 `origin/main` 创建独立任务分支和 worktree，默认 `codex/<slug>`；已有本任务 worktree/PR 必须复用。通过 PR 进入 main，不在 main 或 dev 直接开发、提交、推送。保留用户改动，每个 checkout/index 保持一个写入者。
+- **小改动** 直接做最小修改并定向验证。纯文档或规则改动检查格式、链接和事实一致性。
+- **Bug 或测试失败** 固定版本和现场，用 `systematic-debugging` 复现并定位，再做最小修复与原路径回归。 [Bug 修复](.agents/skills/bugfix/SKILL.md)
+- **新功能或跨仓改动** 核对能力、契约与依赖。新功能或新方案用 `brainstorming`，需要多步骤实现计划时用 `writing-plans`。仅评估时交付方案。 [功能开发](.agents/skills/feature/SKILL.md)
+- **回归测试** 对业务逻辑和可稳定复现的 Bug 优先测试先行。补回归时用 `test-driven-development` 先确认旧行为失败，再验证修复。 [测试技能](.agents/skills/test/SKILL.md) · [测试指南](docs/testing-guide.md)
+- **环境、契约与词条发布** 排查进程或依赖连接读本地环境技能，API 变更读契约技能，词条入库按词条发布技能及已有授权执行。 [本地环境](.agents/skills/dev-env/SKILL.md) · [契约同步](.agents/skills/contract-sync/SKILL.md) · [词条发布](.agents/skills/publish-word/SKILL.md)
 
-### 一份记录，连续推进
+## API、数据库与验证
 
-- 以用户能力或问题作为一个任务；跨仓只维护一份主记录，另一仓及相关 PR 引用，不分别重做需求和计划。
-- 小改动直接用任务描述；一般单模块改动在对话或已有记录中写清方案与验收；复杂跨仓功能或契约、权限、迁移等高风险改动在 `docs/features/<slug>/` 维护必要的需求与设计，按需要拆文件，不按文档数量验收。
-- 主记录只保留目标/范围、可观察验收标准、剩余依赖、相关 PR、当前阶段、阻塞与下一步；状态默认留在对话或已有文档/Issue/PR，不新增空台账。
-- 多步骤任务先查已有能力，区分已在主线、可复用、小改动、新工作、阻塞，给出剩余关键路径与验证方式。只对较长任务估时；超出估计 50% 时说明原因和修订路径，继续已授权工作。
-- Agent 负责调查、选技能、实现与验证，默认在当前会话连续推进；用户不必指定技能或逐阶段催办。只有影响范围、产品行为、不可逆风险或缺少授权的决定才提问，等待时继续独立工作。
-- 沿用会话中已有授权，不因换技能、跨仓或等待重新确认。「开 PR」「ship」包含必要的提交/推送/PR；仅实施不包含外部交付，合并与部署须有对应授权。缺少决定时先完成可做的结果，再一次性说明具体缺项。
+- **API** 沿 handler、DTO、服务和数据约束核对权限、状态码、Problem Details、字段可选性与枚举。变更接口时原生导出 OpenAPI，并同步实际受影响的 wire 类型、运行时 schema 和调用点。Admin 验证锁定版本的共享包契约，与 Web 分开验收。 [OpenAPI](docs/openapi.json) · [前后端对接](docs/frontend-integration.md)
+- **数据库** 启动服务会执行迁移。先确认数据库归属、schema 及 Redis 隔离，再启动或刷新 SQLx 缓存。迁移 up/down 成对，在隔离库验证两向和已有数据，明确数据损失及回退限制。SQL 或 schema 变动时同步受影响的 `.sqlx`。禁止用启动试探未知数据库，禁止清空共享数据库或 Redis。 [迁移目录](migrations/) · [环境核对](.agents/skills/dev-env/references/environment-checks.md)
+- **本地与 CI** 迭代按风险跑受影响检查，新增集成测试目标纳入 CI 分区。同版本、配置、依赖和环境的证据可复用，原生 hooks 和 CI 照常执行。main 只有核实同仓 PR 成功 CI、相同测试文件树与本次合并来源后才可复用测试，手动 CI 重跑。 [工具链](rust-toolchain.toml) · [Git hooks](.githooks/) · [CI](.github/workflows/ci.yml) · [CI 测试复用](ops/ci_pr_test_proof.py)
+- **语音验证** 覆盖权限、计费与退款、幂等、事务与并发、资产归属与引用、迁移及失败恢复。交付门以业务断言为准，省去重复路径、音频效果、逐音色样本和真实 Azure/OSS 生成试听。
+- **真实联调** 按实际消费者 checkout 的 `.agents/skills/test/references/real-backend-acceptance.md` 核对版本、代理、mock 与数据隔离。页面用 Codex 内置浏览器验证，持久化需重新请求或重新打开确认。记录缺环境或凭据造成的未验证项，单测和 mock 成功不能替代联调。
 
-### 验证与完成条件
+## 提交、发布与验收
 
-- 迭代只跑受影响检查；代码、配置、依赖与环境未变时复用有效结果。接近完成统一安排最终门；紧接已授权 ship 时由原生 hooks 承接其覆盖项，不额外手工重复全量检查。hooks 和 CI 始终正常执行，不能以复用结果为由绕过。
-- 纯文档/规则改动检查格式、引用与行为一致性，不额外跑运行时套件；提交/推送时仍服从原生 hooks。真实权限、异常、数据与并发风险决定测试范围，不按数量或覆盖率堆测试。
-- 常规验证聚焦业务行为与重要边界，不维护音频效果或逐音色样本测试，也不把真实 Azure/OSS 语音生成、试听或音频样本验收作为交付门。音频相关业务保留鉴权、计费与退款、幂等、事务与并发、资产归属和引用、迁移回退限制及失败恢复的有效覆盖；重复正常路径和只复述 fixture 的测试直接精简，不新增替代性弱断言。
-- 独立审查在 [ship](.agents/skills/ship/SKILL.md) 中对精确提交做一次；实施收尾由当前 Agent 核对验收，不再叠加一轮独立审查。修复后定向验证并增量复查，范围扩大或初审假设失效才全量重审。
-- 跨仓功能的可用性验收须证明相关真实用户链路；涉及持久化时重新请求/重新打开确认存储结果。按选定前端仓库 `.agents/skills/test/references/real-backend-acceptance.md` 核实版本、代理、mock 与数据隔离；没有环境或凭据就标明未验证/阻塞，不把两仓测试通过或 mock 成功当作联调通过。
-- 配套发布按 [配套发布清单](.agents/skills/contract-sync/references/paired-release.md) 验证新旧组合与回退限制，再决定顺序；不以「同批发布」替代兼容验证。
-- 分别报告代码验证、真实联调、PR/CI、各组件部署验收状态；未涉及的阶段不补做。完成以本次约定终点为准：仅评估交付方案，开 PR 交付 PR 与实际检查状态，部署交付实际版本与验收。失败、未运行和未知分别说明。
+- 实施者在报告完成前用 `verification-before-completion` 核对验收。获准推送时，对待推送精确提交做一次独立审查。修复后定向验证及增量复查，范围扩大或初审假设失效时全量重审。 [提交、推送与 PR](.agents/skills/ship/SKILL.md)
+- 「开 PR」或「ship」包含所需的提交、推送与 PR。仅实施到验证为止。合并、部署和数据恢复按对应授权执行，沿用已有同范围授权。
+- 配套发布先验证新旧版本组合、迁移和回退限制，再确定顺序。后端用精确 `origin/main` 成功 CI 制品及候选携带的 `ops/deploy_test.py plan/apply/status/resume`。手动部署按技能区分宿主，Codex 使用项目 `backend_deploy_runner`，Claude 直接执行同一流程。 [配套发布清单](.agents/skills/contract-sync/references/paired-release.md) · [部署技能](.agents/skills/deploy/SKILL.md)
+- `tshb-test` 的常规自动部署复用同一控制器。部署输入一致时，核验在线状态后跳过。自动迁移仅允许 `forward_only`，数据库 down、PITR 或恢复业务数据需按操作手册核实授权。服务器只消费校验后的 CI 制品，禁止现场重建、拉取源码或绕过控制器。生产启用 HTTPS 和 Secure cookie。 [运行与部署](docs/deployment.md)
+- 分别报告代码验证、真实联调、PR/CI 与各组件部署验收，只执行本次约定阶段。失败、未运行和未知分别说明。
 
-### tshb-test 临时测试数据
+## tshb-test 临时测试数据
 
-- 在 tshb-test 做临时测试（含联调、部署冒烟）时，验证结束后自动彻底清理本次测试数据；同一已授权测试范围内的清理无需再次确认。正常结束、验证失败或中断均须执行清理；中断后恢复时先核实已创建与已清理的资源。
-- 创建前确定任务唯一标识、精确资源 ID、归属、依赖及清理方式，优先使用独立 fixture。不得把正常业务数据、共享测试账号或共享资源纳入临时数据范围；必要的状态修改须记录原值并恢复。
-- 清理覆盖本次新建数据及其专属依赖：测试账号与会话、词条与发布快照、关联记录、幂等响应、outbox、仅属于临时 fixture 的审计记录，以及录音/文件对象、上传暂存、对应缓存、本地样本和专用浏览器数据。撤回、归档、禁用或等待回收宽限期不能代替彻底清理；不为测试修改通用保留策略。
-- 删除前核实环境、归属、外部引用与并发写入风险，按精确 ID 和依赖顺序定向清理；必要时先做事务回滚预演，对象删除确认后再移除其登记。禁止仅凭词面、时间或模糊前缀猜测删除范围，禁止清空共享库/缓存或关闭约束；保留正常业务数据、共享文件及既有运维备份、部署记录和系统日志。
-- 清理后独立复查数据库实体及相关引用、对象存储和缓存无本次临时数据残留，并核实受保护的正常数据仍在；清除测试原始录音、凭据和完整数据副本，只保留脱敏验收证据与清理回执。
-- 无法证明归属、发现正常业务引用或清理失败时，停止有风险的删除，继续可独立完成的安全清理，保留必要定位信息并明确报告残留、原因与下一步；存在残留时不得宣称已清理完成。只有扩大范围或影响正常业务数据时才另行确认。
-
-## 后端验证
-
-测试层选择、隔离与结果复用见 [test](.agents/skills/test/SKILL.md)；生成与兼容见 [contract-sync](.agents/skills/contract-sync/SKILL.md)。
-
-- 本地 pre-commit 按变更范围执行 SQLx/Clippy；pre-push 仅执行 `cargo fmt --all -- --check`，不依赖 PostgreSQL/Redis。开发时按风险运行定向测试。main 推送只有能核对到同仓 PR 的成功 CI、相同的测试文件树和本次合并来源时，才复用单元、文档和集成测试结果；手动 CI 始终重跑。
-- 验收写明可执行命令与预期；只能人工验收时给步骤与判据。按实际 Cargo、CI 与 `.githooks` 选择检查，不套前端命令。
-- 迁移 up/down 成对，在隔离库验证并说明数据损失与回退限制；SQL/API 变化同步 `.sqlx` / OpenAPI，新增测试 target 纳入 CI 分区清单。
-- 不清空共享数据库或 Redis，不以启动服务试探未知数据库；启动会执行迁移。环境与连接核对按需使用 [dev-env](.agents/skills/dev-env/SKILL.md)。
-- 小范围调查由当前 Agent 完成；仅用户要求或独立只读调查收益明确时使用子代理，不为每个阶段拆会话。
-
-## 部署
-
-- 后端发布统一使用精确候选携带的 `ops/deploy_test.py`，按 `.agents/skills/deploy/SKILL.md`
-  和其 runbook 执行 `plan/apply/status/resume`；不另拼手工远端发布或回退步骤。
-- `tshb-test` 常规发布由 `.github/workflows/deploy-tshb-test.yml` 在 main 精确 CI 成功后自动触发，`ops/deploy_ci.py` 调用同一控制器；正常发布不逐次人工确认。纯文档/规则/测试变更经在线核验后跳过；新增迁移使用固定 `forward_only` 自动升级策略，不执行数据库 down。
-- Codex 宿主手动发布委派项目 `backend_deploy_runner`（`.codex/agents/backend-deploy-runner.toml`），runner 不递归委派；
-  Claude 会话按用户既有约定直接执行同一控制器流程。两者沿用宿主权限，不能冒充不可用工具或绕过门禁。
-- 仅讨论、询问、评估或准备部署不构成执行授权；提交、推送、合并与部署是独立授权边界。
-- 部署 skill 是来源、配置、备份、恢复、验收和清理门禁的统一入口。真实正常发布已经验收，
-  真实回退尚未演练；不自动故障注入、数据库 down/PITR 或恢复正常业务数据。自动 CD 的当前启用及验收状态见 `docs/features/backend-auto-deploy/README.md`。
-
-## 技能维护
-
-`.agents/skills` 是流程维护位置，`.claude/skills` 只保留入口及宿主适配。词条入库使用 [publish-word](.agents/skills/publish-word/SKILL.md)，讨论或修改该流程不构成发布词条授权。
+1. **创建前** 固定唯一批次、隔离 fixture、精确 ID、依赖与清理办法。避开正常业务数据、共享账号和资源。需要修改既有状态时记录原值并恢复。会创建 OSS 对象的批次使用 `tshb-test-assets/temporary-tests/<run-id>/`。接口须支持该前缀。在选定前端 checkout 运行 `scripts/cleanup-test-oss.py --run-id <run-id> --check-permissions`，验证列举、指定版本读取和永久删除权限后再创建。 [测试资源配置](ops/test-resources/README.md)
+2. **完成、失败或中断后** 停止本批写入，核对归属、外部引用及并发影响后自动清理。按精确 ID 和依赖顺序执行批次清理。使用项目脚本时，`--apply` 只处理本次专用 OSS 前缀，永久删除全部对象版本和删除标记并复查。随后清理本次数据库实体及专属登记、会话和缓存。归档、禁用或生命周期回收不能代替删除。 [词库批次清理](docs/test-resource-purge.md)
+3. **复查** 确认本次实体及引用、版本化对象和缓存无残留，核实正常数据仍在。清除临时凭据、原始样本、完整测试数据副本及专用浏览器数据，保留脱敏回执。恢复中断任务先核对已创建和已清理的资源。发现归属不明、正常业务引用或清理失败时，停止有风险的删除，继续安全清理并报告具体残留。只有扩大范围或影响正常数据时再确认。

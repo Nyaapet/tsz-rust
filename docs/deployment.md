@@ -1,10 +1,12 @@
 # 后端运行与部署入口
 
-## 部署流程只维护一处
+## tshb-test 部署与恢复
 
-部署到 `tshb-test` 必须遵循[部署技能](../.agents/skills/deploy/SKILL.md)及其[操作手册](../.agents/skills/deploy/references/runbook.md)，执行精确候选携带的 `ops/deploy_test.py plan/apply/status/resume`。执行者按 AGENTS.md 的宿主约定处理；本文不另行维护安装、覆盖二进制、回退或 manifest 命令。真实正常发布已验收，真实回退尚未演练，自动 CD 未启用。
+已授权的自动部署在同仓 main CI 成功后进入发布门禁，精确绑定提交、CI run/attempt、制品和验证回执。部署输入一致时先核验在线状态，再记录跳过。自动迁移使用 `forward_only`，在隔离环境验证升级与持久化回读。 [自动部署工作流](../.github/workflows/deploy-tshb-test.yml) · [发布驱动](../ops/deploy_ci.py)
 
-部署使用精确 `origin/main` 的成功 CI 制品；服务器没有 Git checkout，不同步源码或现场编译。提交、推送、合并、前端部署与后端部署分别需要对应授权，阅读本文不构成执行授权。
+自动与手动发布共用精确候选的 `ops/deploy_test.py plan/apply/status/resume`。服务器只部署已校验的 CI 制品。手动发布按开发规范确定执行者，在已有部署和恢复授权内使用操作手册。 [部署技能](../.agents/skills/deploy/SKILL.md) · [操作手册](../.agents/skills/deploy/references/runbook.md) · [开发规范](../AGENTS.md)
+
+真实正常发布及首次自动发布已验收。真实回退尚未演练，查阅当前环境的 manifest 和事务回执确认实际版本及状态。 [控制器验证记录](ci/deployment-controller.md#当前验证状态) · [首次自动发布回执](features/backend-auto-deploy/README.md#首次自动发布验收2026-11-15)
 
 ## 运行配置与依赖
 
@@ -23,4 +25,4 @@
 - [PostgreSQL 备份与恢复](postgresql-backup-restore.md)：恢复点、客户端版本与验证要求。
 - [语音目录](../ops/speech-voice-catalog/README.md)：目录初始化与更新。
 - [音频资产生命周期](../ops/audio-asset-lifecycle/README.md)、[预览对象生命周期](../ops/speech-preview-lifecycle/README.md)。
-- [CI 配置](../.github/workflows/ci.yml)：构建与制品门禁以当前流水线和部署技能为准，不再维护已完成的优化实施计划。
+- 构建和制品门禁见[当前 CI](../.github/workflows/ci.yml)。

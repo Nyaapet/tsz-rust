@@ -1,33 +1,26 @@
 # 前后端对接指南
 
+本文说明本仓的接口、消费者与兼容边界。各功能的日期和验收说明对应当时的版本。使用某个环境时，核实实际部署的组件、配置、权限和验收结果。
+
+## 契约来源与消费者
+
+请求、响应、枚举、字段可空性及状态码以所选后端提交的 OpenAPI 和实现为准。稳定错误码使用 RFC 9457 响应。字段保持 `snake_case`。 [OpenAPI](openapi.json) · [API 错误](api-errors.md) · [词库模型](word-data-model.md) · [用户域](user-domain-reference.md)
+
+- **Web** 由 `tsz` 的 `apps/web` 消费本仓 API。该仓维护共享的 wire 类型、API 客户端、运行时 schema 与按消费者生成的发布契约。 [Web 与共享包的契约同步](https://github.com/LonelyFellas/tsz/blob/main/.agents/skills/contract-sync/SKILL.md)
+- **Admin** 在 `tsz-admin` 独立开发、验证和发布。其业务调用复用锁定版本的 `@nyaapet/tsz-frontend-core`，发布检查读取该版本随包发行的 Admin 契约。影响共享请求或后台契约时，在 `tsz` 更新对应生成物，并在 Admin 验证候选共享包、锁文件及实际调用。 [Admin 项目入口](https://github.com/Nyaapet/tsz-admin/blob/main/README.md)
+- **Agent** 由 `tsz-agent` 维护独立的服务契约。涉及委托、回调、模型账本或 worker 的改动按任务 checkout 的 `docs/integration.md` 核对服务端与实际消费者版本。
+
+## 本地联调与同步
+
+Rust API 前缀为 `/api/v1`，`PORT` 默认 `8383`。Web 与 Admin 的本地代理默认连接 `http://localhost:8383/api/v1`，可用 `BACKEND_API_URL` 指向本次后端。联调前确认 checkout、运行进程和配置对应同一组候选。
+
+导出和同步时，以配套 Rust checkout 的 `docs/openapi.json` 为输入。在维护共享包的 `tsz` checkout 执行快照生成和受影响消费者的发布契约生成，审查差异后验证实际调用。 [Rust 导出与兼容验证](../.agents/skills/contract-sync/SKILL.md) · [前端生成命令](https://github.com/LonelyFellas/tsz/blob/main/.agents/skills/contract-sync/SKILL.md)
+
 ## OpenCode 账号连接
 
 超管可通过 `GET /api/v1/admin/opencode` 查询服务器的 OpenCode 连接状态，`POST /api/v1/admin/opencode/login` 发起设备授权，`GET/DELETE /api/v1/admin/opencode/login/{attempt_id}` 查询或取消。只返回连接标志、官方授权链接、临时请求 ID、过期时间及 `pending/complete/failed/expired` 状态，不返回任何 Console 凭证或原始异常。成功响应 `Cache-Control: no-store`；全部接口重新核对当前超管角色。
 
 配置项为 `OPENCODE_SERVER_URL` 与 `OPENCODE_SERVER_PASSWORD`，需要真实 OpenCode v2 服务（已验证 v2.1.4）。凭证保存在 OpenCode 自身的数据目录，业务库不新增表；`connected` 仅表示存在已保存连接，不证明额度或模型可用。模型目录、API Key 接入与 Agent 出题模型选择见前端仓库 `docs/features/opencode-models/README.md`；需配套 Agent `0005` 迁移及 API/worker 更新。主任务记录在前端仓库 `docs/features/opencode-connect/README.md`。
-
-本文说明当前仓库的对接入口与兼容边界，不记录线上部署结论。运行环境是否具备某项能力，须核对该环境的部署版本、配置与实际验收结果。
-
-## 契约来源
-
-- [openapi.json](openapi.json)：请求、响应、枚举、字段可空性及状态码的权威定义，不在本文再维护一份 TypeScript 类型或完整接口表。
-- [api-errors.md](api-errors.md)：RFC 9457 错误格式与机器错误码；前端不再兼容旧 `{error: ...}`。
-- [词库模型](word-data-model.md)、[用户域](user-domain-reference.md)：按业务主题查实现与数据约束。
-- [前端契约同步技能](https://github.com/LonelyFellas/tsz/blob/main/.agents/skills/contract-sync/SKILL.md)：同步与消费者验证入口。
-
-前端 `packages/types` 的 wire 字段保持 `snake_case`。`packages/api-client` 的快照来自后端 OpenAPI，不以旧 Go 文档或历史前端类型反向决定新接口。
-
-## 环境与同步
-
-后端本地端口由 `PORT` 配置，默认 `8383`；API 前缀为 `/api/v1`。前端代理默认连接本地后端，可用 `BACKEND_API_URL` 指向本任务后端。不要将主仓库服务、其他 worktree 服务与当前契约混用。
-
-前端同步脚本 `packages/api-client/scripts/sync-openapi.mjs` 支持 `OPENAPI_SOURCE`。在前端任务仓库根目录执行前，先确认它指向配套后端：
-
-```bash
-OPENAPI_SOURCE=/absolute/path/to/backend-worktree/docs/openapi.json pnpm --filter @tsz/api-client sync:openapi
-```
-
-该命令会更新前端生成文件；同步后必须检查差异并执行项目规定的契约验证，不能把同步成功等同于联调完成。
 
 ## 新版词库语言筛选
 
@@ -146,16 +139,12 @@ common、uk、us 词形变体新增可选且不可为 null 的 `spelling_rich`�
 
 保存双口音记录后，不支持直接回退到不能读取新字段的旧前端或旧后端。回退时先停止新录入，保留兼容读取版本；任何历史数据转换须另行验证，不通过清空候选来回退。
 
-### 关联候选仅查询发布内容
+### 关联词与成分候选
 
-当前以下候选接口仅返回未归档词条的当前发布内容，不返回从未发布词条或发布后新增的草稿节点：
+- `GET /api/v1/admin/lexicon/entries/related-search` 只搜索未归档词条的当前发布内容。查询串携带 `include_drafts` 会返回 HTTP 400，包括传入 `false` 的情况。
+- `POST /api/v1/admin/lexicon/entries/component-targets/search` 默认搜索未归档词条的当前发布内容。请求体设置 `include_drafts: true` 可同时查已保存的草稿节点。设置 `draft_only: true` 只查当前已保存草稿，适用于共享例句选择词形和词义，草稿候选省略 `publication_id`。
 
-- `GET /api/v1/admin/lexicon/entries/related-search`
-- `POST /api/v1/admin/lexicon/entries/component-targets/search`
-
-`include_drafts` 参数已移除，不能继续发送，即使值为 `false`：GET 拒绝为 400，POST 拒绝为 422 `invalid_request_body`。依据见 `tests/lexicon_handler.rs` 的 `candidate_searches_keep_published_senses_and_reject_removed_draft_parameter`。
-
-这不删除已有草稿引用，也不改变草稿保存和既有发布校验；已知目标 ID 的只读回显不依赖候选搜索。配套更新时，先更新不再发送该参数的前端并刷新旧页面，再替换后端；旧分页游标应重新从首页查询。
+POST 的游标随查询与草稿范围绑定，切换范围后从首页重新查询。默认发布范围兼容原发布游标。已保存的草稿引用仍可按目标 ID 回显，保存与发布各自校验引用资格。 [请求 DTO](../src/lexicon/dto/operations.rs) · [处理器测试](../tests/lexicon_handler.rs)
 
 ### 同原形词条创建与标注
 
@@ -177,7 +166,7 @@ common、uk、us 词形变体新增可选且不可为 null 的 `spelling_rich`�
 
 ## 联调验收
 
-对齐配套提交和生成契约，核实登录身份与权限，再验证完整操作链、错误分支、并发修订号以及旧前端/新后端的中间版本组合。mock、类型检查和某一端的单测通过不能替代真实跨端验收；未部署、未验收应明确说明。
+按实际消费者对齐配套提交、共享包版本及生成契约，核实身份、权限、代理、mock 和数据隔离。在真实链路验证完整操作、错误分支及并发修订号，有持久化的操作用新请求确认结果。按实际部署的 Web、Admin 或 Agent 版本验证两种过渡组合和回退限制，分别记录代码验证、联调及部署验收。 [配套发布清单](../.agents/skills/contract-sync/references/paired-release.md)
 
 ## 权限标签颜色
 
@@ -250,7 +239,7 @@ common、uk、us 词形变体新增可选且不可为 null 的 `spelling_rich`�
 
 ## 权限名称与边界（禅道 #125–#127）
 
-主记录在前端仓库 `docs/features/permissions-125-127/README.md`。项目尚未上线，本批不做旧授权兼容。迁移删除 `teacherapply.read_sensitive` 和 `lexicon_settings.edit` 的管理员及标签引用，不映射新权限；down 清除拆分权限，不恢复已删除授权。
+主记录在拆仓前的 `tsz/docs/features/permissions-125-127/README.md`。本批按当时的上线前基线设计。迁移删除 `teacherapply.read_sensitive` 和 `lexicon_settings.edit` 的管理员及标签引用，不映射新权限，down 清除拆分权限且不恢复已删除授权。
 
 词性配置查看使用 `lexicon_settings.access`；新增/编辑基本词性、细分词性、词形变化分别需要 `edit_basic`、`edit_sub`、`edit_forms`。细分词性和词形变化删除需要 `lexicon_settings.delete`；基本词性删除仅限超管，仍受引用和 revision 限制。词条/例句编辑的辅助目录读取维持原规则。前后端同步更新，不支持混用版本。
 
@@ -260,14 +249,13 @@ common、uk、us 词形变体新增可选且不可为 null 的 `spelling_rich`�
 
 跨仓主记录位于前端仓库 `docs/features/wordlist-publication-review/README.md`，本次无需数据库迁移，不修改历史审核记录。
 
-
 ## 2026-10-16：C 端 Excel 导入匹配
 
 新增 `POST /api/v1/wordlists/import-matches`，需登录且绑定手机号。每批 `words` 为 1–100 个词汇，每词归一化后 1–200 字；按原顺序返回 `items`，每行含 `status: matched|ambiguous|unmatched` 与最多三个轻量 `candidates`。只对当前有效发布做精确匹配，同一词条的方言/多词形去重；候选在锁等待期间发生变化时该行不自动绑定。此接口不写词表。
 
 模板、文件解析、预览修正和用户确认在 C 端；保存复用已有创建/更新接口，不新增自定义词或迁移。主记录位于前端仓库 `docs/features/wordlist-excel-import/design.md`。后端先更新再开放新版 Web；旧端点响应保持不变。完整候选链路已在任务隔离环境验证；本次没有合并或部署。
 
-## 每日登录奖励（2026-10-17，待发布）
+## 每日登录奖励（2026-10-17）
 
 新增 `POST /api/v1/me/coins/login-reward`，空 JSON 对象；C 端已绑手机账号按北京时间 04:00 业务日每天固定 1 币。重复请求返回同一 operation_id，不影响原登录、钱包和学习响应。金额与日期只由服务器决定；后台管理员不参与。Web 仅在打开、返回或交互时尝试结算，静置跨日不发。服务端 `LOGIN_REWARD_ENABLED` 默认 false，需全部实例配置后重启，关闭时新结算返回 `reward_disabled`，已到账记录不撤销。
 
@@ -277,9 +265,9 @@ common、uk、us 词形变体新增可选且不可为 null 的 `spelling_rich`�
 
 注册成功不再直接发币。启用奖励时，新归因进入 `pending_qualification`（已发金额 `"0"`）；受邀者绑定手机号并首次成功结算每日学习奖励时，邀请人一次性获得注册时约定金额（本批批准 10 币）。重复学习、跨日、重放不再发放；历史终态不补发。邀请人不可用或结算时停奖记终态，技术失败与最后一题、学习奖励一同回滚。
 
-前端必须先支持新增状态再部署后端；现网开关保持关闭至两端验收完成。新增 `20261018060000` 迁移保留候选归因和历史流水；存在候选记录后拒绝 down，启用后禁止回滚到注册即发奖的旧逻辑。主记录见 tsz 仓库 `docs/features/coins-system/qualified-invitation-rewards.md`。
+首次发布时先由前端支持新增状态，再部署后端。两端验收完成后才开启奖励。新增 `20261018060000` 迁移保留候选归因和历史流水，存在候选记录后拒绝 down，启用后禁止回滚到注册即发奖的旧逻辑。主记录见 tsz 仓库 `docs/features/coins-system/qualified-invitation-rewards.md`。
 
-### 词表删除后的在途学习宽限（2026-10-18，待发布）
+### 词表删除后的在途学习宽限（2026-10-18）
 
 管理员删除或作者移入回收站后，公开词表立即停止新阅读、新任务和新轮次；删除前已开始且未完成的轮次可继续完成，完成后任务自动归档。宽限固定 7 天并写入 `wordlist_deletion_events`；只有删除前仍为 `published` 的词表产生宽限，恢复词表不会撤销已产生的宽限，管理员 `withdrawn` 治理下架会立即终止已有宽限。日任务仍受当天窗口限制，长期任务最多使用宽限截止。
 
@@ -360,7 +348,6 @@ Web 先读取 `/me/learning-capabilities`，旧后端返回 404 时保留拼写�
 
 预览指纹同时绑定旧单元/调度状态和新来源；中途作答、重新发布或其他恢复会要求重新预览。更新单元、取消旧批次和幂等回执在同一事务提交，回执重放不重复更新来源或取消新的批次。迁移 `20261030060000` 仅扩展操作约束；空数据 down/up 与已有来源更新回执后的回退拒绝均已验证。配套先升级后端再开放新入口，旧覆盖/重建操作保持原行为。
 
-
 ## 词表全来源练习与拼写回退（2026-10-30）
 
 跨仓主记录在 tsz `docs/features/wordlist-practice/design.md`。已授权访问的词表（包括自己的非公开词表）和有效自定义词可参与计划出题；权限、学习设置及任务配额保持原约束。单选没有可靠干扰项时按题使用拼写，不制造低质量选项。
@@ -378,7 +365,8 @@ Web 先读取 `/me/learning-capabilities`，旧后端返回 404 时保留拼写�
 主记录见前端仓库 `docs/features/task-160-default-form-template/README.md`。词形配置与目录新增 `is_default`；新建省略时开启，修改省略时保留当前值，原形禁止关闭。`allowed_form_types` 继续列出全部可添加类型，`default_form_types` 仅列出开启项，顺序沿用词形排序。前端仅在新建词条/新增词性时铺默认模版，不删除历史内容。
 
 迁移 `20261102020000` 为历史词形默认开启，down 会丢失开关设置但保留词形。旧客户端请求可继续使用；旧前端仍自动铺全部可用项。新前端遇旧 API 禁用开关，建议后端先更新，再更新前端。本地实施与隔离联调已完成，前后端关联 PR 记录提交、审查与 CI 状态；未执行合并或部署。
-## 界面语言目录与偏好（第二批，尚未部署）
+
+## 界面语言目录与偏好（第二批）
 
 主记录：前端仓库 `docs/features/internationalization/README.md` 与 `phase-2-contract.md`。
 `GET /api/v1/i18n/capabilities?surface=web|admin` 公开返回各端语言目录，默认仅 `zh-Hans`。
@@ -421,7 +409,6 @@ TASK#190 与后续 #402 的耦合：录音 `is_default` 保留 absent／true／f
 
 迁移 `20261113150000_lexicon_taxonomies` 仅新增目录表，尚未接入词条/译词/例句引用。配套前端任务主记录见 tsz 仓库 `docs/features/lexicon-taxonomies/README.md`，包含范围、错误契约、兼容顺序、验证与清理；不在此重复维护任务状态。
 
-
 ### 新词库语法配音
 
 主记录在前端 `tsz` 仓库 `docs/features/lexicon-next-grammar-dubbing/README.md`。语法变体新增可选 `voice_profile`、`audio_assets`，复用现有音频生成、上传、资产所有权及引用保护，通过草稿 JSONB 持久化，无数据库迁移。
@@ -433,7 +420,6 @@ TASK#190 与后续 #402 的耦合：录音 `is_default` 保留 absent／true／f
 主记录与验收位于前端 `tsz/docs/features/lexicon-sense-metadata/README.md`。`NextSense` 和语言视图增加可选、非 null 的 `level`、`frequency`（十进制字符串）、`depends_on_context`，通过现有草稿 JSONB 保存，无迁移；等级及 0–100 / 最多两位小数的词频规则复用 V1 校验。
 
 协商 `x-tsz-next-sense-metadata: v1` 后能力目录返回 `sense_metadata: true`。旧客户端响应省略扩展，旧写入按稳定词义 ID 保留已保存总体数据；新客户端可清空词频。等级筛选使用当前保存版本。先发后端再发前端；出现新字段草稿后不可直接回退到不认识这些字段的旧后端二进制。AI 生成和审核不在本轮范围。
-
 
 ### 新版词库：媒介语译词元数据
 
