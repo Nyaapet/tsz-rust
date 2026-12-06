@@ -34,6 +34,8 @@ fn same_content(unit: &Unit, candidate: &Candidate) -> Result<bool, AppError> {
         == serde_json::to_value(&candidate.prompt).map_err(AppError::internal)?
         && old.normalization_version == candidate.answer.normalization_version
         && old.choice.is_some() == candidate.answer.choice.is_some()
+        && serde_json::to_value(old.follow_along).map_err(AppError::internal)?
+            == serde_json::to_value(&candidate.answer.follow_along).map_err(AppError::internal)?
         && old_keys == new_keys)
 }
 pub(super) async fn preview_in(
@@ -68,15 +70,28 @@ pub(super) async fn preview_in(
     let access = sources_for_entries(tx, auth, &t.wordlist_ids, &entries).await?;
     let settings: LearningContext =
         serde_json::from_value(c.settings_snapshot.clone()).map_err(AppError::internal)?;
-    let pool = service::candidates_for_sources(
-        tx,
-        &access,
-        &settings,
-        t.question_type.as_deref(),
-        true,
-        m.choice_policy.as_deref(),
-    )
-    .await?;
+    let pool = if let Some(mode) = m.follow_along_mode.as_deref() {
+        mixed_follow_along::refresh_pool(
+            tx,
+            &access,
+            &settings,
+            t.question_type.as_deref(),
+            m.choice_policy.as_deref(),
+            FollowAlongMode::from_stored(mode),
+            &rows,
+        )
+        .await?
+    } else {
+        service::candidates_for_sources(
+            tx,
+            &access,
+            &settings,
+            t.question_type.as_deref(),
+            true,
+            m.choice_policy.as_deref(),
+        )
+        .await?
+    };
     let candidates: Vec<_> = pool
         .candidates
         .into_iter()

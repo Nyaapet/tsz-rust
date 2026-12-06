@@ -175,6 +175,7 @@ pub async fn start(
                 .iter()
                 .filter(|u| selected.contains(&u.question.id))
                 .map(|u| &u.question)
+                .filter(|q| q.answer_snapshot.get("follow_along").is_none())
                 .collect();
             let settings =
                 serde_json::from_value(c.settings_snapshot.clone()).map_err(AppError::internal)?;

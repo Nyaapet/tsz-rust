@@ -116,6 +116,8 @@ pub struct StartLearningRun {
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SubmitLearningAnswer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_along_attempt_id: Option<Uuid>,
     pub idempotency_key: Uuid,
     pub question_id: Uuid,
     pub answer: String,
@@ -213,9 +215,30 @@ pub struct LearningPrompt {
     pub definition: String,
     pub part_of_speech: String,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LearningFollowAlongOutcome {
+    Confirmed,
+    Uncertain,
+    Skipped,
+}
+
+impl LearningFollowAlongOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirmed => "confirmed",
+            Self::Uncertain => "uncertain",
+            Self::Skipped => "skipped",
+        }
+    }
+}
+
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LearningAnswerFeedback {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub follow_along_outcome: Option<LearningFollowAlongOutcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub correct_option_id: Option<String>,
@@ -230,7 +253,26 @@ pub struct LearningAnswerFeedback {
 }
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+pub struct LearningFollowAlongQuestion {
+    pub id: Uuid,
+    #[schema(minimum = 1)]
+    pub position: i32,
+    pub word: String,
+    #[schema(required = true)]
+    pub part_of_speech: Option<String>,
+    #[schema(required = true)]
+    pub ipa: Option<String>,
+    pub locale: crate::follow_along::dto::FollowAlongLocale,
+    pub meanings: Vec<crate::follow_along::dto::FollowAlongMeaning>,
+    pub content_available: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct LearningQuestion {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub follow_along: Option<LearningFollowAlongQuestion>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub practice_kind: Option<String>,

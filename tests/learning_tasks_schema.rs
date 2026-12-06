@@ -36,6 +36,15 @@ async fn wordlist_practice_migration_roundtrip_refuses_custom_fact_loss(pool: Pg
 }
 #[sqlx::test]
 async fn empty_down_up_roundtrip(pool: PgPool) {
+    // Release the newer dependency before removing the original learning tables.
+    sqlx::raw_sql(concat!(
+        include_str!("../migrations/20261206140100_learning_follow_along_attempts.down.sql"),
+        "\n",
+        include_str!("../migrations/20261206140000_learning_plan_follow_along.down.sql"),
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::raw_sql(include_str!(
         "../migrations/20261102010000_practice_configuration.down.sql"
     ))

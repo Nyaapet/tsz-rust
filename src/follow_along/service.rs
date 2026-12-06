@@ -2,7 +2,10 @@ use super::{dto::*, source};
 use crate::{
     auth::extract::AuthUser,
     error::{AppError, ErrorCode},
-    learning_tasks::repository::{Tx, begin, conflict, learner},
+    learning_tasks::{
+        follow_along as task_speech,
+        repository::{Tx, begin, conflict, learner},
+    },
     speech::follow_along::{ASSESSMENT_VERSION, AssessmentOutcome},
     state::AppState,
 };
@@ -55,7 +58,7 @@ fn run_missing() -> AppError {
     AppError::not_found("跟读轮次不存在")
 }
 
-fn changed() -> AppError {
+pub(crate) fn changed() -> AppError {
     conflict("跟读题目已改变，请查看本轮进度")
 }
 
@@ -475,14 +478,18 @@ async fn change_run(
 }
 
 #[derive(sqlx::FromRow)]
-struct Attempt {
+pub(crate) struct Attempt {
     lease_id: Option<Uuid>,
     audio_digest: Option<Vec<u8>>,
-    canceled: bool,
-    outcome: Option<FollowAlongOutcome>,
+    pub(crate) canceled: bool,
+    pub(crate) outcome: Option<FollowAlongOutcome>,
 }
 
-async fn saved_attempt(tx: &mut Tx<'_>, q: Uuid, id: Uuid) -> Result<Option<Attempt>, AppError> {
+pub(crate) async fn saved_attempt(
+    tx: &mut Tx<'_>,
+    q: Uuid,
+    id: Uuid,
+) -> Result<Option<Attempt>, AppError> {
     sqlx::query_as(
         "SELECT lease_id,audio_digest,canceled,outcome
          FROM follow_along_attempts WHERE question_id=$1 AND id=$2",
@@ -504,6 +511,12 @@ pub async fn cancel(
     let (mut tx, run) = begin_run(state, auth, run_id).await?;
     // Never erase an attempt after its question's disposition has been committed.
     require_current(&mut tx, &run, q).await?;
+    cancel_attempt(&mut tx, q, attempt).await?;
+    tx.commit().await.map_err(AppError::internal)?;
+    Ok(())
+}
+
+async fn cancel_attempt(tx: &mut Tx<'_>, q: Uuid, attempt: Uuid) -> Result<(), AppError> {
     sqlx::query(
         "INSERT INTO follow_along_attempts(question_id,id,canceled) VALUES ($1,$2,true)
          ON CONFLICT(question_id,id) DO UPDATE SET canceled=true,
@@ -511,9 +524,21 @@ pub async fn cancel(
     )
     .bind(q)
     .bind(attempt)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(AppError::internal)?;
+    Ok(())
+}
+
+pub(crate) async fn cancel_task(
+    state: &AppState,
+    auth: &AuthUser,
+    path: AttemptPath,
+) -> Result<(), AppError> {
+    let (mut tx, run) = task_speech::begin_run(&state.pool, auth, path.run).await?;
+    let q = task_speech::require_current(&mut tx, auth, &run, path.question).await?;
+    task_speech::attach_attempt_parent(&mut tx, &q.question).await?;
+    cancel_attempt(&mut tx, path.question, path.attempt).await?;
     tx.commit().await.map_err(AppError::internal)?;
     Ok(())
 }
@@ -562,20 +587,59 @@ pub async fn assess(
     path: AttemptPath,
     wav: Bytes,
 ) -> Result<FollowAlongAssessment, AppError> {
-    let (mut tx, run) = begin_run(&state, &auth, path.run).await?;
+    assess_in(state, auth, path, wav, false).await
+}
+
+pub(crate) async fn assess_task(
+    state: AppState,
+    auth: AuthUser,
+    path: AttemptPath,
+    wav: Bytes,
+) -> Result<FollowAlongAssessment, AppError> {
+    assess_in(state, auth, path, wav, true).await
+}
+
+async fn standalone_assessment_question(
+    tx: &mut Tx<'_>,
+    auth: &AuthUser,
+    run: &Run,
+    id: Uuid,
+) -> Result<source::Question, AppError> {
     let question: source::Question = sqlx::query_as(
         "SELECT id,position,entry_id,membership_id,publication_id,form_id,asset_id,snapshot
          FROM follow_along_questions WHERE run_id=$1 AND id=$2",
     )
     .bind(run.id)
-    .bind(path.question)
-    .fetch_optional(&mut *tx)
+    .bind(id)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::internal)?
     .ok_or_else(changed)?;
-    check_source(&mut tx, &auth, &run, &question)
+    check_source(tx, auth, run, &question)
         .await?
         .ok_or_else(unavailable)?;
+    Ok(question)
+}
+
+async fn assess_in(
+    state: AppState,
+    auth: AuthUser,
+    path: AttemptPath,
+    wav: Bytes,
+    task: bool,
+) -> Result<FollowAlongAssessment, AppError> {
+    let (mut tx, question, standalone) = if task {
+        let (mut tx, run) = task_speech::begin_run(&state.pool, &auth, path.run).await?;
+        let question = task_speech::require_current(&mut tx, &auth, &run, path.question)
+            .await?
+            .question;
+        task_speech::attach_attempt_parent(&mut tx, &question).await?;
+        (tx, question, None)
+    } else {
+        let (mut tx, run) = begin_run(&state, &auth, path.run).await?;
+        let question = standalone_assessment_question(&mut tx, &auth, &run, path.question).await?;
+        (tx, question, Some(run))
+    };
     let digest = Sha256::digest(&wav);
     if let Some(attempt) = saved_attempt(&mut tx, path.question, path.attempt).await? {
         if attempt.canceled {
@@ -596,14 +660,24 @@ pub async fn assess(
             });
         }
     }
-    require_current(&mut tx, &run, path.question).await?;
+    if let Some(run) = standalone {
+        require_current(&mut tx, &run, path.question).await?;
+    }
     // begin_run holds the learner's account lock across this check and claim.
     // A canceled call occupies its slot until its provider request has stopped.
     let occupied: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM follow_along_runs r
-         JOIN follow_along_questions q ON q.run_id=r.id
-         JOIN follow_along_attempts a ON a.question_id=q.id
-         WHERE r.user_id=$1 AND a.lease_id IS NOT NULL AND a.lease_expires_at>clock_timestamp())",
+        "SELECT EXISTS (
+            SELECT 1 FROM follow_along_runs r
+            JOIN follow_along_questions q ON q.run_id=r.id
+            JOIN follow_along_attempts a ON a.question_id=q.id
+            WHERE r.user_id=$1 AND a.lease_id IS NOT NULL AND a.lease_expires_at>clock_timestamp()
+            UNION ALL
+            SELECT 1 FROM learning_runs r
+            JOIN learning_questions q ON q.run_id=r.id
+            JOIN follow_along_questions parent ON parent.learning_question_id=q.id
+            JOIN follow_along_attempts a ON a.question_id=parent.id
+            WHERE r.user_id=$1 AND a.lease_id IS NOT NULL AND a.lease_expires_at>clock_timestamp()
+        )",
     )
     .bind(auth.subject)
     .fetch_one(&mut *tx)
@@ -648,7 +722,7 @@ pub async fn assess(
                 question.snapshot.locale.as_str(),
             )
             .await;
-        settle_attempt(&state, &auth, path, lease, result).await
+        settle_attempt(&state, &auth, path, lease, result, task).await
     })
     .await
     .map_err(AppError::internal)?
@@ -660,8 +734,30 @@ async fn settle_attempt(
     path: AttemptPath,
     lease: Uuid,
     result: Result<AssessmentOutcome, AppError>,
+    task: bool,
 ) -> Result<FollowAlongAssessment, AppError> {
+    if task {
+        let (mut tx, run) = task_speech::begin_run(&state.pool, auth, path.run).await?;
+        let available = task_speech::require_current(&mut tx, auth, &run, path.question).await;
+        return settle_in(tx, path, lease, available.and(result)).await;
+    }
     let (mut tx, run) = begin_run(state, auth, path.run).await?;
+    let available = async {
+        let question = require_current(&mut tx, &run, path.question).await?;
+        check_source(&mut tx, auth, &run, &question)
+            .await?
+            .ok_or_else(unavailable)
+    }
+    .await;
+    settle_in(tx, path, lease, available.and(result)).await
+}
+
+async fn settle_in(
+    mut tx: Tx<'_>,
+    path: AttemptPath,
+    lease: Uuid,
+    result: Result<AssessmentOutcome, AppError>,
+) -> Result<FollowAlongAssessment, AppError> {
     let attempt = saved_attempt(&mut tx, path.question, path.attempt)
         .await?
         .filter(|attempt| attempt.lease_id == Some(lease))
@@ -671,15 +767,6 @@ async fn settle_attempt(
         tx.commit().await.map_err(AppError::internal)?;
         return Err(changed());
     }
-    let question = require_current(&mut tx, &run, path.question).await?;
-    let available = check_source(&mut tx, auth, &run, &question)
-        .await?
-        .is_some();
-    let result = if available {
-        result
-    } else {
-        Err(unavailable())
-    };
     let outcome = match result {
         Ok(outcome) => outcome,
         Err(error) => {

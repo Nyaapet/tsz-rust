@@ -413,6 +413,10 @@ async fn put_wav(
                 .uri(path)
                 .header("Authorization", format!("Bearer {token}"))
                 .header("Content-Type", "audio/wav")
+                .header(
+                    "X-TSZ-Learning-Capabilities",
+                    "mastery-v1,practice-config-v1,wordlist-spelling-v1,mixed-follow-along-v1",
+                )
                 .body(wav)
                 .unwrap(),
         )
@@ -539,4 +543,196 @@ async fn assessment_rate_caps_new_work_but_replays_completed_attempts(pool: PgPo
     assert_eq!(blocked.0, 429, "{}", blocked.1);
     assert_eq!(blocked.1["code"], "speech_rate_limited");
     assert_eq!(put_silence(&state, &learner, &first).await, accepted);
+}
+
+#[sqlx::test]
+async fn task_follow_along_requires_a_saved_evaluation_and_recovers_the_progress(pool: PgPool) {
+    let (mut state, learner, list, entries, keys) = equipped(&pool).await;
+    state.learning_memory_enabled = true;
+    for entry in entries {
+        wordlists_support::next::review(&pool, entry, true).await;
+    }
+    let plans = "/api/v1/me/learning-plans";
+    let body = json!({"follow_along_mode":"only_v1","practice_mode":"mastery_v1",
+        "task_type":"longterm","wordlist_ids":[list],"daily_question_count":null,"schedule":null});
+    let preview = task_call(
+        &state,
+        &learner,
+        "POST",
+        &format!("{plans}/preview"),
+        body.clone(),
+    )
+    .await;
+    assert_eq!(preview.0, 200, "{}", preview.1);
+    assert_eq!(preview.1["eligible_count"], 2);
+    let mut create = body;
+    create["name"] = json!("Follow-along task fixture");
+    create["idempotency_key"] = json!(Uuid::now_v7());
+    create["preview_fingerprint"] = preview.1["preview_fingerprint"].clone();
+    let plan = task_call(&state, &learner, "POST", plans, create).await;
+    assert_eq!(plan.0, 200, "{}", plan.1);
+    let id = plan.1["task"]["id"].as_str().unwrap();
+    let start = json!({"idempotency_key":Uuid::now_v7(),
+        "expected_revision":plan.1["task"]["revision"],"after_run_id":null});
+    let run = task_call(
+        &state,
+        &learner,
+        "POST",
+        &format!("{plans}/{id}/runs"),
+        start,
+    )
+    .await;
+    assert_eq!(run.0, 200, "{}", run.1);
+    let run_id = run.1["id"].as_str().unwrap();
+    let route = format!("/api/v1/me/learning-runs/{run_id}");
+    let page = task_call(
+        &state,
+        &learner,
+        "GET",
+        &format!("{route}/questions"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(page.0, 200, "{}", page.1);
+    let question = &page.1["items"][0];
+    let question_id = question["id"].as_str().unwrap();
+    assert!(question["follow_along"]["word"].is_string());
+    let speech = format!("{route}/questions/{question_id}/follow-along");
+    let audio = task_call(
+        &state,
+        &learner,
+        "GET",
+        &format!("{speech}/audio"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(audio.0, 200, "{}", audio.1);
+    assert!(
+        keys.iter()
+            .any(|key| audio.1["url"].as_str().unwrap().contains(key))
+    );
+    let answer = format!("{route}/answers");
+    let attempt_id = Uuid::now_v7();
+    let attempt = format!("{speech}/attempts/{attempt_id}");
+    let input = json!({"question_id":question_id,"answer":"","idempotency_key":Uuid::now_v7(),
+        "follow_along_attempt_id":attempt_id});
+    assert_eq!(
+        task_call(&state, &learner, "POST", &answer, input.clone())
+            .await
+            .0,
+        409
+    );
+    let silent = put_silence(&state, &learner, &attempt).await;
+    assert_eq!(silent.0, 200, "{}", silent.1);
+    assert_eq!(silent.1["outcome"], "no_speech");
+    assert_eq!(
+        task_call(&state, &learner, "POST", &answer, input.clone())
+            .await
+            .0,
+        409
+    );
+    sqlx::query(
+        "UPDATE follow_along_attempts SET outcome='uncertain' WHERE question_id=$1 AND id=$2",
+    )
+    .bind(Uuid::parse_str(question_id).unwrap())
+    .bind(attempt_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let receipt = task_call(&state, &learner, "POST", &answer, input.clone()).await;
+    assert_eq!(receipt.0, 200, "{}", receipt.1);
+    assert_eq!(
+        receipt.1["question"]["feedback"]["follow_along_outcome"],
+        "uncertain"
+    );
+    assert_eq!(receipt.1["run"]["answered_count"], 1);
+    assert_eq!(receipt.1["run"]["target_count"], 2);
+    let replay = task_call(&state, &learner, "POST", &answer, input).await;
+    assert_eq!(replay.0, 200, "{}", replay.1);
+    assert_eq!(replay.1["answer_id"], receipt.1["answer_id"]);
+    assert_eq!(
+        replay.1["question"]["feedback"],
+        receipt.1["question"]["feedback"]
+    );
+    assert_eq!(replay.1["run"]["answered_count"], 1);
+    let reloaded = task_call(
+        &state,
+        &learner,
+        "GET",
+        &format!("{route}/questions"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        reloaded.1["items"][0]["feedback"]["follow_along_outcome"],
+        "uncertain"
+    );
+    let skip = task_call(
+        &state,
+        &learner,
+        "POST",
+        &answer,
+        json!({"question_id":reloaded.1["items"][1]["id"],"answer":"",
+            "idempotency_key":Uuid::now_v7(),"follow_along_attempt_id":null}),
+    )
+    .await;
+    assert_eq!(skip.0, 200, "{}", skip.1);
+    assert_eq!(
+        skip.1["question"]["feedback"]["follow_along_outcome"],
+        "skipped"
+    );
+    assert_eq!(skip.1["run"]["state"], "completed");
+    assert_eq!(skip.1["run"]["answered_count"], 2);
+    let memory: i64 = sqlx::query_scalar("SELECT count(*) FROM learning_memory_events")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(memory, 0);
+    assert_eq!(
+        call(
+            &state,
+            &learner,
+            "GET",
+            &format!("{route}/questions"),
+            Value::Null
+        )
+        .await
+        .0,
+        404
+    );
+}
+
+async fn task_call(
+    state: &AppState,
+    auth: &AuthUser,
+    method: &str,
+    path: &str,
+    body: Value,
+) -> (axum::http::StatusCode, Value) {
+    let token = state
+        .token_manager
+        .generate_with_version(auth.subject, "student", auth.security_version)
+        .unwrap();
+    let response = tsz_rust::router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .header(
+                    "X-TSZ-Learning-Capabilities",
+                    "mastery-v1,practice-config-v1,wordlist-spelling-v1,mixed-follow-along-v1",
+                )
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }

@@ -1,4 +1,5 @@
 pub mod dto;
+pub(crate) mod follow_along;
 pub mod handler;
 pub(crate) mod handwriting;
 pub mod question;

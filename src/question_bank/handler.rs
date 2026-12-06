@@ -19,6 +19,11 @@ pub async fn capabilities(
     if handwriting_supported {
         question_types.push(crate::learning_tasks::handwriting::KIND.into());
     }
+    if state.follow_along_speech.is_some()
+        && crate::learning_tasks::plans::mixed_follow_along_capable(&headers)
+    {
+        question_types.push("follow_along".into());
+    }
     Json(LearningCapabilities {
         practice_features: super::learning::practice_config_capable(&headers).then(|| {
             let mut features = vec!["mixed_types_v1".into(), "resume_wordlist_v1".into()];

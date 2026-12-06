@@ -124,13 +124,6 @@ pub async fn answer(
     {
         return Err(conflict("请按顺序完成当前题目后继续重练"));
     }
-    let (normalized, correct) = if row.practice_mode.is_some() && input.answer == mastery::UNKNOWN {
-        (input.answer.clone(), false)
-    } else if snapshot.choice.is_some() {
-        crate::question_bank::learning::grade(&snapshot, &input.answer)?
-    } else {
-        grade_spelling(&snapshot, &input.answer)?
-    };
     let access = sources_for_questions(&mut tx, auth, &lists, &row, &qs).await?;
     let view = run_view(&mut tx, &row, &qs, &access).await?;
     let choice_task = crate::question_bank::learning::is_choice(Some(&row.question_type));
@@ -157,20 +150,64 @@ pub async fn answer(
         }
         return Err(unavailable());
     }
+    let spoken = snapshot.follow_along.is_some();
+    let (submitted, normalized, correct, grading_version) = if let Some(prompt) =
+        &snapshot.follow_along
+    {
+        if qs
+            .iter()
+            .find(|q| !ans.contains_key(&q.id) && access.can_practice(q))
+            .is_none_or(|next| next.id != q.id)
+        {
+            return Err(conflict("请先完成当前跟读题"));
+        }
+        let outcome =
+            crate::learning_tasks::follow_along::grade(&mut tx, q, prompt, &input).await?;
+        sqlx::query("UPDATE follow_along_attempts SET canceled=true,audio_digest=NULL WHERE question_id=$1 AND lease_id IS NOT NULL")
+            .bind(q.id).execute(&mut *tx).await.map_err(AppError::internal)?;
+        (
+            outcome.as_str(),
+            outcome.as_str().to_owned(),
+            outcome == LearningFollowAlongOutcome::Confirmed,
+            crate::speech::follow_along::ASSESSMENT_VERSION,
+        )
+    } else {
+        if input.follow_along_attempt_id.is_some() {
+            return Err(conflict("该题不接受跟读评测"));
+        }
+        let (normalized, correct) =
+            if row.practice_mode.is_some() && input.answer == mastery::UNKNOWN {
+                (input.answer.clone(), false)
+            } else if snapshot.choice.is_some() {
+                crate::question_bank::learning::grade(&snapshot, &input.answer)?
+            } else {
+                grade_spelling(&snapshot, &input.answer)?
+            };
+        let version = if snapshot.choice.is_some() {
+            crate::question_bank::learning::GRADING
+        } else {
+            GRADING_VERSION
+        };
+        (input.answer.as_str(), normalized, correct, version)
+    };
     let at = now(&mut tx).await?;
     let answer_id = Uuid::now_v7();
-    sqlx::query("INSERT INTO learning_answers(id,run_id,question_id,request_key,request_hash,submitted_answer,normalized_answer,is_correct,accepted_at,grading_version,cycle_unit_id,is_repeat) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)").bind(answer_id).bind(id).bind(q.id).bind(input.idempotency_key).bind(h).bind(&input.answer).bind(normalized).bind(correct).bind(at).bind(if snapshot.choice.is_some() {crate::question_bank::learning::GRADING} else {GRADING_VERSION}).bind(q.cycle_unit_id).bind(q.practice_kind!="new").execute(&mut *tx).await.map_err(AppError::internal)?;
+    sqlx::query("INSERT INTO learning_answers(id,run_id,question_id,request_key,request_hash,submitted_answer,normalized_answer,is_correct,accepted_at,grading_version,cycle_unit_id,is_repeat) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)").bind(answer_id).bind(id).bind(q.id).bind(input.idempotency_key).bind(h).bind(submitted).bind(normalized).bind(correct).bind(at).bind(grading_version).bind(q.cycle_unit_id).bind(q.practice_kind!="new").execute(&mut *tx).await.map_err(AppError::internal)?;
     plans::cover(&mut tx, q.cycle_unit_id, answer_id).await?;
     let mut target_count = row.target_count;
     if row.practice_mode.is_some() {
-        mastery::record(&mut tx, q, correct).await?;
+        if spoken && !correct {
+            mastery::defer_unconfirmed(&mut tx, q).await?;
+        } else {
+            mastery::record(&mut tx, q, correct).await?;
+        }
         let remaining = qs
             .iter()
             .filter(|other| {
                 other.id != q.id && !ans.contains_key(&other.id) && access.can_practice(other)
             })
             .count();
-        if !correct && mastery::retry(&mut tx, &row, q, remaining).await? {
+        if !spoken && !correct && mastery::retry(&mut tx, &row, q, remaining).await? {
             target_count += 1;
         }
     }
@@ -229,7 +266,7 @@ pub async fn answer(
     if completed && !access.grace.is_empty() {
         plans::cancel_cycles(&mut tx, task_id).await?;
     }
-    if memory_enabled && snapshot.choice.is_none() && q.practice_kind != "retry" {
+    if memory_enabled && !spoken && snapshot.choice.is_none() && q.practice_kind != "retry" {
         crate::learning_memory::record_answer(
             &mut tx,
             auth.subject,

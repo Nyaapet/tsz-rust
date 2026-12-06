@@ -2550,6 +2550,12 @@ fn details_for(
             ),
             ("题型无效", "题型无效", "題型無效", "Invalid question type."),
             (
+                "纯跟读任务只能选择跟读题型",
+                "纯跟读任务只能选择跟读题型",
+                "純跟讀任務只能選擇跟讀題型",
+                "A read-aloud-only task can only contain read-aloud questions.",
+            ),
+            (
                 "长期任务不设日期计划",
                 "长期任务不设日期计划",
                 "長期任務不設日期計畫",
@@ -2590,6 +2596,12 @@ fn details_for(
                 "词表中没有可出题内容，请检查中文释义和英文词面",
                 "詞表中沒有可出題內容，請檢查中文釋義和英文詞面",
                 "The word lists have no content suitable for questions. Check the Chinese definitions and English headwords.",
+            ),
+            (
+                "词表中没有符合当前口音的正式示范音，暂不能创建跟读任务",
+                "词表中没有符合当前口音的正式示范音，暂不能创建跟读任务",
+                "詞表中沒有符合目前口音的正式示範音，暫時無法建立跟讀任務",
+                "These word lists have no published audio for your current accent. A read-aloud task cannot be created yet.",
             ),
             (
                 "开始日期不得早于当前学习日",
@@ -3366,6 +3378,12 @@ fn details_for(
                 "Update your client to continue word list practice.",
             ),
             (
+                "请更新客户端后创建跟读任务",
+                "请更新客户端后创建跟读任务",
+                "請更新用戶端後建立跟讀任務",
+                "Update your client to create a read-aloud task.",
+            ),
+            (
                 "题量、来源或学习设置已变化，请重新核对预览后创建",
                 "题量、来源或学习设置已变化，请重新核对预览后创建",
                 "題量、來源或學習設定已變更，請重新核對預覽後建立",
@@ -4006,12 +4024,20 @@ fn details_for(
                 "The selection expands to more than 5 word lists. Select fewer items.",
             ),
         ],
-        ErrorCode::SpeechProviderUnavailable => &[(
-            "语音生成暂不可用",
-            "语音生成暂不可用",
-            "語音產生暫時無法使用",
-            "Audio generation is temporarily unavailable.",
-        )],
+        ErrorCode::SpeechProviderUnavailable => &[
+            (
+                "语音生成暂不可用",
+                "语音生成暂不可用",
+                "語音產生暫時無法使用",
+                "Audio generation is temporarily unavailable.",
+            ),
+            (
+                "语音评测暂不可用",
+                "语音评测暂不可用",
+                "語音評測暫時無法使用",
+                "Speech assessment is temporarily unavailable.",
+            ),
+        ],
         ErrorCode::SpeechVoiceNotFound => &[(
             "默认发音人暂不可用",
             "默认发音人暂不可用",

@@ -189,6 +189,7 @@ pub struct AnswerRow {
     pub id: Uuid,
     pub question_id: Uuid,
     pub submitted_answer: String,
+    pub grading_version: String,
     pub is_correct: bool,
     pub accepted_at: DateTime<Utc>,
 }
@@ -547,7 +548,18 @@ pub fn question_view(
         } else {
             None
         };
+    let follow_along = snapshot
+        .follow_along
+        .as_ref()
+        .and_then(|prompt| super::follow_along::question_view(q, prompt, visible));
     let feedback = a.filter(|_| visible).map(|a| LearningAnswerFeedback {
+        follow_along_outcome: (a.grading_version
+            == crate::speech::follow_along::ASSESSMENT_VERSION)
+            .then_some(match a.submitted_answer.as_str() {
+                "confirmed" => LearningFollowAlongOutcome::Confirmed,
+                "uncertain" => LearningFollowAlongOutcome::Uncertain,
+                _ => LearningFollowAlongOutcome::Skipped,
+            }),
         answer_id: a.id,
         submitted_answer: a.submitted_answer.clone(),
         is_correct: a.is_correct,
@@ -570,7 +582,9 @@ pub fn question_view(
             .as_ref()
             .map(|choice| choice.content.explanation.clone()),
     });
+    let spoken = follow_along.is_some();
     Ok(LearningQuestion {
+        follow_along,
         practice_kind: (q.practice_kind != "new").then(|| q.practice_kind.clone()),
         options: if visible && meaning_choice.is_none() {
             snapshot.choice.map(|choice| choice.options)
@@ -581,7 +595,7 @@ pub fn question_view(
         position: q.position,
         answered: a.is_some(),
         content_available: visible,
-        prompt: if visible && meaning_choice.is_none() {
+        prompt: if visible && !spoken && meaning_choice.is_none() {
             Some(serde_json::from_value(q.prompt_snapshot.clone()).map_err(AppError::internal)?)
         } else {
             None

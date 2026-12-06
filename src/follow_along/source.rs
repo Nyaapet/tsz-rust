@@ -18,7 +18,7 @@ use uuid::Uuid;
 const MAX_QUESTIONS: usize = 10;
 const CANDIDATE_BATCH_SIZE: i64 = 16;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Snapshot {
     pub word: String,
     part_of_speech: Option<String>,
@@ -31,11 +31,11 @@ pub struct Snapshot {
 pub struct Question {
     pub id: Uuid,
     pub position: i32,
-    entry_id: Uuid,
-    membership_id: Uuid,
-    publication_id: Uuid,
-    form_id: Uuid,
-    asset_id: Uuid,
+    pub(crate) entry_id: Uuid,
+    pub(crate) membership_id: Uuid,
+    pub(crate) publication_id: Uuid,
+    pub(crate) form_id: Uuid,
+    pub(crate) asset_id: Uuid,
     pub snapshot: Json<Snapshot>,
 }
 
@@ -67,6 +67,74 @@ impl Question {
             content_available,
         }
     }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub(crate) struct TaskPrompt {
+    pub publication_id: Uuid,
+    pub form_id: Uuid,
+    pub asset_id: Uuid,
+    pub snapshot: Snapshot,
+}
+
+impl TaskPrompt {
+    pub fn question(
+        &self,
+        id: Uuid,
+        position: i32,
+        entry_id: Uuid,
+        membership_id: Uuid,
+    ) -> Question {
+        Question {
+            id,
+            position,
+            entry_id,
+            membership_id,
+            publication_id: self.publication_id,
+            form_id: self.form_id,
+            asset_id: self.asset_id,
+            snapshot: Json(self.snapshot.clone()),
+        }
+    }
+}
+
+pub(crate) async fn task_prompts(
+    tx: &mut Tx<'_>,
+    ids: &[Uuid],
+    locale: FollowAlongLocale,
+) -> Result<HashMap<Uuid, TaskPrompt>, AppError> {
+    let eligible: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT p.entry_id FROM lexicon_next.dictionary_publications p
+         WHERE p.entry_id=ANY($1) AND p.kind='word' AND EXISTS (
+             SELECT 1 FROM lexicon_next.publication_audio_references r
+             JOIN lexicon.audio_assets a ON a.id=r.asset_id
+             WHERE r.publication_id=p.publication_id
+               AND a.locale=$2 AND a.reclamation_started_at IS NULL
+         ) ORDER BY p.entry_id",
+    )
+    .bind(ids)
+    .bind(locale.as_str())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
+    let mut projection = tx.begin().await.map_err(AppError::internal)?;
+    let published = entries(&mut projection, &eligible).await?;
+    projection.rollback().await.map_err(AppError::internal)?;
+    Ok(published
+        .into_iter()
+        .filter_map(|entry| snapshot(entry, Uuid::nil(), locale))
+        .map(|q| {
+            (
+                q.entry_id,
+                TaskPrompt {
+                    publication_id: q.publication_id,
+                    form_id: q.form_id,
+                    asset_id: q.asset_id,
+                    snapshot: q.snapshot.0,
+                },
+            )
+        })
+        .collect())
 }
 
 /// Owners can use private lists. Other learners can use the current public generation.
@@ -332,11 +400,21 @@ pub async fn audio_key(
     .fetch_one(&mut **tx)
     .await
     .map_err(AppError::internal)?;
-    if !member
-        || !frozen_form_audio(tx, q.entry_id, q.publication_id, q.form_id)
-            .await?
-            .iter()
-            .any(|a| a.asset_id == q.asset_id && matches_locale(a, q.snapshot.locale))
+    if !member {
+        return Ok(None);
+    }
+    frozen_audio_key(tx, q).await
+}
+
+/// Task callers have already checked membership, source visibility and deletion grace.
+pub(crate) async fn frozen_audio_key(
+    tx: &mut Tx<'_>,
+    q: &Question,
+) -> Result<Option<String>, AppError> {
+    if !frozen_form_audio(tx, q.entry_id, q.publication_id, q.form_id)
+        .await?
+        .iter()
+        .any(|a| a.asset_id == q.asset_id && matches_locale(a, q.snapshot.locale))
     {
         return Ok(None);
     }
