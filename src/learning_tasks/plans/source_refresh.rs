@@ -71,13 +71,14 @@ pub(super) async fn preview_in(
     let settings: LearningContext =
         serde_json::from_value(c.settings_snapshot.clone()).map_err(AppError::internal)?;
     let pool = if let Some(mode) = m.follow_along_mode.as_deref() {
-        mixed_follow_along::pool(
+        mixed_follow_along::refresh_pool(
             tx,
             &access,
             &settings,
             t.question_type.as_deref(),
             m.choice_policy.as_deref(),
             FollowAlongMode::from_stored(mode),
+            &rows,
         )
         .await?
     } else {

@@ -3487,24 +3487,7 @@ async fn a_learning_plan_with_follow_along_presents_all_selected_question_types(
     let mut f = fixture(&pool).await;
     let targets = f.entries[..3].to_vec();
     fixture_list(&mut f, &targets).await;
-    let actor = wordlists_support::admin(&pool).await;
-    let asset = Uuid::now_v7();
-    let object_key = format!("fixtures/{asset}.mp3");
-    sqlx::query("INSERT INTO lexicon.audio_assets(id,object_key,source_key,content_type,size_bytes,locale,gender,original_name,created_by_admin_id) VALUES($1,$2,$2,'audio/mpeg',3,'en-GB','female','fixture.mp3',$3)")
-        .bind(asset).bind(object_key).bind(actor).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO lexicon_next.audio_asset_references(entry_id,asset_id) VALUES($1,$2)")
-        .bind(targets[0])
-        .bind(asset)
-        .execute(&pool)
-        .await
-        .unwrap();
-    wordlists_support::next::republish(&pool, targets[0], |draft| {
-        draft["form_editor"]["contents"][0]["regional_variants"]["uk"]["pronunciations"][0]
-            ["audio_assets"] = json!([{"id":asset,"locale":"en-GB","gender":"female",
-                "content_type":"audio/mpeg","size_bytes":3,"duration_ms":null,
-                "original_name":"fixture.mp3","created_at":"2026-12-06T00:00:00Z"}]);
-    })
-    .await;
+    publish_test_read_aloud_demo(&pool, targets[0]).await;
     let config = tsz_rust::speech::AzureSpeechConfig::from_pairs([
         ("AZURE_SPEECH_ENABLED".into(), "true".into()),
         ("AZURE_SPEECH_KEY".into(), "unused-in-plan-tests".into()),
@@ -3577,4 +3560,89 @@ async fn a_learning_plan_with_follow_along_presents_all_selected_question_types(
     assert_eq!(items[0]["follow_along"]["word"], "apple");
     assert!(items[1]["meaning_choice"]["options"].is_array(), "{page}");
     assert_eq!(items[2]["prompt"]["definition"], "橙子");
+    let answers = learning_tasks_support::answer_path(&run.1);
+    let skipped = call_with_capabilities(
+        &f,
+        "POST",
+        &answers,
+        json!({"idempotency_key":Uuid::now_v7(),"question_id":items[0]["id"],
+            "answer":"","follow_along_attempt_id":null}),
+        &caps,
+    )
+    .await;
+    assert_eq!(skipped.0, 200, "{}", skipped.1);
+    let correct = items[1]["meaning_choice"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|option| option["definition"] == "香蕉")
+        .unwrap()["option_id"]
+        .as_str()
+        .unwrap();
+    for (question, answer) in [(&items[1], correct), (&items[2], "orange")] {
+        let result = call_with_capabilities(
+            &f,
+            "POST",
+            &answers,
+            learning_tasks_support::answer_body(question, answer),
+            &caps,
+        )
+        .await;
+        assert_eq!(result.0, 200, "{}", result.1);
+        assert_eq!(result.1["is_correct"], true, "{}", result.1);
+    }
+
+    // Banana becomes eligible for speech. This must not turn the already
+    // practised orange spelling target into a different question type.
+    publish_test_read_aloud_demo(&pool, targets[1]).await;
+    let refresh = call_with_capabilities(
+        &f,
+        "POST",
+        &format!("{}/preview", cycle_path(&plan)),
+        refresh_request(&plan),
+        &caps,
+    )
+    .await;
+    assert_eq!(refresh.0, 200, "{}", refresh.1);
+    let applied = call_with_capabilities(
+        &f,
+        "POST",
+        &cycle_path(&plan),
+        refresh_confirmation(&plan, &refresh.1, Uuid::now_v7()),
+        &caps,
+    )
+    .await;
+    assert_eq!(applied.0, 200, "{}", applied.1);
+    let current_cycle: Uuid = serde_json::from_value(plan["current_cycle"]["id"].clone()).unwrap();
+    let (speech, choice, success_days): (bool, bool, i16) = sqlx::query_as(
+        "SELECT answer_snapshot ? 'follow_along', answer_snapshot ? 'choice', practice_success_days
+         FROM learning_cycle_units WHERE cycle_id=$1 AND entry_id=$2",
+    )
+    .bind(current_cycle)
+    .bind(targets[2])
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((speech, choice, success_days), (false, false, 1));
+}
+
+async fn publish_test_read_aloud_demo(pool: &PgPool, entry: Uuid) {
+    let actor = wordlists_support::admin(pool).await;
+    let asset = Uuid::now_v7();
+    let object_key = format!("fixtures/{asset}.mp3");
+    sqlx::query("INSERT INTO lexicon.audio_assets(id,object_key,source_key,content_type,size_bytes,locale,gender,original_name,created_by_admin_id) VALUES($1,$2,$2,'audio/mpeg',3,'en-GB','female','fixture.mp3',$3)")
+        .bind(asset).bind(object_key).bind(actor).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO lexicon_next.audio_asset_references(entry_id,asset_id) VALUES($1,$2)")
+        .bind(entry)
+        .bind(asset)
+        .execute(pool)
+        .await
+        .unwrap();
+    wordlists_support::next::republish(pool, entry, |draft| {
+        draft["form_editor"]["contents"][0]["regional_variants"]["uk"]["pronunciations"][0]
+            ["audio_assets"] = json!([{"id":asset,"locale":"en-GB","gender":"female",
+                "content_type":"audio/mpeg","size_bytes":3,"duration_ms":null,
+                "original_name":"fixture.mp3","created_at":"2026-12-06T00:00:00Z"}]);
+    })
+    .await;
 }

@@ -43,6 +43,7 @@ struct CycleRow {
 struct Unit {
     #[sqlx(flatten)]
     question: QuestionRow,
+    unit_key: String,
     covered_answer_id: Option<Uuid>,
     practice_success_days: i16,
 }
