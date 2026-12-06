@@ -70,10 +70,11 @@ pub async fn answer(
     pool: &PgPool,
     auth: &AuthUser,
     id: Uuid,
-    input: SubmitLearningAnswer,
+    mut input: SubmitLearningAnswer,
     invitation_rewards_enabled: bool,
     memory_enabled: bool,
 ) -> Result<LearningAnswerReceipt, AppError> {
+    let (request_key, question_id) = input.canonicalize()?;
     let h = hash(&input)?;
     let mut receipt = begin(pool, auth, &[]).await?;
     // Ownership is checked before looking at the key/hash.
@@ -87,7 +88,7 @@ pub async fn answer(
     if !owned {
         return Err(AppError::not_found("轮次不存在"));
     }
-    let prior = answer_receipt(&mut receipt, id, input.idempotency_key, &h).await?;
+    let prior = answer_receipt(&mut receipt, id, request_key, &h).await?;
     receipt.commit().await.map_err(AppError::internal)?;
     if let Some(a) = prior {
         return receipt_view(pool, auth, id, a).await;
@@ -97,14 +98,14 @@ pub async fn answer(
     let mut tx = begin(pool, auth, &lists).await?;
     let t = task(&mut tx, auth, task_id).await?;
     let row = run(&mut tx, auth, id).await?;
-    if let Some(a) = answer_receipt(&mut tx, id, input.idempotency_key, &h).await? {
+    if let Some(a) = answer_receipt(&mut tx, id, request_key, &h).await? {
         tx.commit().await.map_err(AppError::internal)?;
         return receipt_view(pool, auth, id, a).await;
     }
     let qs = questions(&mut tx, id).await?;
     let q = qs
         .iter()
-        .find(|q| q.id == input.question_id)
+        .find(|q| q.id == question_id)
         .ok_or_else(|| AppError::not_found("题目不存在"))?;
     let ans = answers(&mut tx, id).await?;
     if ans.contains_key(&q.id) {
@@ -151,9 +152,16 @@ pub async fn answer(
         return Err(unavailable());
     }
     let spoken = snapshot.follow_along.is_some();
-    let (submitted, normalized, correct, grading_version) = if let Some(prompt) =
-        &snapshot.follow_along
-    {
+    let grading_version = if spoken {
+        crate::speech::follow_along::ASSESSMENT_VERSION
+    } else if snapshot.multi_select.is_some() {
+        mastery::SET_GRADING
+    } else if snapshot.choice.is_some() {
+        crate::question_bank::learning::GRADING
+    } else {
+        GRADING_VERSION
+    };
+    let (submitted, normalized, correct) = if let Some(prompt) = &snapshot.follow_along {
         if qs
             .iter()
             .find(|q| !ans.contains_key(&q.id) && access.can_practice(q))
@@ -161,45 +169,88 @@ pub async fn answer(
         {
             return Err(conflict("请先完成当前跟读题"));
         }
-        let outcome =
-            crate::learning_tasks::follow_along::grade(&mut tx, q, prompt, &input).await?;
+        let SubmitLearningAnswer::Text {
+            answer,
+            follow_along_attempt_id,
+            ..
+        } = &input
+        else {
+            return Err(invalid("答案格式与本题题型不符"));
+        };
+        let outcome = crate::learning_tasks::follow_along::grade(
+            &mut tx,
+            q,
+            prompt,
+            answer,
+            *follow_along_attempt_id,
+        )
+        .await?;
         sqlx::query("UPDATE follow_along_attempts SET canceled=true,audio_digest=NULL WHERE question_id=$1 AND lease_id IS NOT NULL")
             .bind(q.id).execute(&mut *tx).await.map_err(AppError::internal)?;
         (
-            outcome.as_str(),
+            outcome.as_str().to_owned(),
             outcome.as_str().to_owned(),
             outcome == LearningFollowAlongOutcome::Confirmed,
-            crate::speech::follow_along::ASSESSMENT_VERSION,
         )
     } else {
-        if input.follow_along_attempt_id.is_some() {
-            return Err(conflict("该题不接受跟读评测"));
+        match (&input, &snapshot.multi_select) {
+            (
+                SubmitLearningAnswer::Text {
+                    follow_along_attempt_id: Some(_),
+                    ..
+                },
+                _,
+            ) => {
+                return Err(conflict("该题不接受跟读评测"));
+            }
+            (SubmitLearningAnswer::Text { answer, .. }, _)
+                if row.practice_mode.is_some() && answer == mastery::UNKNOWN =>
+            {
+                (answer.clone(), answer.clone(), false)
+            }
+            (
+                SubmitLearningAnswer::Selection {
+                    selected_option_ids,
+                    ..
+                },
+                Some(multi),
+            ) => {
+                let correct = multi.grade(selected_option_ids)?;
+                let value =
+                    serde_json::to_string(selected_option_ids).map_err(AppError::internal)?;
+                (value.clone(), value, correct)
+            }
+            (SubmitLearningAnswer::Text { answer, .. }, None) => {
+                let (normalized, correct) = if snapshot.choice.is_some() {
+                    crate::question_bank::learning::grade(&snapshot, answer)?
+                } else {
+                    grade_spelling(&snapshot, answer)?
+                };
+                (answer.clone(), normalized, correct)
+            }
+            _ => return Err(invalid("答案格式与本题题型不符")),
         }
-        let (normalized, correct) =
-            if row.practice_mode.is_some() && input.answer == mastery::UNKNOWN {
-                (input.answer.clone(), false)
-            } else if snapshot.choice.is_some() {
-                crate::question_bank::learning::grade(&snapshot, &input.answer)?
-            } else {
-                grade_spelling(&snapshot, &input.answer)?
-            };
-        let version = if snapshot.choice.is_some() {
-            crate::question_bank::learning::GRADING
-        } else {
-            GRADING_VERSION
-        };
-        (input.answer.as_str(), normalized, correct, version)
     };
     let at = now(&mut tx).await?;
     let answer_id = Uuid::now_v7();
-    sqlx::query("INSERT INTO learning_answers(id,run_id,question_id,request_key,request_hash,submitted_answer,normalized_answer,is_correct,accepted_at,grading_version,cycle_unit_id,is_repeat) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)").bind(answer_id).bind(id).bind(q.id).bind(input.idempotency_key).bind(h).bind(submitted).bind(normalized).bind(correct).bind(at).bind(grading_version).bind(q.cycle_unit_id).bind(q.practice_kind!="new").execute(&mut *tx).await.map_err(AppError::internal)?;
+    sqlx::query("INSERT INTO learning_answers(id,run_id,question_id,request_key,request_hash,submitted_answer,normalized_answer,is_correct,accepted_at,grading_version,cycle_unit_id,is_repeat) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)").bind(answer_id).bind(id).bind(q.id).bind(request_key).bind(h).bind(submitted).bind(normalized).bind(correct).bind(at).bind(grading_version).bind(q.cycle_unit_id).bind(q.practice_kind!="new").execute(&mut *tx).await.map_err(AppError::internal)?;
     plans::cover(&mut tx, q.cycle_unit_id, answer_id).await?;
     let mut target_count = row.target_count;
     if row.practice_mode.is_some() {
         if spoken && !correct {
             mastery::defer_unconfirmed(&mut tx, q).await?;
         } else {
-            mastery::record(&mut tx, q, correct).await?;
+            mastery::record(
+                &mut tx,
+                q,
+                correct,
+                matches!(
+                    row.question_type.as_str(),
+                    crate::question_bank::learning::FORM_SPELLING
+                        | crate::question_bank::learning::MULTI_SELECT
+                ),
+            )
+            .await?;
         }
         let remaining = qs
             .iter()
@@ -266,7 +317,11 @@ pub async fn answer(
     if completed && !access.grace.is_empty() {
         plans::cancel_cycles(&mut tx, task_id).await?;
     }
-    if memory_enabled && !spoken && snapshot.choice.is_none() && q.practice_kind != "retry" {
+    if memory_enabled
+        && grading_version == GRADING_VERSION
+        && q.practice_kind != "retry"
+        && !q.spelling_hint_seen
+    {
         crate::learning_memory::record_answer(
             &mut tx,
             auth.subject,

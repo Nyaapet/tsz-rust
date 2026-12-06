@@ -201,6 +201,8 @@ async fn authorize(
         KIND | "spelling_zh_to_en"
             | crate::question_bank::learning::CHOICE
             | crate::question_bank::learning::CHOICE_EN_TO_ZH
+            | crate::question_bank::learning::MULTI_SELECT
+            | crate::question_bank::learning::FORM_SPELLING
     ) {
         return Err(unavailable());
     }
@@ -209,11 +211,14 @@ async fn authorize(
         .iter()
         .find(|q| q.id == question_id)
         .ok_or_else(unavailable)?;
-    if ["choice", "follow_along"].into_iter().any(|kind| {
-        q.answer_snapshot
-            .get(kind)
-            .is_some_and(|value| !value.is_null())
-    }) {
+    if ["choice", "multi_select", "follow_along"]
+        .into_iter()
+        .any(|kind| {
+            q.answer_snapshot
+                .get(kind)
+                .is_some_and(|value| !value.is_null())
+        })
+    {
         return Err(unavailable());
     }
     let answered = answers(&mut tx, id).await?;

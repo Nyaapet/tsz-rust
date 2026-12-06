@@ -2264,8 +2264,10 @@ async fn workspace_annotations_preserve_content_and_reject_races(pool: PgPool) {
 
 #[sqlx::test]
 async fn workspace_migration_round_trip_preserves_language_content(pool: PgPool) {
-    sqlx::raw_sql(include_str!(
-        "../migrations/20261203090000_lexicon_next_consumers.down.sql"
+    sqlx::raw_sql(concat!(
+        include_str!("../migrations/20261206150500_structured_gloss_recall.down.sql"),
+        "\n",
+        include_str!("../migrations/20261203090000_lexicon_next_consumers.down.sql"),
     ))
     .execute(&pool)
     .await
@@ -2299,8 +2301,10 @@ async fn workspace_migration_round_trip_preserves_language_content(pool: PgPool)
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../migrations/20261126020000_assessed_learning_sources.up.sql"
+    sqlx::raw_sql(concat!(
+        include_str!("../migrations/20261126020000_assessed_learning_sources.up.sql"),
+        "\n",
+        include_str!("../migrations/20261206150500_structured_gloss_recall.up.sql"),
     ))
     .execute(&pool)
     .await

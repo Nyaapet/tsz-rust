@@ -119,12 +119,13 @@ pub(crate) async fn grade(
     tx: &mut Tx<'_>,
     q: &QuestionRow,
     prompt: &TaskPrompt,
-    input: &SubmitLearningAnswer,
+    answer: &str,
+    attempt_id: Option<Uuid>,
 ) -> Result<LearningFollowAlongOutcome, AppError> {
-    if !input.answer.is_empty() {
+    if !answer.is_empty() {
         return Err(invalid("跟读须使用录音评测"));
     }
-    let Some(attempt_id) = input.follow_along_attempt_id else {
+    let Some(attempt_id) = attempt_id else {
         return Ok(LearningFollowAlongOutcome::Skipped);
     };
     let outcome = saved_attempt(tx, q.id, attempt_id)

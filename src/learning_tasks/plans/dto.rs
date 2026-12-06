@@ -39,6 +39,8 @@ impl FollowAlongMode {
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewLearningPlan {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reuse_active: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub follow_along_mode: Option<FollowAlongMode>,
@@ -90,6 +92,9 @@ pub struct CreateLearningPlan {
 impl CreateLearningPlan {
     pub fn preview(&self) -> PreviewLearningPlan {
         PreviewLearningPlan {
+            reuse_active: self.reuse_active
+                && self.question_type.as_deref()
+                    == Some(crate::question_bank::learning::FORM_SPELLING),
             follow_along_mode: self.follow_along_mode,
             choice_policy: self.choice_policy.clone(),
             practice_mode: self.practice_mode.clone(),
@@ -106,6 +111,8 @@ impl CreateLearningPlan {
 #[serde(rename_all = "snake_case")]
 pub enum ChoiceUnavailableReason {
     TargetIneligible,
+    MissingStructure,
+    InsufficientCorrectOptions,
     EvidenceIncomplete,
     TargetUnaligned,
     InsufficientDistractors,

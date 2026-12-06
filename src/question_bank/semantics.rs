@@ -8,6 +8,8 @@ use std::collections::{HashMap, HashSet};
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Meaning {
+    #[serde(skip)]
+    id: Option<DictionarySenseId>,
     #[serde(default = "supported_default")]
     supported: bool,
     tags: Vec<String>,
@@ -19,8 +21,16 @@ pub struct Meaning {
     antonyms: Vec<String>,
     translations: Vec<String>,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DictionarySenseId {
+    dataset_id: i64,
+    source_key: String,
+    index: usize,
+}
 #[derive(sqlx::FromRow)]
 struct Record {
+    dataset_id: i64,
+    source_key: String,
     pos: String,
     normalized_term: String,
     meanings: Option<Json<Vec<Meaning>>>,
@@ -195,10 +205,29 @@ impl Evidence {
         }
     }
     pub async fn load(tx: &mut Tx<'_>, spellings: &[String]) -> Result<Self, AppError> {
+        Self::load_evidence(tx, spellings, false).await
+    }
+
+    pub(crate) async fn load_for_structure(
+        tx: &mut Tx<'_>,
+        spellings: &[String],
+    ) -> Result<Self, AppError> {
+        Self::load_evidence(tx, spellings, true).await
+    }
+
+    async fn load_evidence(
+        tx: &mut Tx<'_>,
+        spellings: &[String],
+        allow_unindexed: bool,
+    ) -> Result<Self, AppError> {
         // A missing/oversized projection invalidates the whole spelling: never ignore an unknown sense.
         let keys: Vec<_> = spellings.iter().map(|s| key_v1(s)).collect();
-        let records:Vec<Record>=sqlx::query_as("SELECT CASE c.pos WHEN 'adj' THEN 'adjective' WHEN 'adv' THEN 'adverb' WHEN 'prep' THEN 'preposition' WHEN 'pron' THEN 'pronoun' WHEN 'det' THEN 'determiner' WHEN 'conj' THEN 'conjunction' WHEN 'intj' THEN 'interjection' WHEN 'num' THEN 'numeral' ELSE c.pos END AS pos,c.normalized_term,s.meanings FROM dictionary.entry_contents c JOIN dictionary.datasets d ON d.id=c.dataset_id LEFT JOIN dictionary.choice_semantics s ON s.dataset_id=c.dataset_id AND s.source_key=c.source_key WHERE d.status='active' AND c.normalized_term=ANY($1) ORDER BY c.source_key FOR SHARE OF c")
-            .bind(&keys).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
+        let records: Vec<Record> = sqlx::query_as(include_str!("evidence.sql"))
+            .bind(&keys)
+            .bind(allow_unindexed)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(AppError::internal)?;
         let represented: HashSet<_> = records.iter().map(|r| r.normalized_term.clone()).collect();
         let complete = !keys.is_empty()
             && keys.iter().all(|k| represented.contains(k))
@@ -213,43 +242,90 @@ impl Evidence {
         let mut senses = Vec::new();
         for r in records {
             if let Some(m) = r.meanings {
-                senses.extend(m.0.into_iter().map(|s| (r.pos.clone(), s)));
+                for (index, mut sense) in m.0.into_iter().enumerate() {
+                    sense.id = Some(DictionarySenseId {
+                        dataset_id: r.dataset_id,
+                        source_key: r.source_key.clone(),
+                        index,
+                    });
+                    senses.push((r.pos.clone(), sense));
+                }
             }
         }
         Ok(Self::from_senses(complete, senses))
     }
     pub fn context(&self, target: &QuestionCandidate) -> Option<Context> {
+        self.sense_context(target, &[])
+    }
+
+    pub(crate) fn recall_context(&self, pos: &str) -> Context {
+        let mut context = Context::default();
+        if self.complete {
+            for sense in self.usable_senses(pos) {
+                context.include(sense);
+            }
+        }
+        context
+    }
+
+    fn usable_senses<'a, 'b>(
+        &'a self,
+        pos: &'b str,
+    ) -> impl Iterator<Item = &'a Meaning> + use<'a, 'b> {
+        self.senses.iter().filter_map(move |(part_of_speech, m)| {
+            (part_of_speech == pos
+                && !m
+                    .tags
+                    .iter()
+                    .any(|t| matches!(t.as_str(), "form-of" | "alt-of" | "obsolete" | "archaic")))
+            .then_some(m)
+        })
+    }
+
+    fn translation_matches<'a, 'b>(
+        &'a self,
+        target: &'b QuestionCandidate,
+        equivalents: &[String],
+    ) -> impl Iterator<Item = &'a Meaning> + use<'a, 'b> {
+        let mut target_atoms = atoms(&target.definition);
+        target_atoms.extend(equivalents.iter().flat_map(|t| atoms(t)));
+        self.usable_senses(&target.part_of_speech).filter(move |m| {
+            m.translations
+                .iter()
+                .any(|t| !atoms(t).is_disjoint(&target_atoms))
+        })
+    }
+
+    /// A fallback context or a match to several dictionary senses cannot identify a sense.
+    pub(crate) fn explicit_sense(
+        &self,
+        target: &QuestionCandidate,
+        equivalents: &[String],
+    ) -> Option<&DictionarySenseId> {
         if !self.complete {
             return None;
         }
-        let target_atoms = atoms(&target.definition);
-        let mut matching: Vec<_> = self
-            .senses
-            .iter()
-            .filter(|(pos, m)| {
-                pos == &target.part_of_speech
-                    && !m.tags.iter().any(|t| {
-                        matches!(t.as_str(), "form-of" | "alt-of" | "obsolete" | "archaic")
-                    })
-                    && m.translations
-                        .iter()
-                        .any(|t| !atoms(t).is_disjoint(&target_atoms))
-            })
-            .map(|(_, m)| m)
-            .collect();
+        let mut matched = self.translation_matches(target, equivalents);
+        let id = matched.next()?.id.as_ref()?;
+        matched.next().is_none().then_some(id)
+    }
+
+    /// Only approved translations tied to this exact sense can disambiguate its dictionary
+    /// reading. The whole-headword equivalents on QuestionCandidate serve exclusion only.
+    pub(crate) fn sense_context(
+        &self,
+        target: &QuestionCandidate,
+        equivalents: &[String],
+    ) -> Option<Context> {
+        if !self.complete {
+            return None;
+        }
+        let mut matching: Vec<_> = self.translation_matches(target, equivalents).collect();
         // Unambiguous single-sense entries can still be used when Chinese translations are absent.
         if matching.is_empty() {
             let all: Vec<_> = self
-                .senses
-                .iter()
-                .filter(|(p, m)| {
-                    p == &target.part_of_speech
-                        && !m.glosses.is_empty()
-                        && !m.tags.iter().any(|t| {
-                            matches!(t.as_str(), "form-of" | "alt-of" | "obsolete" | "archaic")
-                        })
-                })
-                .map(|(_, m)| m)
+                .usable_senses(&target.part_of_speech)
+                .filter(|m| !m.glosses.is_empty())
                 .collect();
             if all.len() != 1 || !all[0].translations.is_empty() {
                 return None;
@@ -257,15 +333,8 @@ impl Evidence {
             matching = all;
         }
         let mut context = Context::default();
-        for m in matching {
-            context.domains.extend(
-                m.parents
-                    .iter()
-                    .map(|s| key_v1(s))
-                    .filter(|s| informative_domain(s)),
-            );
-            context.related.extend(words(&m.antonyms));
-            context.related.extend(words(&m.coordinates));
+        for meaning in matching {
+            context.include(meaning);
         }
         Some(context)
     }
@@ -340,9 +409,31 @@ impl Evidence {
         candidate: &QuestionCandidate,
     ) -> Option<u16> {
         let c = self.context(candidate)?;
-        let direct = context.related.contains(&key_v1(&candidate.spelling))
+        context.quality(target, &c, candidate)
+    }
+}
+impl Context {
+    fn include(&mut self, meaning: &Meaning) {
+        self.domains.extend(
+            meaning
+                .parents
+                .iter()
+                .map(|s| key_v1(s))
+                .filter(|s| informative_domain(s)),
+        );
+        self.related.extend(words(&meaning.antonyms));
+        self.related.extend(words(&meaning.coordinates));
+    }
+
+    pub(crate) fn quality(
+        &self,
+        target: &QuestionCandidate,
+        c: &Context,
+        candidate: &QuestionCandidate,
+    ) -> Option<u16> {
+        let direct = self.related.contains(&key_v1(&candidate.spelling))
             || c.related.contains(&key_v1(&target.spelling));
-        let common = context.domains.intersection(&c.domains).count();
+        let common = self.domains.intersection(&c.domains).count();
         if !direct && common == 0 {
             return None;
         }
@@ -402,6 +493,20 @@ mod evidence_tests {
                 .collect(),
         )
     }
+    #[test]
+    fn scoped_equivalents_align_long_definitions_without_borrowing_other_senses() {
+        let mut target = candidate("germination", "种子或孢子开始生长并发育的过程。");
+        target.other_definitions = vec!["萌生".into()];
+        let ev = evidence(json!([
+            {"translations":["发芽"],"glosses":["beginning of plant growth"],"parents":["botany"]},
+            {"translations":["萌生"],"glosses":["origin of an idea"],"parents":["cognition"]}
+        ]));
+        assert!(ev.context(&target).is_none());
+        let ctx = ev.sense_context(&target, &["发芽".into()]).unwrap();
+        assert!(ctx.domains.contains("botany"));
+        assert!(!ctx.domains.contains("cognition"));
+    }
+
     #[test]
     fn semantic_siblings_qualify_while_spelling_neighbours_do_not() {
         let apple = candidate("apple", "苹果");

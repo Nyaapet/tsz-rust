@@ -162,6 +162,10 @@ pub async fn run(tx: &mut Tx<'_>, auth: &AuthUser, id: Uuid) -> Result<RunRow, A
 }
 #[derive(sqlx::FromRow)]
 pub struct QuestionRow {
+    // Cycle-unit projections have no per-attempt hint event.
+    #[sqlx(default)]
+    pub spelling_hint_seen: bool,
+    pub publication_id: Option<Uuid>,
     pub custom_item_id: Option<Uuid>,
     pub practice_kind: String,
     pub cycle_unit_id: Option<Uuid>,
@@ -178,11 +182,17 @@ pub struct QuestionRow {
     pub answer_snapshot: serde_json::Value,
 }
 pub async fn questions(tx: &mut Tx<'_>, id: Uuid) -> Result<Vec<QuestionRow>, AppError> {
-    sqlx::query_as("SELECT * FROM learning_questions WHERE run_id=$1 ORDER BY position")
-        .bind(id)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(AppError::internal)
+    sqlx::query_as(
+        "SELECT id, position, source_wordlist_id, source_membership_id, source_public_generation,
+        entry_id, entry_archive_generation, publication_id, pos_id, sense_id, prompt_snapshot, answer_snapshot,
+        cycle_unit_id, practice_kind, custom_item_id,
+        EXISTS(SELECT FROM learning_question_spelling_hints h WHERE h.question_id=q.id) AS spelling_hint_seen
+        FROM learning_questions q WHERE run_id=$1 ORDER BY position",
+    )
+    .bind(id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::internal)
 }
 #[derive(sqlx::FromRow)]
 pub struct AnswerRow {
@@ -210,6 +220,7 @@ pub struct CustomSource {
 }
 pub struct SourceAccess {
     pub custom: Vec<CustomSource>,
+    pub multi_publications: std::collections::HashSet<(Uuid, Uuid)>,
     pub choice_fingerprints: std::collections::HashSet<String>,
     pub lists: HashMap<Uuid, (i64, Option<i64>)>,
     pub(crate) entries: HashMap<Uuid, CurrentPublication>,
@@ -270,7 +281,17 @@ async fn add_choice_sources(
     usage: LearningSourceUse,
 ) -> Result<(), AppError> {
     let mut ids = Vec::new();
+    let mut multi_ids = Vec::new();
     for q in questions {
+        if let Some(value) = q
+            .answer_snapshot
+            .get("multi_select")
+            .filter(|v| !v.is_null())
+        {
+            let multi: super::question::structured::MultiSelectSnapshot =
+                serde_json::from_value(value.clone()).map_err(AppError::internal)?;
+            multi_ids.extend(multi.options.iter().map(|o| o.source.entry_id));
+        }
         if let Some(value) = q.answer_snapshot.get("choice").filter(|v| !v.is_null()) {
             let choice: crate::question_bank::learning::ChoiceSnapshot =
                 serde_json::from_value(value.clone()).map_err(AppError::internal)?;
@@ -285,6 +306,15 @@ async fn add_choice_sources(
                 );
             }
         }
+    }
+    if !multi_ids.is_empty() {
+        multi_ids.sort_unstable();
+        multi_ids.dedup();
+        published::lock_learning_entries(tx, &multi_ids).await?;
+        let publications: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT entry_id,publication_id FROM learning_source.current_publications WHERE is_next AND teaching_eligible AND entry_id=ANY($1)"
+        ).bind(&multi_ids).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
+        access.multi_publications.extend(publications);
     }
     ids.sort();
     ids.dedup();
@@ -391,6 +421,7 @@ async fn source_access(
         .bind(&visible_ids).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
     Ok(SourceAccess {
         custom,
+        multi_publications: Default::default(),
         choice_fingerprints: Default::default(),
         lists,
         entries,
@@ -436,6 +467,24 @@ impl SourceAccess {
                 });
         }
 
+        if let Some(value) = q
+            .answer_snapshot
+            .get("multi_select")
+            .filter(|v| !v.is_null())
+        {
+            let Ok(multi) = serde_json::from_value::<
+                super::question::structured::MultiSelectSnapshot,
+            >(value.clone()) else {
+                return false;
+            };
+            if multi.options.iter().any(|o| {
+                !self
+                    .multi_publications
+                    .contains(&(o.source.entry_id, o.source.publication_id))
+            }) {
+                return false;
+            }
+        }
         if let Some(choice) = q.answer_snapshot.get("choice").filter(|c| !c.is_null()) {
             let Ok(choice) = serde_json::from_value::<crate::question_bank::learning::ChoiceSnapshot>(
                 choice.clone(),
@@ -513,41 +562,69 @@ pub fn question_view(
     let visible = access.available(q) && (a.is_some() || super::question::valid_question(q));
     let snapshot: AnswerSnapshot =
         serde_json::from_value(q.answer_snapshot.clone()).map_err(AppError::internal)?;
-    let meaning_choice =
-        if visible && question_type == crate::question_bank::learning::CHOICE_EN_TO_ZH {
-            snapshot
-                .choice
-                .as_ref()
-                .map(|choice| {
-                    let options = choice
-                        .options
-                        .iter()
-                        .map(|option| {
-                            let candidate = choice
-                                .content
-                                .options
-                                .iter()
-                                .find(|source| source.candidate.spelling == option.spelling)
-                                .ok_or_else(|| {
-                                    AppError::internal(anyhow::anyhow!(
-                                        "meaning choice option is missing from its snapshot"
-                                    ))
-                                })?;
-                            Ok(LearningMeaningOption {
-                                option_id: option.option_id.clone(),
-                                definition: candidate.candidate.definition.clone(),
-                            })
+    let meaning_choice = if visible
+        && matches!(
+            question_type,
+            crate::question_bank::learning::CHOICE_EN_TO_ZH
+                | crate::question_bank::learning::MULTI_SELECT
+        ) {
+        snapshot
+            .choice
+            .as_ref()
+            .map(|choice| {
+                let options = choice
+                    .options
+                    .iter()
+                    .map(|option| {
+                        let candidate = choice
+                            .content
+                            .options
+                            .iter()
+                            .find(|source| source.candidate.spelling == option.spelling)
+                            .ok_or_else(|| {
+                                AppError::internal(anyhow::anyhow!(
+                                    "meaning choice option is missing from its snapshot"
+                                ))
+                            })?;
+                        Ok(LearningMeaningOption {
+                            option_id: option.option_id.clone(),
+                            definition: candidate.candidate.definition.clone(),
                         })
-                        .collect::<Result<_, AppError>>()?;
-                    Ok::<_, AppError>(LearningMeaningChoice {
-                        spelling: choice.content.target.spelling.clone(),
-                        options,
                     })
+                    .collect::<Result<_, AppError>>()?;
+                Ok::<_, AppError>(LearningMeaningChoice {
+                    spelling: choice.content.target.spelling.clone(),
+                    options,
                 })
-                .transpose()?
-        } else {
-            None
-        };
+            })
+            .transpose()?
+    } else {
+        None
+    };
+    let multi_select = snapshot
+        .multi_select
+        .as_ref()
+        .filter(|_| visible)
+        .map(|multi| LearningMultiSelect {
+            text: multi.prompt.clone(),
+            highlight_start: multi.highlight_start,
+            highlight_end: multi.highlight_end,
+            options: multi
+                .options
+                .iter()
+                .map(|o| LearningMeaningOption {
+                    option_id: o.option_id.clone(),
+                    definition: o.definition.clone(),
+                })
+                .collect(),
+        });
+    let selected_option_ids = match (a, &multi_select) {
+        (Some(answer), Some(_)) if answer.submitted_answer != super::mastery::UNKNOWN => {
+            Some(serde_json::from_str(&answer.submitted_answer).map_err(AppError::internal)?)
+        }
+        (Some(_), Some(_)) => Some(Vec::new()),
+        _ => None,
+    };
     let follow_along = snapshot
         .follow_along
         .as_ref()
@@ -560,11 +637,23 @@ pub fn question_view(
                 "uncertain" => LearningFollowAlongOutcome::Uncertain,
                 _ => LearningFollowAlongOutcome::Skipped,
             }),
+        correct_option_ids: snapshot
+            .multi_select
+            .as_ref()
+            .map(|multi| multi.correct_option_ids()),
+        selected_option_ids,
         answer_id: a.id,
         submitted_answer: a.submitted_answer.clone(),
         is_correct: a.is_correct,
         accepted_at: a.accepted_at,
-        accepted_answers: if meaning_choice.is_some() {
+        accepted_answers: if let Some(multi) = &snapshot.multi_select {
+            multi
+                .options
+                .iter()
+                .filter(|o| o.correct)
+                .map(|o| o.definition.clone())
+                .collect()
+        } else if meaning_choice.is_some() {
             snapshot
                 .choice
                 .as_ref()
@@ -582,9 +671,16 @@ pub fn question_view(
             .as_ref()
             .map(|choice| choice.content.explanation.clone()),
     });
-    let spoken = follow_along.is_some();
+    let spoken = snapshot.follow_along.is_some();
+    let form_spelling = (visible
+        && snapshot.form_spelling
+        && !spoken
+        && snapshot.choice.is_none()
+        && multi_select.is_none())
+    .then_some(true);
     Ok(LearningQuestion {
         follow_along,
+        form_spelling,
         practice_kind: (q.practice_kind != "new").then(|| q.practice_kind.clone()),
         options: if visible && meaning_choice.is_none() {
             snapshot.choice.map(|choice| choice.options)
@@ -595,12 +691,13 @@ pub fn question_view(
         position: q.position,
         answered: a.is_some(),
         content_available: visible,
-        prompt: if visible && !spoken && meaning_choice.is_none() {
+        prompt: if visible && !spoken && meaning_choice.is_none() && multi_select.is_none() {
             Some(serde_json::from_value(q.prompt_snapshot.clone()).map_err(AppError::internal)?)
         } else {
             None
         },
         meaning_choice,
+        multi_select,
         feedback,
     })
 }
@@ -622,7 +719,9 @@ pub(crate) fn effective_run_state(
 ) -> LearningRunState {
     if row.state == LearningRunState::Active {
         if qs.iter().any(|q| !super::question::valid_question(q))
-            || ((row.cycle_id.is_none() || row.practice_mode.is_some())
+            || ((row.cycle_id.is_none()
+                || row.practice_mode.is_some()
+                || row.question_type == crate::question_bank::learning::MULTI_SELECT)
                 && qs.iter().any(|q| !access.available(q)))
         {
             LearningRunState::Invalidated

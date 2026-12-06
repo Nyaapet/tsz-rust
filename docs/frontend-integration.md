@@ -98,6 +98,14 @@ OPENAPI_SOURCE=/absolute/path/to/backend-worktree/docs/openapi.json pnpm --filte
 
 按每道题实际返回的 `meaning_choice` 渲染英文词面和中文选项，提交所选 `option_id`；混合任务中没有该字段时按原题面处理。未答的可用英选中题可请求现有题目音频接口，`audio: null` 时仍能正常作答；旧题不提前播放答案。迁移 `20261205130000` 不改写历史记录，有新题型事实时禁止回退迁移。配套前端必须先核对 capability，再启用新题型。
 
+支持词形拼写和结构释义多选的客户端在上述能力之外声明 `multi-select-v1`、`practice-config-v1`、`strict-choice-v1` 和 `wordlist-spelling-v1`，从能力响应读取 `form_spelling_zh_to_en`、`multi_select_en_to_zh` 后再创建相应计划。多选计划显式保存 `choice_policy`，仅多选使用 `strict_tiered_v1`，同时允许拼写用 `mixed_tiered_v1`，同时允许英选中单选用 `multi_single_v1`，三种都允许用 `multi_single_spelling_v1`。实际题型由题目快照决定。
+
+多选题按 `multi_select.text`、字符区间和选项展示。提交 `question_id`、`idempotency_key`、`selected_option_ids`，数组顺序与评分无关。重复 ID、空集合以及其他题的 ID 均无效。答后读取 `feedback.selected_option_ids` 和 `feedback.correct_option_ids`。旧拼写和单选继续通过 `answer` 提交。新题型依赖迁移 `20261206150000` 和 `20261206150500`。已有新题型作答、任务或提示记录时，两组迁移均拒绝回退。词表直练的原形拼写预览传 `reuse_active: true`，优先续上同词表、同学习设置下仍可作答的旧拼写轮次。
+
+需要在同一计划练习跟读时，客户端还需声明 `mixed-follow-along-v1`，并在服务端公布对应能力后提交 `follow_along_mode: "mixed_v1"`。原形拼写或多选的 `question_type` 以及原有 `choice_policy` 随计划一并提交。答题时按当前题目的 `follow_along`、`multi_select`、`meaning_choice` 或拼写题面选择提交格式。跟读提交空字符串 `answer` 和可选的 `follow_along_attempt_id`，省略评测 ID 表示跳过。
+
+配套发布先更新后端，再启用支持新题型的 Web。发音提示记录写入独立表，旧连接已缓存的学习题查询在迁移前后结果形状一致。新 API 对旧客户端隐藏新计划、拒绝读取新轮次。新 Web 连旧 API 时按已公布能力使用已有题型。产生新题型、作答或提示事实后，保留兼容 schema 与 API，采用前滚修复。
+
 ## 词库 V3
 
 词条读写使用 `schema_version=3` 与原生 V3 结构；新代码不采用历史 V2 `base_form + slots` 模型或旧向导。发布、归档、恢复、回退、共享例句与节点引用约束见[词库模型](word-data-model.md)及 OpenAPI。

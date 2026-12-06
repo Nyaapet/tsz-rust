@@ -150,6 +150,47 @@ pub(super) async fn candidates_for_sources(
         .iter()
         .filter(|e| access.new_learning_publication(e).is_none())
         .count() as i64;
+    use crate::question_bank::learning as choice;
+    if matches!(
+        question_type,
+        Some(choice::MULTI_SELECT | choice::FORM_SPELLING)
+    ) {
+        let sources = access.learning_sources(&context.english_variant)?;
+        let multiple = question_type == Some(choice::MULTI_SELECT);
+        let spelling = !multiple || choice::multi_allows_spelling(policy);
+        let mut custom = Vec::new();
+        for source in &access.custom {
+            if let Some((revision, generation)) = access.lists.get(&source.wordlist_id)
+                && let Ok(candidate) = custom_candidate(source, *revision, *generation)
+            {
+                custom.push(candidate);
+            }
+        }
+        let mut result =
+            structured::build_pool(tx, &sources, context, &custom, spelling, multiple).await?;
+        if multiple && choice::multi_allows_single(policy) {
+            let singles = choice::build_pool(tx, &sources, context, true, true).await?;
+            let mut singles: std::collections::BTreeMap<_, _> = singles
+                .candidates
+                .into_iter()
+                .map(|c| (c.unit_key.clone(), c))
+                .collect();
+            for candidate in &mut result.candidates {
+                if let Some(single) = singles.remove(&candidate.unit_key)
+                    && candidate.answer.multi_select.is_none()
+                {
+                    candidate.answer.choice = single.answer.choice;
+                }
+            }
+            // A single choice can be viable even when independent spelling is ambiguous.
+            result.candidates.extend(singles.into_values());
+        }
+        result.exclusions.unavailable_entries = unavailable_entries;
+        if multiple && !spelling {
+            strict_choice_preview(&mut result, access, context)?;
+        }
+        return Ok(result);
+    }
     let choice = crate::question_bank::learning::is_choice(question_type);
     let mut candidates = if choice {
         crate::question_bank::learning::build_pool(
@@ -198,7 +239,7 @@ pub(super) async fn candidates_for_sources(
     Ok(candidates)
 }
 
-fn strict_choice_preview(
+pub(super) fn strict_choice_preview(
     pool: &mut CandidatePool,
     access: &SourceAccess,
     context: &LearningContext,
@@ -221,7 +262,6 @@ fn strict_choice_preview(
         .iter()
         .map(|c| c.unit_key.as_str())
         .collect();
-    let total = base.candidates.len() as i64;
     let mut unavailable = Vec::new();
     for c in base
         .candidates
@@ -232,6 +272,8 @@ fn strict_choice_preview(
             Reason::CustomSourceUnsupported
         } else {
             match pool.choice_failures.get(&c.unit_key).map(String::as_str) {
+                Some("missing_structure") => Reason::MissingStructure,
+                Some("insufficient_correct_options") => Reason::InsufficientCorrectOptions,
                 Some("evidence_incomplete") => Reason::EvidenceIncomplete,
                 Some("target_unaligned") => Reason::TargetUnaligned,
                 Some("insufficient_distractors") => Reason::InsufficientDistractors,
@@ -254,7 +296,7 @@ fn strict_choice_preview(
     pool.exclusions = base.exclusions;
     pool.exclusions.unavailable_entries = unavailable_entries;
     pool.choice_preview = Some(ChoicePlanPreview {
-        total_count: total,
+        total_count: (selected.len() + count) as i64,
         unavailable_count: count as i64,
         unavailable_truncated: count > 100,
         unavailable_items: unavailable,

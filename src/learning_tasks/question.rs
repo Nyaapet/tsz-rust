@@ -1,4 +1,6 @@
 //! Versioned, deterministic publication-to-question projection. Never a public answer DTO.
+pub mod structured;
+
 use super::dto::{LearningContext, LearningExclusions, LearningPrompt};
 use crate::{
     error::{AppError, ErrorCode},
@@ -27,6 +29,14 @@ pub struct AnswerSnapshot {
     pub wordlist_fallback: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choice: Option<crate::question_bank::learning::ChoiceSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_select: Option<structured::MultiSelectSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub multi_select_variants: Vec<structured::MultiSelectSnapshot>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub form_spelling: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spelling_phonetic: Option<String>,
     pub answers: Vec<String>,
     pub keys: Vec<String>,
     pub normalization_version: i16,
@@ -121,14 +131,14 @@ pub fn build_candidates(
     sources: &[LearningSource],
     context: &LearningContext,
 ) -> Result<CandidatePool, AppError> {
-    build_with_policy(sources, context, false)
+    build_with_policy(sources, context, false, false)
 }
 
 pub fn build_wordlist_candidates(
     sources: &[LearningSource],
     context: &LearningContext,
 ) -> Result<CandidatePool, AppError> {
-    build_with_policy(sources, context, true)
+    build_with_policy(sources, context, true, false)
 }
 
 fn definition_text(definition: &WordDefinitionV3) -> Option<(Uuid, &str)> {
@@ -168,6 +178,17 @@ pub(crate) fn valid_question(q: &super::repository::QuestionRow) -> bool {
         && !answer.answers.is_empty()
         && answer.answers.iter().all(|s| english_spelling(s))
         && !answer.keys.iter().any(|key| leaks(&prompt.definition, key))
+        && answer.multi_select.as_ref().is_none_or(|multi| {
+            answer.choice.is_none()
+                && multi.valid()
+                && multi.options.iter().filter(|o| o.correct).all(|o| {
+                    Some(o.source.entry_id) == q.entry_id && Some(o.source.pos_id) == q.pos_id
+                })
+                && multi
+                    .options
+                    .iter()
+                    .any(|o| o.correct && Some(o.source.sense_id) == q.sense_id)
+        })
         && answer
             .choice
             .as_ref()
@@ -178,6 +199,7 @@ fn build_with_policy(
     sources: &[LearningSource],
     context: &LearningContext,
     all_content: bool,
+    structured: bool,
 ) -> Result<CandidatePool, AppError> {
     let mut pool = CandidatePool {
         choice_failures: Default::default(),
@@ -202,14 +224,23 @@ fn build_with_policy(
                 if !seen.insert(unit_key.clone()) {
                     continue;
                 }
-                if sense.depends_on_context && !all_content {
+                if sense.depends_on_context && !all_content && !structured {
                     pool.exclusions.context_dependent += 1;
                     continue;
                 }
-                let standard_definition =
+                if structured && !structured::within_level(&sense.level, &context.cefr_level) {
+                    pool.exclusions.no_chinese_definition += 1;
+                    continue;
+                }
+                let standard_definition = if structured {
+                    structured::definitions(sense, &context.cefr_level)
+                        .into_iter()
+                        .find_map(definition_text)
+                } else {
                     select_definition(&sense.definitions, &context.cefr_level)
                         .filter(|d| matches!(d, WordDefinitionV3::ZhDefinition { .. }))
-                        .and_then(definition_text);
+                        .and_then(definition_text)
+                };
                 let selected = standard_definition.or_else(|| {
                     if !all_content {
                         return None;
@@ -238,6 +269,10 @@ fn build_with_policy(
                     wordlist_fallback: false,
                     follow_along: None,
                     choice: None,
+                    multi_select: None,
+                    multi_select_variants: vec![],
+                    form_spelling: false,
+                    spelling_phonetic: None,
                     answers: vec![],
                     keys: vec![],
                     normalization_version: ANSWER_NORMALIZATION_VERSION,
@@ -279,7 +314,19 @@ fn build_with_policy(
                     pool.exclusions.no_base_form += 1;
                     continue;
                 }
-                let contains_answer = answer.keys.iter().any(|key| leaks(text, key));
+                let mut contains_answer = answer.keys.iter().any(|key| leaks(text, key));
+                let (definition_id, text) = if structured
+                    && contains_answer
+                    && let Some(safe) = structured::definitions(sense, &context.cefr_level)
+                        .into_iter()
+                        .filter_map(definition_text)
+                        .find(|(_, text)| !answer.keys.iter().any(|key| leaks(text, key)))
+                {
+                    contains_answer = false;
+                    safe
+                } else {
+                    (definition_id, text)
+                };
                 if contains_answer {
                     pool.exclusions.answer_in_prompt += 1;
                     continue;
@@ -352,6 +399,10 @@ pub fn custom_candidate(
             wordlist_fallback: true,
             follow_along: None,
             choice: None,
+            multi_select: None,
+            multi_select_variants: vec![],
+            form_spelling: false,
+            spelling_phonetic: None,
             answers: vec![answer],
             keys: vec![key],
             normalization_version: ANSWER_NORMALIZATION_VERSION,
@@ -444,6 +495,23 @@ mod tests {
         assert!(!chinese_prompt("a round fruit"));
     }
     #[test]
+    fn multi_select_snapshot_survives_storage_roundtrip() {
+        let frozen = serde_json::json!({
+            "normalization_version": 1, "answers": ["draw"], "keys": ["draw"],
+            "multi_select": {
+                "structure_id": Uuid::nil(), "prompt": "to draw something",
+                "highlight_start": 3, "highlight_end": 7,
+                "options": []
+            }
+        });
+        let restored: AnswerSnapshot = serde_json::from_value(frozen.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(restored).unwrap()["multi_select"],
+            frozen["multi_select"]
+        );
+    }
+
+    #[test]
     fn boundary_and_exact_grading() {
         let before = "2026-10-07T19:59:59Z".parse().unwrap();
         let after = "2026-10-07T20:00:00Z".parse().unwrap();
@@ -454,6 +522,10 @@ mod tests {
             wordlist_fallback: false,
             follow_along: None,
             choice: None,
+            multi_select: None,
+            multi_select_variants: vec![],
+            form_spelling: false,
+            spelling_phonetic: None,
             answers: vec!["don't".into()],
             keys: vec!["don't".into()],
             normalization_version: 1,
@@ -472,6 +544,10 @@ mod tests {
                 wordlist_fallback: false,
                 follow_along: None,
                 choice: None,
+                multi_select: None,
+                multi_select_variants: vec![],
+                form_spelling: false,
+                spelling_phonetic: None,
                 answers: vec![expected_key.into()],
                 keys: vec![expected_key.into()],
                 normalization_version: 1,

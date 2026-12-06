@@ -14,7 +14,7 @@ use crate::{
     error::{AppError, ErrorCode},
     lexicon::{dto::AdminWordV3, published::PublishedContentV3},
     platform::storage::{ObjectKey, StorageSpace},
-    question_bank::learning::CHOICE_EN_TO_ZH,
+    question_bank::learning::{CHOICE_EN_TO_ZH, FORM_SPELLING, MULTI_SELECT},
     speech::{locale::AccentGroup, playback},
     state::AppState,
 };
@@ -73,6 +73,9 @@ pub struct LearningAudioSelection {
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LearningQuestionAudio {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub phonetic: Option<String>,
     pub policy_version: String,
     #[schema(minimum = 1)]
     pub occurrence: i64,
@@ -114,14 +117,27 @@ async fn read_in(
         .iter()
         .find(|q| q.id == question_id)
         .ok_or_else(unavailable)?;
-    let answered = answers(&mut tx, id).await?.contains_key(&question_id);
+    let answers = answers(&mut tx, id).await?;
+    let answered = answers.contains_key(&question_id);
+    let snapshot: AnswerSnapshot =
+        serde_json::from_value(q.answer_snapshot.clone()).map_err(AppError::internal)?;
+    let structured = matches!(run.question_type.as_str(), MULTI_SELECT | FORM_SPELLING);
+    let form_spelling = structured
+        && snapshot.form_spelling
+        && snapshot.choice.is_none()
+        && snapshot.multi_select.is_none();
+    let meaning_choice =
+        (run.question_type == CHOICE_EN_TO_ZH || structured) && snapshot.choice.is_some();
     if !answered
-        && !(run.question_type == CHOICE_EN_TO_ZH
-            && run.state == LearningRunState::Active
-            && task.state == LearningTaskState::Active
-            && q.answer_snapshot
-                .get("choice")
-                .is_some_and(serde_json::Value::is_object))
+        && (!(form_spelling || meaning_choice || snapshot.multi_select.is_some())
+            || run.state != LearningRunState::Active
+            || task.state != LearningTaskState::Active
+            || (structured
+                && run.practice_mode.is_some()
+                && qs
+                    .iter()
+                    .find(|row| !answers.contains_key(&row.id))
+                    .is_none_or(|row| row.id != question_id)))
     {
         return Err(AppError::forbidden(ErrorCode::Forbidden, "请先完成作答"));
     }
@@ -145,6 +161,7 @@ async fn read_in(
             .await
             .map_err(AppError::internal)?;
     let mut response = LearningQuestionAudio {
+        phonetic: None,
         policy_version: playback::POLICY.into(),
         occurrence: 1,
         audio: None,
@@ -154,52 +171,106 @@ async fn read_in(
         .and_then(|entry| access.entries.get(&entry))
         .is_some_and(|source| source.is_next);
     if next
-        && run.question_type == CHOICE_EN_TO_ZH
+        && (meaning_choice || structured)
         && let (Some(entry), Some(publication)) = (q.entry_id, publication)
     {
-        let snapshot: AnswerSnapshot =
-            serde_json::from_value(q.answer_snapshot.clone()).map_err(AppError::internal)?;
-        if let Some(choice) = snapshot
-            .choice
-            .filter(|choice| form_ids.contains(&choice.content.target.source.form_id))
-        {
-            let audio: Vec<_> = frozen_form_audio(
-                &mut tx,
-                entry,
-                publication,
-                choice.content.target.source.form_id,
-            )
-            .await?
-            .into_iter()
-            .filter(|candidate| candidate.accent_group == accent.group())
-            .collect();
-            if let Some(chosen) = audio.first() {
-                let key: String = sqlx::query_scalar("SELECT object_key FROM lexicon.audio_assets WHERE id=$1 AND reclamation_started_at IS NULL")
-                    .bind(chosen.asset_id).fetch_optional(&mut *tx).await.map_err(AppError::internal)?.ok_or_else(unavailable)?;
-                response.occurrence = sqlx::query_scalar("SELECT count(*) FROM learning_questions WHERE run_id=$1 AND entry_id=$2 AND position<=$3")
-                    .bind(id).bind(entry).bind(q.position).fetch_one(&mut *tx).await.map_err(AppError::internal)?;
-                // Next publications already retain these assets. Use their first
-                // qualified recording deterministically, rather than writing a
-                // Next publication ID into the legacy selection table.
-                learner(&mut tx, auth).await?;
-                tx.commit().await.map_err(AppError::internal)?;
-                let (url, expires_at) = sign(state, &key).await?;
-                response.policy_version = "next_form_primary_v1".into();
-                response.audio = Some(LearningAudioSelection {
-                    publication_id: publication,
-                    target_id: chosen.target_id,
-                    asset_id: chosen.asset_id,
-                    locale: chosen.locale.clone(),
-                    accent_group: accent,
-                    source_dialect: chosen.source_dialect,
-                    effective_rank: 1,
-                    candidate_count: audio.len() as i32,
-                    url,
-                    expires_at,
-                });
-                return Ok(response);
-            }
+        let matching_profile = matches!(
+            (
+                run.settings_snapshot
+                    .get("english_variant")
+                    .and_then(|v| v.as_str()),
+                accent
+            ),
+            (Some("BrE"), LearningAudioAccent::Uk) | (Some("AmE"), LearningAudioAccent::Us)
+        );
+        if form_spelling && matching_profile {
+            response.phonetic.clone_from(&snapshot.spelling_phonetic);
         }
+        let mut audio = if let Some(multi) = &snapshot.multi_select {
+            if matching_profile {
+                crate::dictionary::service::frozen_structure_audio(
+                    &mut tx,
+                    entry,
+                    publication,
+                    multi.structure_id,
+                    &multi.prompt,
+                    accent.group(),
+                )
+                .await?
+            } else {
+                Vec::new()
+            }
+        } else {
+            let target = snapshot
+                .choice
+                .as_ref()
+                .map(|c| c.content.target.source.form_id)
+                .filter(|id| form_ids.contains(id))
+                .or_else(|| {
+                    (form_spelling && matching_profile && form_ids.len() == 1).then(|| form_ids[0])
+                });
+            match target {
+                Some(form) => frozen_form_audio(&mut tx, entry, publication, form).await?,
+                None => Vec::new(),
+            }
+        };
+        audio.retain(|candidate| candidate.accent_group == accent.group());
+        let has_phonetic = response.phonetic.is_some();
+        let key: Option<String> = if let Some(chosen) = audio.first() {
+            let key = sqlx::query_scalar("SELECT object_key FROM lexicon.audio_assets WHERE id=$1 AND reclamation_started_at IS NULL")
+                .bind(chosen.asset_id).fetch_optional(&mut *tx).await.map_err(AppError::internal)?;
+            if key.is_none() && !has_phonetic {
+                return Err(unavailable());
+            }
+            response.occurrence = sqlx::query_scalar("SELECT count(*) FROM learning_questions WHERE run_id=$1 AND entry_id=$2 AND position<=$3")
+                .bind(id).bind(entry).bind(q.position).fetch_one(&mut *tx).await.map_err(AppError::internal)?;
+            key
+        } else {
+            None
+        };
+        // Only audio-only spelling prompts must obtain a playable URL before recording the hint.
+        // Sign other assets after committing so slow storage cannot block another answer.
+        let signed = match &key {
+            Some(key) if form_spelling && !answered && !has_phonetic => {
+                Some(sign(state, key).await?)
+            }
+            _ => None,
+        };
+        if !answered && form_spelling && (has_phonetic || signed.is_some()) {
+            sqlx::query("INSERT INTO learning_question_spelling_hints(question_id) VALUES($1) ON CONFLICT DO NOTHING")
+                .bind(question_id).execute(&mut *tx).await.map_err(AppError::internal)?;
+        }
+        learner(&mut tx, auth).await?;
+        tx.commit().await.map_err(AppError::internal)?;
+        if let Some((key, chosen)) = key.as_deref().zip(audio.first()) {
+            let (url, expires_at) = match signed {
+                Some(value) => value,
+                None => match sign(state, key).await {
+                    Ok(value) => value,
+                    Err(_) if has_phonetic => return Ok(response),
+                    Err(error) => return Err(error),
+                },
+            };
+            response.policy_version = if snapshot.multi_select.is_some() {
+                "next_structure_v1"
+            } else {
+                "next_form_primary_v1"
+            }
+            .into();
+            response.audio = Some(LearningAudioSelection {
+                publication_id: publication,
+                target_id: chosen.target_id,
+                asset_id: chosen.asset_id,
+                locale: chosen.locale.clone(),
+                accent_group: accent,
+                source_dialect: chosen.source_dialect,
+                effective_rank: 1,
+                candidate_count: audio.len() as i32,
+                url,
+                expires_at,
+            });
+        }
+        return Ok(response);
     }
     if let (Some(entry), Some(publication)) = (q.entry_id, publication)
         && !next

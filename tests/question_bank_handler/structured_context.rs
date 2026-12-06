@@ -1,0 +1,180 @@
+use super::*;
+
+fn strict_multi_select(list: Value) -> Value {
+    json!({
+        "task_type": "longterm", "wordlist_ids": [list],
+        "daily_question_count": null, "schedule": null,
+        "question_type": "multi_select_en_to_zh", "choice_policy": "strict_tiered_v1"
+    })
+}
+
+#[sqlx::test]
+async fn structured_context_sense_uses_the_highlighted_form_as_a_correct_option(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let list = structured_cricket_list(&pool, &f).await;
+    let entry = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM lexicon_next.entries WHERE headword='cricket'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut alternate = wordlists_support::next::form_editor("crickets", "crackets");
+    let mut form = alternate["pos"][0]["forms"][0].take();
+    form["form_type"] = json!("plural");
+    let form_id = form["id"].clone();
+    wordlists_support::next::republish(&pool, entry, |draft| {
+        draft["senses"][1]["depends_on_context"] = json!(true);
+        draft["grammar_structures"][0]["variants"][0]["content"]["text"] = json!("of crickets");
+        let editor = &mut draft["form_editor"];
+        editor["contents"]
+            .as_array_mut()
+            .unwrap()
+            .push(alternate["contents"][0].take());
+        editor["pos"][0]["forms"].as_array_mut().unwrap().push(form);
+        editor["pos"][0]["form_groups"][0]["members"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": Uuid::now_v7(), "form_id": form_id}));
+    })
+    .await;
+
+    let mut input = strict_multi_select(list.clone());
+    let preview = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        input.clone(),
+    )
+    .await;
+    assert_eq!(preview["eligible_count"], 2, "{preview}");
+    input["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    input["name"] = json!("语境多选");
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    let plan = structured_request(&f, "POST", "/api/v1/me/learning-plans", input).await;
+    let path = format!(
+        "/api/v1/me/learning-plans/{}/runs",
+        plan["task"]["id"].as_str().unwrap()
+    );
+    let run = structured_request(&f, "POST", &path, learning_tasks_support::start_body(None)).await;
+    let questions = structured_request(
+        &f,
+        "GET",
+        &format!(
+            "/api/v1/me/learning-runs/{}/questions",
+            run["id"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await;
+    let question = &questions["items"][0];
+    assert_eq!(
+        question["multi_select"]["text"], "of crickets",
+        "{question}"
+    );
+    let id: Uuid = serde_json::from_value(question["id"].clone()).unwrap();
+    let options: Value = sqlx::query_scalar(
+        "SELECT answer_snapshot#>'{multi_select,options}' FROM learning_questions WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut correct = options
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["correct"] == true)
+        .map(|o| (o["definition"].as_str().unwrap(), &o["source"]["form_id"]))
+        .collect::<Vec<_>>();
+    correct.sort_unstable_by_key(|(definition, _)| *definition);
+    assert_eq!(correct, vec![("板球", &form_id), ("蟋蟀", &form_id)]);
+
+    let spelling = structured_request(&f, "POST", "/api/v1/me/learning-plans/preview", json!({
+        "task_type": "longterm", "wordlist_ids": [list],
+        "daily_question_count": null, "schedule": null, "question_type": "form_spelling_zh_to_en"
+    })).await;
+    assert_eq!(spelling["eligible_count"], 1, "{spelling}");
+}
+
+#[sqlx::test]
+async fn structured_context_recalls_distractors_on_first_publication(pool: PgPool) {
+    let f = fixture(&pool).await;
+    structured_cricket_list(&pool, &f).await;
+    sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator) SELECT dataset_id,'crickete','crickete',pos,senses,source_locator FROM dictionary.entry_contents WHERE source_key='cricket'")
+        .execute(&pool).await.unwrap();
+    let entry = wordlists_support::next::reviewed_entry_with_draft(
+        &pool, "crickete", &["板球", "蟋蟀"], None, |draft| {
+            let structure = Uuid::now_v7();
+            draft["grammar_structures"] = json!([{
+                "id": structure, "part_of_speech": "noun", "sub_pos": draft["senses"][0]["sub_pos"],
+                "variants": [{"id": Uuid::now_v7(), "locale": "en", "content": {"version": 2, "text": "crickete", "annotations": []}}]
+            }]);
+            for sense in draft["senses"].as_array_mut().unwrap() {
+                sense["depends_on_context"] = json!(true);
+                let definition = &mut sense["definitions"][0];
+                definition.as_object_mut().unwrap().remove("grammar_unbound");
+                definition["grammar_structure_id"] = json!(structure);
+            }
+        }
+    ).await;
+    let (status, list) = call(
+        &f,
+        "POST",
+        "/api/v1/me/wordlists",
+        wordlists_support::create_body(&[entry]),
+    )
+    .await;
+    assert_eq!(status, 200, "{list}");
+    let preview = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        strict_multi_select(list["id"].clone()),
+    )
+    .await;
+    assert_eq!(preview["eligible_count"], 2, "{preview}");
+    let cached: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM dictionary.choice_semantics WHERE normalized_term='crickete')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!cached, "preview must keep unindexed evidence read-only");
+}
+
+#[sqlx::test]
+async fn structured_context_does_not_count_two_translations_of_one_dictionary_sense(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let list = structured_cricket_list(&pool, &f).await;
+    let entry = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM lexicon_next.entries WHERE headword='cricket'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    wordlists_support::next::republish(&pool, entry, |draft| {
+        draft["senses"][0]["definitions"][0]["text"] = json!("促织");
+        draft["senses"][0]["equivalents"][0]["text"] = json!("促织");
+    })
+    .await;
+    sqlx::query("UPDATE dictionary.entry_contents SET senses=$1 WHERE source_key='cricket'")
+        .bind(json!([{"glosses":["jumping chirping six-legged animal"],
+            "hypernyms":[{"word":"insect"},{"word":"sport"}],
+            "translations":[{"code":"zh","word":"蟋蟀"},{"code":"zh","word":"促织"}]}]))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let preview = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        strict_multi_select(list),
+    )
+    .await;
+    assert_eq!(preview["eligible_count"], 0, "{preview}");
+    assert_eq!(
+        preview["choice"]["unavailable_items"][0]["reason"], "insufficient_correct_options",
+        "{preview}"
+    );
+}

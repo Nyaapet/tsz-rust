@@ -2,10 +2,14 @@ use super::{dto::*, invalid, source_changed};
 use crate::{
     error::AppError,
     learning_tasks::repository::Tx,
-    lexicon::{dto::WordDefinitionV3, published},
+    lexicon::{
+        dto::{Dialect, WordConcreteFormV3, WordDefinitionV3},
+        published,
+    },
     platform::text::key_v1,
 };
 use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 pub fn validate_context(level: &str, profile: &str) -> Result<(), AppError> {
@@ -44,13 +48,69 @@ pub(super) async fn candidates_for(
     profile: &str,
     usage: published::LearningSourceUse,
 ) -> Result<Vec<QuestionCandidate>, AppError> {
+    Ok(
+        project_candidates(tx, ids, level, profile, usage, &HashSet::new())
+            .await?
+            .regular,
+    )
+}
+
+#[derive(Default)]
+pub(crate) struct CandidateRows {
+    pub(crate) regular: Vec<QuestionCandidate>,
+    pub(crate) structured_positives: HashMap<(QuestionSource, String), QuestionCandidate>,
+}
+
+pub(crate) async fn catalogue_candidates(
+    tx: &mut Tx<'_>,
+    ids: &[Uuid],
+    profile: &str,
+    structured_entries: &HashSet<Uuid>,
+) -> Result<CandidateRows, AppError> {
+    project_candidates(
+        tx,
+        ids,
+        "C2",
+        profile,
+        published::LearningSourceUse::NewQuestion,
+        structured_entries,
+    )
+    .await
+}
+
+fn spellings<'a>(forms: impl Iterator<Item = &'a WordConcreteFormV3>) -> Vec<String> {
+    let mut spellings: Vec<_> = forms
+        .flat_map(|f| f.regional_variants.variants())
+        .map(|v| v.spelling.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    spellings.sort();
+    spellings.dedup();
+    spellings
+}
+
+async fn project_candidates(
+    tx: &mut Tx<'_>,
+    ids: &[Uuid],
+    level: &str,
+    profile: &str,
+    usage: published::LearningSourceUse,
+    structured_entries: &HashSet<Uuid>,
+) -> Result<CandidateRows, AppError> {
     validate_context(level, profile)?;
+    let dialect = if profile == "BrE" {
+        Dialect::Uk
+    } else {
+        Dialect::Us
+    };
     let publications = published::read_learning_in(tx, ids).await?;
     let mut allowed: Vec<_> = publications.values().filter(|p| usage.accepts(p)).collect();
     allowed.sort_unstable_by_key(|p| p.entry_id);
-    let mut result = vec![];
+    let mut result = CandidateRows::default();
     for publication in allowed {
         let id = publication.entry_id;
+        let project_structured = structured_entries.contains(&id);
         let content = publication.question_content(Some(profile))?;
         for pos in &content.forms.pos {
             let Some(meanings) = content.meanings.pos.iter().find(|m| m.pos_id == pos.pos_id)
@@ -58,7 +118,7 @@ pub(super) async fn candidates_for(
                 continue;
             };
             for sense in &meanings.senses {
-                if sense.depends_on_context {
+                if sense.depends_on_context && !project_structured {
                     continue;
                 }
                 let forms: Vec<_> = pos
@@ -66,35 +126,17 @@ pub(super) async fn candidates_for(
                     .iter()
                     .filter(|form| {
                         !content.excluded_form_ids.contains(&form.id)
-                            && form.form_type.as_str() == "base"
+                            && (project_structured || form.form_type.as_str() == "base")
                             && published::allowed_form_senses(pos, &content.meanings, form.id)
                                 .any(|s| s.id == sense.id)
                     })
                     .collect();
-                let spelling = |form: &crate::lexicon::dto::WordConcreteFormV3| {
-                    form.regional_variants
-                        .variants()
-                        .into_iter()
-                        .find(|v| {
-                            v.dialect == crate::lexicon::dto::Dialect::Common
-                                || v.dialect.as_str() == if profile == "BrE" { "uk" } else { "us" }
-                        })
-                        .map(|v| v.spelling.trim().to_owned())
-                        .unwrap_or_default()
-                };
-                let mut accepted: Vec<String> = forms
-                    .iter()
-                    .flat_map(|f| {
-                        f.regional_variants
-                            .variants()
-                            .into_iter()
-                            .map(|v| v.spelling.trim().to_owned())
-                            .collect::<Vec<_>>()
-                    })
-                    .collect();
-                accepted.retain(|s| !s.is_empty());
-                accepted.sort();
-                accepted.dedup();
+                let accepted = spellings(
+                    forms
+                        .iter()
+                        .copied()
+                        .filter(|f| f.form_type.as_str() == "base"),
+                );
                 if accepted.len() > 30 {
                     continue;
                 }
@@ -104,6 +146,7 @@ pub(super) async fn candidates_for(
                         id: definition_id,
                         content: text,
                         level: definition_level,
+                        grammar_structure_id,
                         ..
                     } = definition
                     else {
@@ -112,7 +155,22 @@ pub(super) async fn candidates_for(
                     if rank(definition_level) > rank(level) || text.text().trim().is_empty() {
                         continue;
                     }
+                    let structured = project_structured && grammar_structure_id.is_some();
+                    if sense.depends_on_context && !structured {
+                        continue;
+                    }
                     for form in &forms {
+                        let regular =
+                            !sense.depends_on_context && form.form_type.as_str() == "base";
+                        if !regular && !structured {
+                            continue;
+                        }
+                        // The lexical base conveys dictionary evidence for inflected forms.
+                        let accepted = if accepted.is_empty() && !regular {
+                            spellings(std::iter::once(*form))
+                        } else {
+                            accepted.clone()
+                        };
                         let source = QuestionSource {
                             entry_id: id,
                             publication_id: publication.publication_id,
@@ -144,7 +202,13 @@ pub(super) async fn candidates_for(
                             let mut keys = std::collections::HashSet::from([key_v1(text.text())]);
                             other_definitions.retain(|text| keys.insert(key_v1(text)));
                         }
-                        if other_definitions.len() > 100 {
+                        if other_definitions.len() > 100
+                            || accepted.len() > 30
+                            || !accepted
+                                .iter()
+                                .all(|s| crate::learning_tasks::question::english_spelling(s))
+                            || !crate::learning_tasks::question::chinese_prompt(text.text())
+                        {
                             continue;
                         }
                         // Including the publication prevents rebinding a reference after republish.
@@ -154,39 +218,54 @@ pub(super) async fn candidates_for(
                         .iter()
                         .map(|b| format!("{b:02x}"))
                         .collect();
-                        let mut candidate = QuestionCandidate {
+                        let candidate = QuestionCandidate {
                             candidate_ref,
                             source,
                             content_fingerprint: String::new(),
-                            spelling: spelling(form),
+                            spelling: String::new(),
                             part_of_speech: pos.pos.trim().to_owned(),
                             level: definition_level.clone(),
                             definition: text.text().trim().to_owned(),
                             other_definitions,
-                            accepted_spellings: accepted.clone(),
+                            accepted_spellings: accepted,
                             answer_profile: profile.into(),
-                            form_type: "base".into(),
+                            form_type: form.form_type.as_str().into(),
                             teaching_eligible: true,
                         };
-                        if !crate::learning_tasks::question::english_spelling(&candidate.spelling)
-                            || !candidate
-                                .accepted_spellings
-                                .iter()
-                                .all(|s| crate::learning_tasks::question::english_spelling(s))
-                            || !crate::learning_tasks::question::chinese_prompt(
-                                &candidate.definition,
-                            )
+                        let regional = form.regional_variants.variants();
+                        for (index, v) in regional
+                            .iter()
+                            .filter(|v| v.dialect == dialect || v.dialect == Dialect::Common)
+                            .enumerate()
                         {
-                            continue;
+                            if index > 0 && !structured {
+                                break;
+                            }
+                            let spelling = v.spelling.trim();
+                            if !crate::learning_tasks::question::english_spelling(spelling) {
+                                continue;
+                            }
+                            let mut candidate = candidate.clone();
+                            candidate.spelling = spelling.to_owned();
+                            let mut hash = Sha256::new();
+                            hash.update(
+                                serde_json::to_vec(&candidate).map_err(AppError::internal)?,
+                            );
+                            if publication.is_next {
+                                hash.update(publication.archive_generation.to_be_bytes());
+                            }
+                            candidate.content_fingerprint =
+                                hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+                            if regular && index == 0 {
+                                result.regular.push(candidate.clone());
+                            }
+                            if structured {
+                                result.structured_positives.insert(
+                                    (candidate.source.clone(), candidate.spelling.clone()),
+                                    candidate,
+                                );
+                            }
                         }
-                        let mut hash = Sha256::new();
-                        hash.update(serde_json::to_vec(&candidate).map_err(AppError::internal)?);
-                        if publication.is_next {
-                            hash.update(publication.archive_generation.to_be_bytes());
-                        }
-                        candidate.content_fingerprint =
-                            hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-                        result.push(candidate);
                     }
                 }
             }

@@ -114,13 +114,50 @@ pub struct StartLearningRun {
     pub after_run_id: Option<Uuid>,
 }
 #[derive(Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SubmitLearningAnswer {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub follow_along_attempt_id: Option<Uuid>,
-    pub idempotency_key: Uuid,
-    pub question_id: Uuid,
-    pub answer: String,
+#[serde(untagged, deny_unknown_fields)]
+pub enum SubmitLearningAnswer {
+    // Keep this field order: text and follow-along receipts hash the serialized request.
+    Text {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        follow_along_attempt_id: Option<Uuid>,
+        idempotency_key: Uuid,
+        question_id: Uuid,
+        answer: String,
+    },
+    Selection {
+        idempotency_key: Uuid,
+        question_id: Uuid,
+        #[schema(min_items = 1, max_items = 6)]
+        selected_option_ids: Vec<String>,
+    },
+}
+impl SubmitLearningAnswer {
+    pub(crate) fn canonicalize(&mut self) -> Result<(Uuid, Uuid), crate::error::AppError> {
+        match self {
+            Self::Text {
+                idempotency_key,
+                question_id,
+                ..
+            } => Ok((*idempotency_key, *question_id)),
+            Self::Selection {
+                idempotency_key,
+                question_id,
+                selected_option_ids,
+            } => {
+                if !(1..=6).contains(&selected_option_ids.len()) {
+                    return Err(super::repository::invalid("请选择本题的有效选项"));
+                }
+                selected_option_ids.sort_unstable();
+                if selected_option_ids
+                    .windows(2)
+                    .any(|pair| pair[0] == pair[1])
+                {
+                    return Err(super::repository::invalid("同一选项不能重复提交"));
+                }
+                Ok((*idempotency_key, *question_id))
+            }
+        }
+    }
 }
 #[derive(Deserialize, IntoParams)]
 #[serde(deny_unknown_fields)]
@@ -241,6 +278,12 @@ pub struct LearningAnswerFeedback {
     pub follow_along_outcome: Option<LearningFollowAlongOutcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
+    pub correct_option_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub selected_option_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub correct_option_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -273,6 +316,12 @@ pub struct LearningQuestion {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub follow_along: Option<LearningFollowAlongQuestion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub multi_select: Option<LearningMultiSelect>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub form_spelling: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub practice_kind: Option<String>,
@@ -333,4 +382,80 @@ pub struct LearningMeaningChoice {
 pub struct LearningMeaningOption {
     pub option_id: String,
     pub definition: String,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LearningMultiSelect {
+    pub text: String,
+    /// Half-open range measured in Unicode code points.
+    pub highlight_start: usize,
+    pub highlight_end: usize,
+    pub options: Vec<LearningMeaningOption>,
+}
+
+#[cfg(test)]
+mod answer_contract_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn payload() -> Value {
+        json!({"idempotency_key": Uuid::nil(), "question_id": Uuid::nil()})
+    }
+
+    #[test]
+    fn replay_key_is_order_independent_only_for_sets() {
+        let hash = |options: &[&str]| {
+            let mut value = payload();
+            value["selected_option_ids"] = json!(options);
+            let mut input: SubmitLearningAnswer = serde_json::from_value(value).unwrap();
+            input.canonicalize()?;
+            crate::platform::hash_json(&input)
+        };
+        assert_eq!(hash(&["a", "b"]).unwrap(), hash(&["b", "a"]).unwrap());
+        assert_ne!(hash(&["a", "b"]).unwrap(), hash(&["a"]).unwrap());
+        assert!(hash(&["a", "a"]).is_err());
+        assert!(hash(&[]).is_err());
+        let wire = format!(
+            r#"{{"idempotency_key":"{}","question_id":"{}","answer":" apple "}}"#,
+            Uuid::nil(),
+            Uuid::nil()
+        );
+        let mut input: SubmitLearningAnswer = serde_json::from_str(&wire).unwrap();
+        input.canonicalize().unwrap();
+        assert_eq!(serde_json::to_string(&input).unwrap(), wire);
+    }
+
+    #[test]
+    fn follow_along_replay_retains_its_previous_request_encoding() {
+        let wire = format!(
+            r#"{{"follow_along_attempt_id":"{}","idempotency_key":"{}","question_id":"{}","answer":""}}"#,
+            Uuid::from_u128(1),
+            Uuid::nil(),
+            Uuid::nil()
+        );
+        let mut assessed: SubmitLearningAnswer = serde_json::from_str(&wire).unwrap();
+        assessed.canonicalize().unwrap();
+        assert_eq!(serde_json::to_string(&assessed).unwrap(), wire);
+
+        let mut skip = payload();
+        skip["answer"] = json!("");
+        let omitted: SubmitLearningAnswer = serde_json::from_value(skip.clone()).unwrap();
+        skip["follow_along_attempt_id"] = Value::Null;
+        let explicit_null: SubmitLearningAnswer = serde_json::from_value(skip).unwrap();
+        assert_eq!(
+            crate::platform::hash_json(&omitted).unwrap(),
+            crate::platform::hash_json(&explicit_null).unwrap(),
+        );
+    }
+
+    #[test]
+    fn structured_selection_accepts_only_one_answer_representation() {
+        let mut selection = payload();
+        selection["selected_option_ids"] = json!(["b", "a"]);
+        assert!(serde_json::from_value::<SubmitLearningAnswer>(selection.clone()).is_ok());
+        selection["answer"] = json!("a");
+        assert!(serde_json::from_value::<SubmitLearningAnswer>(selection).is_err());
+        assert!(serde_json::from_value::<SubmitLearningAnswer>(payload()).is_err());
+    }
 }

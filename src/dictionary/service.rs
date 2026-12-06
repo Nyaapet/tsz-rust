@@ -210,14 +210,11 @@ async fn publication_audio(
     playable_audio_with_catalog(tx, audio, catalog).await
 }
 
-/// A learning question names the exact published release and word form it showed.
-/// Read only that form's retained audio, never the latest release or other forms.
-pub(crate) async fn frozen_form_audio(
+async fn frozen_audio_source(
     tx: &mut Transaction<'_, Postgres>,
     entry: Uuid,
     publication: Uuid,
-    form: Uuid,
-) -> Result<Vec<DictionaryAudio>, AppError> {
+) -> Result<Option<(NextPublicationSnapshot, Vec<Uuid>)>, AppError> {
     let row: Option<(serde_json::Value, Vec<Uuid>)> = sqlx::query_as(
         "SELECT p.snapshot, ARRAY(SELECT asset_id FROM lexicon_next.publication_audio_references WHERE publication_id=p.id)
          FROM lexicon_next.publications p WHERE p.id=$1 AND p.entry_id=$2",
@@ -228,13 +225,67 @@ pub(crate) async fn frozen_form_audio(
     .await
     .map_err(AppError::internal)?;
     let Some((mut raw, assets)) = row else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     if let Some(draft) = raw.get_mut("draft") {
         model::strip_legacy_creation_detection(draft);
     }
     let snapshot: NextPublicationSnapshot =
         serde_json::from_value(raw).map_err(AppError::internal)?;
+    Ok(Some((snapshot, assets)))
+}
+
+/// Resolve the exact displayed structure and language variant in its retained release.
+pub(crate) async fn frozen_structure_audio(
+    tx: &mut Transaction<'_, Postgres>,
+    entry: Uuid,
+    publication: Uuid,
+    structure_id: Uuid,
+    prompt: &str,
+    accent: crate::speech::locale::AccentGroup,
+) -> Result<Vec<DictionaryAudio>, AppError> {
+    let Some((snapshot, assets)) = frozen_audio_source(tx, entry, publication).await? else {
+        return Ok(Vec::new());
+    };
+    let mut audio = Vec::new();
+    for structure in snapshot
+        .draft
+        .grammar_structures
+        .iter()
+        .flatten()
+        .filter(|g| g.id == structure_id)
+    {
+        for variant in &structure.variants {
+            let side = dialect(&variant.locale);
+            if variant.content.text().trim() == prompt
+                && (side == Dialect::Common
+                    || (side == Dialect::Uk && accent == crate::speech::locale::AccentGroup::Uk)
+                    || (side == Dialect::Us && accent == crate::speech::locale::AccentGroup::Us))
+            {
+                generated_audio(
+                    &mut audio,
+                    structure_id,
+                    side,
+                    variant.voice_profile.as_ref(),
+                );
+                uploaded_audio(&mut audio, structure_id, side, &variant.audio_assets);
+            }
+        }
+    }
+    audio.retain(|a| assets.contains(&a.asset_id) && a.accent_group == accent);
+    playable_audio(tx, audio).await
+}
+
+/// A learning question names the exact published release and word form it showed.
+pub(crate) async fn frozen_form_audio(
+    tx: &mut Transaction<'_, Postgres>,
+    entry: Uuid,
+    publication: Uuid,
+    form: Uuid,
+) -> Result<Vec<DictionaryAudio>, AppError> {
+    let Some((snapshot, assets)) = frozen_audio_source(tx, entry, publication).await? else {
+        return Ok(Vec::new());
+    };
     let Some(editor) = snapshot.draft.form_editor else {
         return Ok(Vec::new());
     };

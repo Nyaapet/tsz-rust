@@ -85,6 +85,16 @@ pub async fn reviewed_entry_with_alias(
     glosses: &[&str],
     alias: Option<&str>,
 ) -> Uuid {
+    reviewed_entry_with_draft(pool, label, glosses, alias, |_| {}).await
+}
+
+pub async fn reviewed_entry_with_draft(
+    pool: &PgPool,
+    label: &str,
+    glosses: &[&str],
+    alias: Option<&str>,
+    edit: impl FnOnce(&mut Value),
+) -> Uuid {
     let state = AppState::for_test(pool.clone());
     let actor = super::admin(pool).await;
     let entry = command(
@@ -118,7 +128,8 @@ pub async fn reviewed_entry_with_alias(
             .unwrap()
             .push(alternate["contents"][0].take());
     }
-    let draft = json!({"schema_version":1,"headword":label,"forms":[],"form_editor":editor,"grammar_structures":[],"sense_groups":[{"id":group,"name_zh":"语义","name_en":"meaning"}],"senses":senses});
+    let mut draft = json!({"schema_version":1,"headword":label,"forms":[],"form_editor":editor,"grammar_structures":[],"sense_groups":[{"id":group,"name_zh":"语义","name_en":"meaning"}],"senses":senses});
+    edit(&mut draft);
     let saved = command(
         &state,
         actor,

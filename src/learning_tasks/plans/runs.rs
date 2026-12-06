@@ -1,5 +1,5 @@
 //! Open or recover a plan run; selection, source checks and materialization share one transaction.
-use super::{latest, meta, units};
+use super::{latest, meta, multi_select_batches, snapshot_structure, units};
 use crate::{
     auth::extract::AuthUser,
     error::AppError,
@@ -57,10 +57,11 @@ pub async fn start(
     if input.after_run_id.is_some() && input.after_run_id != last {
         return Err(conflict("已有新的练习批次，请刷新后恢复进度"));
     }
+    let multi = t.question_type.as_deref() == Some(choice_learning::MULTI_SELECT);
     let mut recover = None;
     if let Some(last) = last {
         let mut row = run(&mut tx, auth, last).await?;
-        if row.practice_mode.is_some() && row.state == LearningRunState::Active {
+        if (row.practice_mode.is_some() || multi) && row.state == LearningRunState::Active {
             let qs = questions(&mut tx, last).await?;
             let access = sources_for_questions(&mut tx, auth, &lists, &row, &qs).await?;
             let view = run_view(&mut tx, &row, &qs, &access).await?;
@@ -86,7 +87,7 @@ pub async fn start(
                 row.state,
                 LearningRunState::Active | LearningRunState::Completed
             )
-            && (m.generation_policy != mastery::MODE
+            && ((m.generation_policy != mastery::MODE && !(multi && c.state == "active"))
                 || row.state == LearningRunState::Active
                 || t.task_type == LearningTaskType::Daily)
         {
@@ -105,9 +106,23 @@ pub async fn start(
                 return Err(conflict("今日任务已完成，请下个学习日继续"));
             }
         }
-        let rows = units(&mut tx, c.id).await?;
+        let mut rows = units(&mut tx, c.id).await?;
         let refs: Vec<_> = rows.iter().map(|u| &u.question).collect();
-        let access = sources_for_units(&mut tx, auth, &lists, &refs).await?;
+        let mut access = sources_for_units(&mut tx, auth, &lists, &refs).await?;
+        let replacements =
+            super::replacement_options(&mut tx, &t, &c, m.choice_policy.as_deref(), &rows, &access)
+                .await?;
+        if !replacements.is_empty() {
+            for (unit, candidate) in replacements {
+                sqlx::query("UPDATE learning_cycle_units SET prompt_snapshot=$2,answer_snapshot=$3,definition_id=$4,form_ids=$5,fingerprint=$6 WHERE id=$1")
+                    .bind(unit).bind(Json(&candidate.prompt)).bind(Json(&candidate.answer))
+                    .bind(candidate.definition_id).bind(&candidate.form_ids).bind(hash(&candidate)?)
+                    .execute(&mut *tx).await.map_err(AppError::internal)?;
+            }
+            rows = units(&mut tx, c.id).await?;
+            let refs = rows.iter().map(|u| &u.question).collect::<Vec<_>>();
+            access = sources_for_units(&mut tx, auth, &lists, &refs).await?;
+        }
         let pending: Vec<_> = rows
             .iter()
             .filter(|u| u.covered_answer_id.is_none() && access.can_practice(&u.question))
@@ -117,7 +132,11 @@ pub async fn start(
         }
         let daily = t.task_type == LearningTaskType::Daily;
         let selected: Vec<Uuid> = if m.generation_policy == mastery::MODE {
-            let eligible = mastery::eligible(&mut tx, c.id, day).await?;
+            let eligible = if multi {
+                mastery::eligible_structured(&mut tx, c.id, day).await?
+            } else {
+                mastery::eligible(&mut tx, c.id, day).await?
+            };
             let mut seen = std::collections::HashSet::new();
             eligible
                 .into_iter()
@@ -134,6 +153,20 @@ pub async fn start(
                 })
                 .take(t.daily_question_count.unwrap_or(20).min(20) as usize)
                 .collect()
+        } else if multi {
+            let limit = t.daily_question_count.map_or(usize::MAX, |n| n as usize);
+            multi_select_batches(
+                pending.into_iter().map(|unit| {
+                    (
+                        unit.question.id,
+                        snapshot_structure(&unit.question.answer_snapshot),
+                    )
+                }),
+                limit,
+            )
+            .into_iter()
+            .next()
+            .unwrap_or_default()
         } else if daily {
             pending
                 .iter()
@@ -173,7 +206,14 @@ pub async fn start(
         if choice_task {
             let selected_units: Vec<_> = rows
                 .iter()
-                .filter(|u| selected.contains(&u.question.id))
+                .filter(|u| {
+                    selected.contains(&u.question.id)
+                        && (!multi
+                            || u.question
+                                .answer_snapshot
+                                .get("choice")
+                                .is_some_and(serde_json::Value::is_object))
+                })
                 .map(|u| &u.question)
                 .filter(|q| q.answer_snapshot.get("follow_along").is_none())
                 .collect();
@@ -184,8 +224,13 @@ pub async fn start(
                 &selected_units,
                 &settings,
                 c.generation_version == WORDLIST_GENERATION_VERSION
-                    && !choice_learning::is_strict(m.choice_policy.as_deref()),
-                t.question_type.as_deref() == Some(choice_learning::CHOICE_EN_TO_ZH),
+                    && (if multi {
+                        choice_learning::multi_allows_spelling(m.choice_policy.as_deref())
+                    } else {
+                        !choice_learning::is_strict(m.choice_policy.as_deref())
+                    }),
+                multi || t.question_type.as_deref() == Some(choice_learning::CHOICE_EN_TO_ZH),
+                multi,
             )
             .await?;
         }
@@ -194,6 +239,14 @@ pub async fn start(
         sqlx::query("INSERT INTO learning_runs(id,task_id,user_id,task_revision,task_type,business_day,window_start,window_end,expires_at,settings_snapshot,seed,target_count,state,generation_version,grading_version,cycle_id,question_type,practice_mode) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'active',$13,$14,$15,$16,$17)")
   .bind(run_id).bind(id).bind(auth.subject).bind(t.revision).bind(t.task_type).bind(daily.then_some(day)).bind(daily.then_some(window_start)).bind(daily.then_some(window_end)).bind(expires).bind(&c.settings_snapshot).bind(Uuid::now_v7()).bind(selected.len() as i32).bind(&c.generation_version).bind(if c.generation_version == WORDLIST_GENERATION_VERSION && choice_task {WORDLIST_GRADING_VERSION} else {&c.grading_version}).bind(c.id).bind(t.question_type.as_deref().unwrap_or("spelling_zh_to_en")).bind((m.generation_policy==mastery::MODE).then_some(mastery::MODE)).execute(&mut *tx).await.map_err(AppError::internal)?;
         sqlx::query("INSERT INTO learning_questions(id,run_id,cycle_id,cycle_unit_id,position,source_wordlist_id,source_revision,source_membership_id,source_public_generation,entry_id,entry_archive_generation,publication_id,pos_id,sense_id,definition_id,form_ids,unit_key,prompt_snapshot,answer_snapshot,fingerprint,custom_item_id,practice_kind) SELECT gen_random_uuid(),$1,cycle_id,id,(row_number() OVER(ORDER BY array_position($2::uuid[],id))-1)::integer,source_wordlist_id,source_revision,source_membership_id,source_public_generation,entry_id,entry_archive_generation,publication_id,pos_id,sense_id,definition_id,form_ids,unit_key,prompt_snapshot,answer_snapshot,fingerprint,custom_item_id,CASE WHEN covered_answer_id IS NULL THEN 'new' ELSE 'review' END FROM learning_cycle_units WHERE id=ANY($2) ORDER BY position").bind(run_id).bind(&selected).execute(&mut *tx).await.map_err(AppError::internal)?;
+        if multi {
+            mastery::prepare_review(
+                &mut tx,
+                run_id,
+                choice_learning::multi_allows_spelling(m.choice_policy.as_deref()),
+            )
+            .await?;
+        }
         if choice_task && m.generation_policy == mastery::MODE {
             shuffle_review_choices(&mut tx, id, run_id).await?;
         }
