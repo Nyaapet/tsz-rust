@@ -324,7 +324,7 @@ Web 先读取 `/me/learning-capabilities`，旧后端返回 404 时保留拼写�
 
 支持 `handwriting-v1` 和 `practice-config-v1` 的客户端在服务已配置时，可从 `/me/learning-capabilities` 的 `practice_features` 读取 `spelling_handwriting_v1`。未收到该标记时，普通拼写继续使用键盘。已有 `handwriting_zh_to_en` 题型及客户端兼容行为保留，新任务继续使用原有拼写或混合题型，不改历史数据。带 `unified-spelling-v1` 的单词表直接练习可在没有同配置的活动拼写任务时续上范围相同、尚可作答的旧手写轮次；旧客户端的复用规则不变。
 
-`POST /me/learning-runs/{id}/questions/{question_id}/handwriting` 复用现有请求/响应，只接受本人活动轮次内当前可答的拼写题。混合轮次以该题答题快照为准，有单选选项的题不能识别。识别只返回候选文本，判分和进度仍由原有作答端点处理。跨仓主记录见 Web 的 `docs/features/handwriting-spelling/README.md`。
+`POST /me/learning-runs/{id}/questions/{question_id}/handwriting` 复用现有请求/响应，只接受本人活动轮次内当前可答的拼写题。混合轮次以该题答题快照为准，有单选选项的题不能识别。识别只返回候选文本，判分和进度仍由原有作答端点处理。服务端使用[自托管 PaddleOCR](../ops/handwriting-paddleocr/README.md)。跨仓主记录见 Web 的 `docs/features/handwriting-spelling/README.md`。
 
 ### 按掌握情况安排练习（mastery-v1）
 

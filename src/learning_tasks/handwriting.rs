@@ -11,10 +11,8 @@ use axum::{
     http::{HeaderMap, header},
 };
 use deadpool_redis::redis::Script;
-use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
-use sha2::Sha512;
-use std::{fmt::Write, net::SocketAddr, time::Duration};
+use std::{net::SocketAddr, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpStream,
@@ -23,135 +21,56 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 pub const KIND: &str = "handwriting_zh_to_en";
-const ENDPOINT: &str = "https://cloud.myscript.com/api/v4.0/iink/recognize";
-
 pub struct InkRecognizer {
-    engine: Engine,
-}
-
-enum Engine {
-    MyScript(MyScript),
-    MlKit {
-        worker: MlKitWorker,
-        fallback: Option<MyScript>,
-    },
-}
-
-impl InkRecognizer {
-    pub fn from_env() -> anyhow::Result<Option<Self>> {
-        let setting = |name| {
-            std::env::var(name)
-                .ok()
-                .map(|value| value.trim().to_owned())
-                .filter(|value| !value.is_empty())
-        };
-        let myscript = || match (
-            setting("MYSCRIPT_APPLICATION_KEY"),
-            setting("MYSCRIPT_HMAC_KEY"),
-        ) {
-            (Some(application_key), Some(hmac_key)) => {
-                MyScript::new(application_key, hmac_key).map(Some)
-            }
-            _ => Ok(None),
-        };
-        Self::configure(
-            setting("HANDWRITING_ENGINE")
-                .as_deref()
-                .unwrap_or("myscript"),
-            setting("HANDWRITING_MLKIT_ADDR").as_deref(),
-            setting("HANDWRITING_MLKIT_FALLBACK").as_deref(),
-            myscript,
-        )
-    }
-
-    fn configure(
-        engine: &str,
-        addr: Option<&str>,
-        fallback: Option<&str>,
-        myscript: impl FnOnce() -> anyhow::Result<Option<MyScript>>,
-    ) -> anyhow::Result<Option<Self>> {
-        let engine = match engine {
-            "myscript" => {
-                return Ok(myscript()?.map(|service| Self {
-                    engine: Engine::MyScript(service),
-                }));
-            }
-            "mlkit" => {
-                let addr = addr.and_then(|value| value.parse().ok()).ok_or_else(|| {
-                    anyhow::anyhow!("HANDWRITING_MLKIT_ADDR must be a socket address")
-                })?;
-                let worker = MlKitWorker::new(addr)?;
-                let fallback = match fallback {
-                    None | Some("none") => None,
-                    Some("myscript") => Some(myscript()?.ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "HANDWRITING_MLKIT_FALLBACK=myscript requires both MyScript keys"
-                        )
-                    })?),
-                    Some(_) => anyhow::bail!("invalid HANDWRITING_MLKIT_FALLBACK"),
-                };
-                Engine::MlKit { worker, fallback }
-            }
-            _ => anyhow::bail!("invalid HANDWRITING_ENGINE"),
-        };
-        Ok(Some(Self { engine }))
-    }
-
-    async fn recognize(&self, strokes: Vec<Stroke>) -> Result<HandwritingRecognition, AppError> {
-        match &self.engine {
-            Engine::MyScript(service) => service.recognize(strokes, Duration::from_secs(10)).await,
-            Engine::MlKit { worker, fallback } => match worker.recognize(&strokes).await {
-                Err(_) if let Some(service) = fallback => {
-                    service.recognize(strokes, Duration::from_secs(7)).await
-                }
-                result => result,
-            },
-        }
-    }
-}
-
-struct MlKitWorker {
     addr: SocketAddr,
     timeout: Duration,
 }
 
-impl MlKitWorker {
-    fn new(addr: SocketAddr) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            addr.ip().is_loopback() && addr.port() != 0,
-            "HANDWRITING_MLKIT_ADDR must use a loopback address and nonzero port"
-        );
-        Ok(Self {
-            addr,
-            timeout: Duration::from_secs(3),
-        })
+impl InkRecognizer {
+    pub fn from_env() -> anyhow::Result<Option<Self>> {
+        let addr = std::env::var("HANDWRITING_PADDLEOCR_ADDR");
+        match addr {
+            Ok(addr) => Self::configure_paddle_addr(Some(&addr)),
+            Err(std::env::VarError::NotPresent) => Ok(None),
+            Err(error) => {
+                Err(anyhow::Error::new(error).context("invalid HANDWRITING_PADDLEOCR_ADDR"))
+            }
+        }
     }
 
-    async fn recognize(&self, strokes: &[Stroke]) -> Result<HandwritingRecognition, AppError> {
-        let strokes: Vec<Vec<_>> = strokes
-            .iter()
-            .map(|stroke| {
-                stroke
-                    .x
-                    .iter()
-                    .zip(&stroke.y)
-                    .zip(&stroke.t)
-                    .map(|((&x, &y), &t)| InkPoint { x, y, t })
-                    .collect()
-            })
-            .collect();
+    fn configure_paddle_addr(setting: Option<&str>) -> anyhow::Result<Option<Self>> {
+        let Some(setting) = setting.map(str::trim).filter(|addr| !addr.is_empty()) else {
+            return Ok(None);
+        };
+        let addr: SocketAddr = setting
+            .parse()
+            .map_err(|_| anyhow::anyhow!("HANDWRITING_PADDLEOCR_ADDR must be a socket address"))?;
+        anyhow::ensure!(
+            addr.ip().is_loopback() && addr.port() != 0,
+            "HANDWRITING_PADDLEOCR_ADDR must use a loopback address and nonzero port"
+        );
+        Ok(Some(Self {
+            addr,
+            timeout: Duration::from_secs(3),
+        }))
+    }
+
+    async fn recognize(
+        &self,
+        strokes: &[Vec<InkPoint>],
+    ) -> Result<HandwritingRecognition, AppError> {
         let mut request =
-            serde_json::to_vec(&MlKitRequest { strokes }).map_err(AppError::internal)?;
+            serde_json::to_vec(&WorkerRequest { strokes }).map_err(AppError::internal)?;
         request.push(b'\n');
 
         let response = tokio::time::timeout(self.timeout, self.exchange(&request))
             .await
             .map_err(|_| service_unavailable())??;
 
-        let result: MlKitResponse =
+        let result: WorkerResponse =
             serde_json::from_slice(&response).map_err(|_| service_unavailable())?;
         match result {
-            MlKitResponse {
+            WorkerResponse {
                 ok: true,
                 text: Some(text),
             } => Ok(HandwritingRecognition {
@@ -185,90 +104,14 @@ impl MlKitWorker {
 }
 
 #[derive(Serialize)]
-struct MlKitRequest {
-    strokes: Vec<Vec<InkPoint>>,
+struct WorkerRequest<'a> {
+    strokes: &'a [Vec<InkPoint>],
 }
 
 #[derive(Deserialize)]
-struct MlKitResponse {
+struct WorkerResponse {
     ok: bool,
     text: Option<String>,
-}
-
-struct MyScript {
-    client: reqwest::Client,
-    endpoint: reqwest::Url,
-    application_key: String,
-    hmac_key: String,
-}
-
-impl MyScript {
-    fn new(application_key: String, hmac_key: String) -> anyhow::Result<Self> {
-        Ok(Self {
-            client: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?,
-            endpoint: ENDPOINT.parse()?,
-            application_key,
-            hmac_key,
-        })
-    }
-
-    async fn recognize(
-        &self,
-        strokes: Vec<Stroke>,
-        timeout: Duration,
-    ) -> Result<HandwritingRecognition, AppError> {
-        let body = serde_json::to_vec(&serde_json::json!({
-            "contentType": "Text",
-            "scaleX": 0.264583,
-            "scaleY": 0.264583,
-            "configuration": {
-                "lang": "en_US",
-                "export": { "jiix": { "text": { "words": true }, "strokes": false } }
-            },
-            "strokes": strokes,
-        }))
-        .map_err(AppError::internal)?;
-        let mut mac = Hmac::<Sha512>::new_from_slice(
-            format!("{}{}", self.application_key, self.hmac_key).as_bytes(),
-        )
-        .expect("HMAC accepts any key length");
-        mac.update(&body);
-        let mut signature = String::with_capacity(128);
-        for byte in mac.finalize().into_bytes() {
-            write!(&mut signature, "{byte:02x}").expect("writing to a String cannot fail");
-        }
-        let result = self
-            .client
-            .post(self.endpoint.clone())
-            .timeout(timeout)
-            .header(
-                header::ACCEPT,
-                "application/vnd.myscript.jiix, application/json",
-            )
-            .header(header::CONTENT_TYPE, "application/json")
-            .header("applicationKey", &self.application_key)
-            .header("hmac", signature)
-            .body(body)
-            .send()
-            .await
-            .map_err(|_| service_unavailable())?
-            .error_for_status()
-            .map_err(|_| service_unavailable())?;
-        let body = result.bytes().await.map_err(|_| service_unavailable())?;
-        let result: RecognitionLabel =
-            serde_json::from_slice(&body).map_err(|_| service_unavailable())?;
-        Ok(HandwritingRecognition {
-            text: result.label.trim().to_owned(),
-        })
-    }
-}
-
-#[derive(Deserialize)]
-struct RecognitionLabel {
-    #[serde(default)]
-    label: String,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -290,14 +133,7 @@ pub struct HandwritingRecognition {
     pub text: String,
 }
 
-#[derive(Serialize)]
-struct Stroke {
-    x: Vec<f32>,
-    y: Vec<f32>,
-    t: Vec<u32>,
-}
-
-fn normalize_ink(input: RecognizeHandwriting) -> Result<Vec<Stroke>, AppError> {
+fn normalize_ink(mut input: RecognizeHandwriting) -> Result<Vec<Vec<InkPoint>>, AppError> {
     let point_count: usize = input.strokes.iter().map(Vec::len).sum();
     if !(2..=4096).contains(&point_count)
         || input.strokes.len() > 128
@@ -312,34 +148,23 @@ fn normalize_ink(input: RecognizeHandwriting) -> Result<Vec<Stroke>, AppError> {
         .ok_or_else(|| invalid("笔迹无效"))?
         .t;
     let mut last = None::<u32>;
-    input
-        .strokes
-        .into_iter()
-        .map(|path| {
-            if path.is_empty() {
-                return Err(invalid("笔迹无效"));
+    for stroke in &mut input.strokes {
+        if stroke.is_empty() {
+            return Err(invalid("笔迹无效"));
+        }
+        for point in stroke {
+            if !(0.0..=8192.0).contains(&point.x) || !(0.0..=8192.0).contains(&point.y) {
+                return Err(invalid("笔迹坐标无效"));
             }
-            let mut stroke = Stroke {
-                x: Vec::with_capacity(path.len()),
-                y: Vec::with_capacity(path.len()),
-                t: Vec::with_capacity(path.len()),
-            };
-            for point in path {
-                if !(0.0..=8192.0).contains(&point.x) || !(0.0..=8192.0).contains(&point.y) {
-                    return Err(invalid("笔迹坐标无效"));
-                }
-                let time = point.t.saturating_sub(first).max(last.map_or(0, |v| v + 1));
-                if time > i32::MAX as u32 {
-                    return Err(invalid("笔迹时间无效"));
-                }
-                stroke.x.push(point.x);
-                stroke.y.push(point.y);
-                stroke.t.push(time);
-                last = Some(time);
+            let time = point.t.saturating_sub(first).max(last.map_or(0, |v| v + 1));
+            if time > i32::MAX as u32 {
+                return Err(invalid("笔迹时间无效"));
             }
-            Ok(stroke)
-        })
-        .collect()
+            point.t = time;
+            last = Some(time);
+        }
+    }
+    Ok(input.strokes)
 }
 
 fn service_unavailable() -> AppError {
@@ -448,7 +273,7 @@ pub async fn recognize(
     let recognizer = state.handwriting.as_ref().ok_or_else(service_unavailable)?;
     let strokes = normalize_ink(input)?;
     reserve(&state, auth.subject).await?;
-    let result = recognizer.recognize(strokes).await?;
+    let result = recognizer.recognize(&strokes).await?;
     let mut headers = HeaderMap::new();
     headers.insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
     Ok((headers, Json(result)))
@@ -467,20 +292,24 @@ mod tests {
             ]
         }))
         .unwrap();
-        let output = serde_json::to_value(normalize_ink(ink).unwrap()).unwrap();
-        assert_eq!(output[0]["t"], serde_json::json!([0, 1]));
-        assert_eq!(output[1]["t"], serde_json::json!([20]));
+        let output = normalize_ink(ink).unwrap();
+        assert_eq!(output[0][0].t, 0);
+        assert_eq!(output[0][1].t, 1);
+        assert_eq!(output[1][0].t, 20);
     }
 
     #[tokio::test]
-    async fn mlkit_sends_only_normalized_ink_and_uses_the_returned_text() {
+    async fn paddleocr_sends_only_normalized_ink_and_preserves_a_misspelling() {
         use tokio::{
             io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
             net::TcpListener,
         };
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let worker = MlKitWorker::new(listener.local_addr().unwrap()).unwrap();
+        let worker =
+            InkRecognizer::configure_paddle_addr(Some(&listener.local_addr().unwrap().to_string()))
+                .unwrap()
+                .unwrap();
         let server = tokio::spawn(async move {
             let (connection, _) = listener.accept().await.unwrap();
             let mut connection = BufReader::new(connection);
@@ -493,7 +322,7 @@ mod tests {
                 ]]}),
             );
             connection
-                .write_all(b"{\"ok\":true,\"text\":\" aple \"}\n")
+                .write_all(b"{\"ok\":true,\"text\":\" nunber \"}\n")
                 .await
                 .unwrap();
         });
@@ -504,124 +333,71 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        assert_eq!(worker.recognize(&strokes).await.unwrap().text, "aple");
+        assert_eq!(worker.recognize(&strokes).await.unwrap().text, "nunber");
         server.await.unwrap();
     }
 
     #[tokio::test]
-    async fn mlkit_falls_back_on_timeout_only_when_configured() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
+    async fn paddleocr_distinguishes_empty_output_from_unavailability() {
         use tokio::net::TcpListener;
 
-        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", upstream.local_addr().unwrap())
-            .parse()
-            .unwrap();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let observed = Arc::clone(&calls);
-        let app = axum::Router::new().route(
-            "/",
-            axum::routing::post(
-                move |headers: HeaderMap, Json(body): Json<serde_json::Value>| {
-                    let observed = Arc::clone(&observed);
-                    async move {
-                        assert_eq!(headers["applicationKey"], "test-key");
-                        assert!(headers.contains_key("hmac"));
-                        assert_eq!(body["configuration"]["lang"], "en_US");
-                        assert_eq!(body["strokes"][0]["t"], serde_json::json!([0, 42]));
-                        observed.fetch_add(1, Ordering::Relaxed);
-                        Json(serde_json::json!({ "label": "aple" }))
-                    }
-                },
-            ),
-        );
-        let http = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
-
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
+        let worker = InkRecognizer {
+            addr: listener.local_addr().unwrap(),
+            timeout: Duration::from_millis(250),
+        };
         let server = tokio::spawn(async move {
             let (mut first, _) = listener.accept().await.unwrap();
             first
                 .write_all(b"{\"ok\":true,\"text\":\"\"}\n")
                 .await
                 .unwrap();
-            let (second, _) = listener.accept().await.unwrap();
-            let (third, _) = listener.accept().await.unwrap();
+            let (_second, _) = listener.accept().await.unwrap();
             std::future::pending::<()>().await;
-            drop((second, third));
         });
-
-        let strokes = || {
-            vec![Stroke {
-                x: vec![10.0, 15.0],
-                y: vec![10.0, 25.0],
-                t: vec![0, 42],
-            }]
-        };
-        let worker = || MlKitWorker {
-            addr,
-            timeout: Duration::from_millis(200),
-        };
-        let enabled = InkRecognizer {
-            engine: Engine::MlKit {
-                worker: worker(),
-                fallback: Some(MyScript {
-                    client: reqwest::Client::builder().no_proxy().build().unwrap(),
-                    endpoint,
-                    application_key: "test-key".into(),
-                    hmac_key: "test-secret".into(),
-                }),
+        let strokes = vec![vec![
+            InkPoint {
+                x: 10.0,
+                y: 10.0,
+                t: 0,
             },
-        };
-        assert_eq!(enabled.recognize(strokes()).await.unwrap().text, "");
-        assert_eq!(calls.load(Ordering::Relaxed), 0);
-        assert_eq!(enabled.recognize(strokes()).await.unwrap().text, "aple");
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
-
-        let private_only = InkRecognizer {
-            engine: Engine::MlKit {
-                worker: worker(),
-                fallback: None,
+            InkPoint {
+                x: 15.0,
+                y: 25.0,
+                t: 42,
             },
-        };
-        let Err(error) = private_only.recognize(strokes()).await else {
-            panic!("an unresponsive worker must fail without fallback");
+        ]];
+
+        assert_eq!(worker.recognize(&strokes).await.unwrap().text, "");
+        let Err(error) = worker.recognize(&strokes).await else {
+            panic!("an unresponsive worker must return service unavailable");
         };
         assert_eq!(
             error.status_code(),
             axum::http::StatusCode::SERVICE_UNAVAILABLE
         );
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
         server.abort();
-        http.abort();
     }
 
     #[test]
-    fn mlkit_requires_private_address_and_explicit_fallback_credentials() {
-        assert!(
-            InkRecognizer::configure("myscript", None, None, || Ok(None))
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            InkRecognizer::configure("mlkit", Some("0.0.0.0:8765"), None, || Ok(None)).is_err()
-        );
-        assert!(
-            InkRecognizer::configure("mlkit", Some("127.0.0.1:8765"), Some("myscript"), || Ok(
-                None
-            ))
-            .is_err()
-        );
-        assert!(
-            InkRecognizer::configure("mlkit", Some("[::1]:8765"), None, || panic!(
-                "no MyScript config needed"
-            ))
-            .unwrap()
-            .is_some()
-        );
+    fn paddleocr_config_accepts_only_explicit_loopback_worker_addresses() {
+        for setting in [None, Some(""), Some("  ")] {
+            assert!(
+                InkRecognizer::configure_paddle_addr(setting)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        for setting in ["0.0.0.0:18767", "127.0.0.1:0", "http://127.0.0.1:18767"] {
+            assert!(InkRecognizer::configure_paddle_addr(Some(setting)).is_err());
+        }
+        for setting in [" 127.0.0.1:18767 ", "[::1]:18767"] {
+            assert!(
+                InkRecognizer::configure_paddle_addr(Some(setting))
+                    .unwrap()
+                    .is_some()
+            );
+        }
     }
 
     #[test]
