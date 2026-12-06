@@ -18,7 +18,7 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 use uuid::Uuid;
 
 const TIMEOUT: Duration = Duration::from_secs(7);
-const TIMEOUT_WITH_BACKUP: Duration = Duration::from_secs(3);
+const LAST_MODEL_RESERVED_TIME: Duration = Duration::from_secs(4);
 const MAX_RESPONSE: usize = 32 * 1024;
 const GO_CHAT_ENDPOINT: &str = "https://opencode.ai/inference/go/openai/v1/chat/completions";
 const FREE_DECISION_ENDPOINT: &str = "https://opencode.ai/inference/systemone/v1/systemone";
@@ -286,12 +286,22 @@ impl Reviewer {
         let ReviewAdmission { _permit, models } = admission;
         let len = models.len();
         for (index, model) in models.into_iter().enumerate() {
-            let mut budget = deadline.saturating_duration_since(Instant::now());
-            if budget.is_zero() {
-                break;
+            let now = Instant::now();
+            if index > 0 && !model.ready(now) {
+                continue;
             }
-            if index + 1 < len {
-                budget = budget.min(TIMEOUT_WITH_BACKUP);
+            let remaining = deadline.saturating_duration_since(now);
+            let later_models = len - index - 1;
+            // Earlier attempts share the time available before the last model's reserve.
+            let budget = if later_models == 0 {
+                remaining
+            } else {
+                remaining
+                    .saturating_sub(LAST_MODEL_RESERVED_TIME)
+                    .div_f64(later_models as f64)
+            };
+            if budget.is_zero() {
+                continue;
             }
             match self
                 .assess_model(model, session, example, answer, budget)

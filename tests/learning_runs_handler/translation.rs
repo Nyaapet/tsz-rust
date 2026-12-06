@@ -402,6 +402,64 @@ async fn opencode_falls_back_in_cost_order_and_skips_unavailable_models(pool: Pg
 }
 
 #[sqlx::test]
+async fn opencode_leaves_time_for_a_healthy_backup_after_two_timeouts(pool: PgPool) {
+    use std::time::Duration;
+    let (state, auth, _) = learning_tasks_support::setup(&pool).await;
+    let (url, server) = examiner(Router::new().route(
+        "/review",
+        post(|Json(body): Json<Value>| async move {
+            if body["model"] == "glm-5.3-flash" {
+                tokio::time::sleep(Duration::from_millis(1250)).await;
+                return completion("correct", "needs_work", "in the middle of the wall", None);
+            }
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            Json(json!({"answers":{}}))
+        }),
+    ))
+    .await;
+    let state = state.with_opencode_translation_pool_for_test(
+        &url,
+        "free-decision:jev-1.13-free,go-decision:gemini-decision-1,go-chat:glm-5.3-flash",
+    );
+    let entry = published_entry(&pool, &state, REFERENCE).await;
+    let list = ok(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/me/wordlists",
+        wordlists_support::create_body(&[entry]),
+    )
+    .await;
+    let (_, run) = start_translation(&state, &auth, list["id"].clone(), "only_v1").await;
+    let questions = format!(
+        "/api/v1/me/learning-runs/{}/questions",
+        run["id"].as_str().unwrap()
+    );
+    let page = ok(&state, &auth, "GET", &questions, Value::Null).await;
+    let route = format!(
+        "{questions}/{}/translation",
+        page["items"][0]["id"].as_str().unwrap()
+    );
+    let receipt = ok(
+        &state,
+        &auth,
+        "POST",
+        &route,
+        step("submit", Some(PARAPHRASE)),
+    )
+    .await;
+    assert_eq!(
+        receipt["question"]["translation"]["stage"], "rewrite",
+        "{receipt}"
+    );
+    assert_eq!(
+        receipt["question"]["translation"]["first_assessment"]["meaning"],
+        "correct"
+    );
+    server.abort();
+}
+
+#[sqlx::test]
 async fn an_unannotated_reference_does_not_establish_the_target_usage(pool: PgPool) {
     let (state, auth, _) = learning_tasks_support::setup(&pool).await;
     let (url, server) = examiner(Router::new().route(
