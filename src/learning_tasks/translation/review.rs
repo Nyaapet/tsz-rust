@@ -1,6 +1,7 @@
 use super::{
     TranslationAssessment, TranslationExample, TranslationJudgment as Judgment, go_decision,
 };
+use crate::error::{AppError, ErrorCode};
 use crate::i18n::{InterfaceLocaleV1, output::current_locale};
 use crate::learning_tasks::question::leaks;
 use crate::lexicon::text_tokenization::tokenize;
@@ -9,7 +10,7 @@ use redis::Script;
 use serde::Deserialize;
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use uuid::Uuid;
 
 const TIMEOUT: Duration = Duration::from_secs(7);
@@ -112,17 +113,29 @@ impl Reviewer {
         Ok(reviewer)
     }
 
-    pub(super) async fn assess(
+    pub(super) async fn admit(
         &self,
         state: &AppState,
         learner: Uuid,
+    ) -> Result<SemaphorePermit<'_>, AppError> {
+        let busy = || {
+            AppError::unavailable(
+                ErrorCode::ServiceUnavailable,
+                "翻译判定暂时繁忙，请稍后重试",
+            )
+        };
+        let permit = self.slots.try_acquire().map_err(|_| busy())?;
+        if !reserve_review(state, learner).await {
+            return Err(busy());
+        }
+        Ok(permit)
+    }
+
+    pub(super) async fn assess(
+        &self,
         example: &TranslationExample,
         answer: &str,
     ) -> Option<TranslationAssessment> {
-        let _permit = self.slots.try_acquire().ok()?;
-        if !reserve_review(state, learner).await {
-            return None;
-        }
         let mut material = json!({
             "chinese": example.clues.first()?.text,
             "target_word": example.target_word,
@@ -314,8 +327,9 @@ fn equivalent_in_comment(text: &str, example: &TranslationExample) -> bool {
 
 pub(super) fn exact(example: &TranslationExample, answer: &str) -> Option<TranslationAssessment> {
     let answer = sentence_key(answer);
-    std::iter::once(&example.reference)
-        .chain(&example.exact_alternatives)
+    example
+        .verified_answers
+        .iter()
         .any(|reference| sentence_key(reference) == answer)
         .then_some(TranslationAssessment {
             meaning: Judgment::Correct,

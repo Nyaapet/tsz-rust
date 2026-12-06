@@ -7,7 +7,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 use tower::ServiceExt;
 use tsz_rust::{auth::extract::AuthUser, state::AppState};
 use uuid::Uuid;
@@ -56,7 +56,7 @@ async fn ok(state: &AppState, auth: &AuthUser, method: &str, path: &str, body: V
     result
 }
 
-async fn published_entry(pool: &PgPool, state: &AppState) -> Uuid {
+async fn published_entry(pool: &PgPool, state: &AppState, first_reference: &str) -> Uuid {
     let actor = wordlists_support::admin(pool).await;
     use wordlists_support::next::{command, form_editor};
     let entry = command(
@@ -76,13 +76,13 @@ async fn published_entry(pool: &PgPool, state: &AppState) -> Uuid {
     let mut editor = form_editor("centre", "center");
     editor["pos"][0]["pos"] = json!("verb");
     let ids = [Uuid::now_v7(), Uuid::now_v7()];
-    let draft = json!({
+    let mut draft = json!({
         "schema_version": 1, "headword": "centre", "forms": [], "form_editor": editor,
         "grammar_structures": [],
         "sense_groups": [{"id":group,"name_zh":"放在中央","name_en":"put in the centre"}],
         "senses": [{
             "id":sense,"part_of_speech":"verb","sub_pos":sub,"sense_group_id":group,"level":"A1",
-            "sentence_ids":ids,
+            "sentence_ids":[],
             "definitions":[
                 {"id":Uuid::now_v7(),"locale":"zh-Hans","level":"A1","grammar_unbound":true,"style":"definition","text":"将某物置于中央"},
                 {"id":Uuid::now_v7(),"locale":"en","level":"A1","grammar_unbound":true,"style":"definition","text":"to put something in the centre"}
@@ -90,25 +90,48 @@ async fn published_entry(pool: &PgPool, state: &AppState) -> Uuid {
             "equivalents":[{"id":Uuid::now_v7(),"locale":"zh-Hans","text":"置于中央"}]
         }]
     });
-    let changes: Vec<_> = [(REFERENCE, PROMPT), ("Centre the logo on the page.", "把标志放在页面正中央。")]
+    let with_form = command(
+        state,
+        actor,
+        "PUT",
+        &path,
+        json!({"expected_revision":entry["revision"],"draft":draft}),
+    )
+    .await;
+    draft["senses"][0]["sentence_ids"] = json!(ids);
+    let changes: Vec<_> = [(first_reference, PROMPT), ("Centre the logo on the page.", "把标志放在页面正中央。")]
         .into_iter().zip(ids)
-        .map(|((english, chinese), id)| json!({
-            "id":id,"target_locale":"en-GB","medium_locale":"zh-Hans",
+        .map(|((english, chinese), sentence_id)| {
+            let mut change = json!({
+            "id":sentence_id,"target_locale":"en-GB","medium_locale":"zh-Hans",
             "variant":{
                 "id":Uuid::now_v7(),"locale":"en-GB","level":"A1",
                 "content":{"version":2,"text":english,"annotations":[]},
                 "translations":[
                     {"id":Uuid::now_v7(),"locale":"zh-Hans","style":"balanced_fluency","content":{"version":2,"text":chinese,"annotations":[]}},
-                    {"id":Uuid::now_v7(),"locale":"zh-Hans","style":"word_for_word","content":{"version":2,"text":chinese,"annotations":[]}}
+                    {"id":Uuid::now_v7(),"locale":"zh-Hans","style":"word_for_word","content":{"version":2,"text":"把画放在桌面正中央。","annotations":[]}}
                 ]
             }
-        })).collect();
+            });
+            if english.starts_with("Centre ") {
+                let form = &editor["pos"][0]["forms"][0];
+                change["variant"]["associations"] = json!([{
+                    "id":Uuid::now_v7(),"source_dialect":"uk",
+                    "source_segments":[{"start":0,"end":6,"surface":"Centre"}],
+                    "target":{"state":"linked","target_source":"lexicon_next","target_entry_id":id,
+                        "target_pos_id":editor["pos"][0]["pos_id"],"target_base_form_id":form["id"],
+                        "target_form_id":form["id"],"target_sense_id":sense,
+                        "target_variant_id":form["regional_bindings"]["uk"]["id"],"target_dialect":"uk"}
+                }]);
+            }
+            change
+        }).collect();
     let saved = command(
         state,
         actor,
         "PUT",
         &path,
-        json!({"expected_revision":entry["revision"],"draft":draft,"sentence_changes":changes}),
+        json!({"expected_revision":with_form["revision"],"draft":draft,"sentence_changes":changes}),
     )
     .await;
     let preview = command(
@@ -230,7 +253,7 @@ async fn go_decision_grades_meaning_and_target_usage_independently(pool: PgPool)
     ))
     .await;
     let state = state.with_go_translation_reviewer_for_test(&url);
-    let entry = published_entry(&pool, &state).await;
+    let entry = published_entry(&pool, &state, REFERENCE).await;
     let list = ok(
         &state,
         &auth,
@@ -266,6 +289,146 @@ async fn go_decision_grades_meaning_and_target_usage_independently(pool: PgPool)
     );
     let result = ok(&state, &auth, "POST", &route, step("reveal", None)).await;
     assert_eq!(result["run"]["correct_count"], 1);
+    server.abort();
+}
+
+#[sqlx::test]
+async fn an_unannotated_reference_does_not_establish_the_target_usage(pool: PgPool) {
+    let (state, auth, _) = learning_tasks_support::setup(&pool).await;
+    let (url, server) = examiner(Router::new().route(
+        "/review",
+        post(|Json(body): Json<Value>| async move {
+            assert_eq!(material(&body)["student_answer"], NOUN);
+            completion(
+                "correct",
+                "needs_work",
+                "in the centre",
+                Some("in the centre"),
+            )
+        }),
+    ))
+    .await;
+    let state = state.with_translation_reviewer_for_test(&url);
+    let entry = published_entry(&pool, &state, NOUN).await;
+    let list = ok(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/me/wordlists",
+        wordlists_support::create_body(&[entry]),
+    )
+    .await;
+    let (_, run) = start_translation(&state, &auth, list["id"].clone(), "only_v1").await;
+    let questions = format!(
+        "/api/v1/me/learning-runs/{}/questions",
+        run["id"].as_str().unwrap()
+    );
+    let page = ok(&state, &auth, "GET", &questions, Value::Null).await;
+    let route = format!(
+        "{questions}/{}/translation",
+        page["items"][0]["id"].as_str().unwrap()
+    );
+    let receipt = ok(&state, &auth, "POST", &route, step("submit", Some(NOUN))).await;
+    let translation = &receipt["question"]["translation"];
+    assert_eq!(translation["stage"], "rewrite", "{translation}");
+    assert_eq!(translation["first_assessment"]["meaning"], "correct");
+    assert_eq!(
+        translation["first_assessment"]["target_usage"],
+        "needs_work"
+    );
+    assert_eq!(receipt["run"]["answered_count"], 0);
+    server.abort();
+}
+
+#[sqlx::test]
+async fn busy_translation_reviewer_leaves_the_submission_available_to_retry(pool: PgPool) {
+    let (state, auth, _) = learning_tasks_support::setup(&pool).await;
+    let entered = Arc::new(Semaphore::new(0));
+    let release = Arc::new(Semaphore::new(0));
+    let (url, server) = examiner(Router::new().route(
+        "/review",
+        post({
+            let entered = entered.clone();
+            let release = release.clone();
+            move || {
+                let entered = entered.clone();
+                let release = release.clone();
+                async move {
+                    entered.add_permits(1);
+                    release.acquire().await.unwrap().forget();
+                    completion("correct", "needs_work", "middle", None)
+                }
+            }
+        }),
+    ))
+    .await;
+    let state = state.with_translation_reviewer_for_test(&url);
+    let entry = published_entry(&pool, &state, REFERENCE).await;
+    let list = ok(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/me/wordlists",
+        wordlists_support::create_body(&[entry]),
+    )
+    .await;
+    let mut routes = Vec::new();
+    for _ in 0..9 {
+        let (_, run) = start_translation(&state, &auth, list["id"].clone(), "only_v1").await;
+        let questions = format!(
+            "/api/v1/me/learning-runs/{}/questions",
+            run["id"].as_str().unwrap()
+        );
+        let page = ok(&state, &auth, "GET", &questions, Value::Null).await;
+        let route = format!(
+            "{questions}/{}/translation",
+            page["items"][0]["id"].as_str().unwrap()
+        );
+        routes.push((questions, route));
+    }
+    let (questions, route) = routes.pop().unwrap();
+    let auth = Arc::new(auth);
+    let in_flight: Vec<_> = routes
+        .into_iter()
+        .map(|(_, route)| {
+            let state = state.clone();
+            let auth = auth.clone();
+            tokio::spawn(async move {
+                ok(
+                    &state,
+                    &auth,
+                    "POST",
+                    &route,
+                    step("submit", Some(PARAPHRASE)),
+                )
+                .await
+            })
+        })
+        .collect();
+    tokio::time::timeout(std::time::Duration::from_secs(4), entered.acquire_many(8))
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    let attempt = step("submit", Some(PARAPHRASE));
+    let (status, failure) = api(&state, &auth, "POST", &route, attempt.clone()).await;
+    assert_eq!(status, 503, "{failure}");
+    let page = ok(&state, &auth, "GET", &questions, Value::Null).await;
+    assert_eq!(page["items"][0]["translation"]["stage"], "answer");
+    assert!(
+        page["items"][0]["translation"]
+            .get("first_answer")
+            .is_none()
+    );
+    release.add_permits(9);
+    for request in in_flight {
+        assert_eq!(
+            request.await.unwrap()["question"]["translation"]["stage"],
+            "rewrite"
+        );
+    }
+    let retried = ok(&state, &auth, "POST", &route, attempt).await;
+    assert_eq!(retried["question"]["translation"]["stage"], "rewrite");
     server.abort();
 }
 
@@ -317,7 +480,7 @@ async fn translation_keeps_meaning_credit_through_rewrite_and_reopens_without_an
         json!({"task_type":"longterm","wordlist_ids":[empty_list],"daily_question_count":null,"schedule":null,"translation_mode":"only_v1"})).await;
     assert_eq!(empty["translation_count"], 0, "{empty}");
     assert_eq!(empty["can_create"], false);
-    let entry = published_entry(&pool, &state).await;
+    let entry = published_entry(&pool, &state, REFERENCE).await;
     let list = ok(
         &state,
         &auth,
@@ -531,7 +694,7 @@ async fn translation_replays_failed_assessment_and_ignores_a_late_review_after_r
     pool: PgPool,
 ) {
     let (state, auth, _) = learning_tasks_support::setup(&pool).await;
-    let entry = published_entry(&pool, &state).await;
+    let entry = published_entry(&pool, &state, REFERENCE).await;
     let list = ok(
         &state,
         &auth,

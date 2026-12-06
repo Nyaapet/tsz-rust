@@ -38,6 +38,8 @@ pub struct TranslationExample {
     pub clues: Vec<TranslationClue>,
     pub reference: String,
     pub exact_alternatives: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verified_answers: Vec<String>,
     pub target_word: String,
     pub target_forms: Vec<String>,
     pub part_of_speech: String,
@@ -194,7 +196,7 @@ impl TranslationProgress {
         ) || self.rewrite.is_some();
         let active_check = self.rewrite.as_ref().or(self.first.as_ref());
         LearningTranslationQuestion {
-            clues: example.clues.clone(),
+            clues: example.clues.iter().take(1).cloned().collect(),
             stage,
             can_retry: stage == TranslationStage::Review
                 && active_check.is_some_and(|check| check.can_retry(now)),

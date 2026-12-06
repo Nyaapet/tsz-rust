@@ -18,6 +18,7 @@ use crate::{
 use axum::{Json, extract::State};
 use chrono::Duration;
 use sqlx::types::Json as DbJson;
+use tokio::sync::SemaphorePermit;
 
 #[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -66,7 +67,7 @@ pub struct LearningTranslationReceipt {
     question: LearningQuestion,
 }
 
-#[utoipa::path(post,path="/api/v1/me/learning-runs/{id}/questions/{question_id}/translation",tag="learning_tasks",security(("bearer_auth"=[])),params(("id"=Uuid,Path),("question_id"=Uuid,Path)),request_body=SubmitLearningTranslation,responses((status=200,description="翻译题当前步骤",body=LearningTranslationReceipt),(status=400,description="作答无效"),(status=401,description="会话失效"),(status=403,description="需要已绑定手机的学生资格"),(status=404,description="资源不存在"),(status=409,description="版本、请求键、步骤或来源冲突"),(status=422,description="JSON 不符合契约")))]
+#[utoipa::path(post,path="/api/v1/me/learning-runs/{id}/questions/{question_id}/translation",tag="learning_tasks",security(("bearer_auth"=[])),params(("id"=Uuid,Path),("question_id"=Uuid,Path)),request_body=SubmitLearningTranslation,responses((status=200,description="翻译题当前步骤",body=LearningTranslationReceipt),(status=400,description="作答无效"),(status=401,description="会话失效"),(status=403,description="需要已绑定手机的学生资格"),(status=404,description="资源不存在"),(status=409,description="版本、请求键、步骤或来源冲突"),(status=422,description="JSON 不符合契约"),(status=503,description="判定暂时繁忙，未消耗判定机会")))]
 pub async fn submit(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -85,14 +86,13 @@ pub async fn submit(
         question_id,
     };
     let work = handle.update(Event::Request(input)).await?;
-    if let Some(work) = work {
+    if let Some((work, permit)) = work {
         let assessment = if let Some(reviewer) = &state.translation_reviewer {
-            reviewer
-                .assess(&state, auth.subject, &work.example, &work.answer)
-                .await
+            reviewer.assess(&work.example, &work.answer).await
         } else {
             None
         };
+        drop(permit);
         handle.update(Event::Reviewed(work.id, assessment)).await?;
     }
     Ok(Json(handle.receipt().await?))
@@ -117,7 +117,10 @@ struct ReviewWork {
 }
 
 impl QuestionHandle<'_> {
-    async fn update(&self, event: Event) -> Result<Option<ReviewWork>, AppError> {
+    async fn update(
+        &self,
+        event: Event,
+    ) -> Result<Option<(ReviewWork, Option<SemaphorePermit<'_>>)>, AppError> {
         let pool = &self.state.pool;
         let task_id = run_task(pool, self.auth, self.run_id).await?;
         let lists = task_lists(pool, self.auth, task_id).await?;
@@ -192,6 +195,11 @@ impl QuestionHandle<'_> {
                 None
             }
         };
+        // Admit remote work before committing the check lease, attempt and request key.
+        let permit = match (&work, &self.state.translation_reviewer) {
+            (Some(_), Some(reviewer)) => Some(reviewer.admit(self.state, self.auth.subject).await?),
+            _ => None,
+        };
         sqlx::query("UPDATE learning_questions SET translation_progress=$2 WHERE id=$1")
             .bind(q.id)
             .bind(DbJson(&progress))
@@ -221,7 +229,7 @@ impl QuestionHandle<'_> {
             .await?;
         }
         tx.commit().await.map_err(AppError::internal)?;
-        Ok(work)
+        Ok(work.map(|work| (work, permit)))
     }
 
     fn question<'q>(&self, questions: &'q [QuestionRow]) -> Result<&'q QuestionRow, AppError> {

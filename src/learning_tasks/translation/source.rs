@@ -140,38 +140,45 @@ pub(in crate::learning_tasks) async fn candidates(
                     let single_owner =
                         sense_ids.values().filter(|ids| ids.contains(id)).count() == 1;
                     let variants = &sentence.draft.variants;
-                    let valid = |v: &NextSentenceVariant| {
-                        structured::within_level(&v.level, &context.cefr_level)
+                    let verification = |v: &NextSentenceVariant| {
+                        (structured::within_level(&v.level, &context.cefr_level)
                             && (1..=500).contains(&v.content.text().trim().chars().count())
-                            && english_spelling(v.content.text().trim())
-                            && owner.matches(v, &forms, single_owner)
+                            && english_spelling(v.content.text().trim()))
+                        .then(|| owner.verification(v, &forms, single_owner))
+                        .flatten()
                     };
-                    let Some((primary, clues)) = [locale, "en"]
+                    let Some((primary, clue, verified)) = [locale, "en"]
                         .into_iter()
                         .filter_map(|l| variants.iter().find(|v| v.locale == l))
-                        .filter(|v| valid(v))
-                        .find_map(|v| {
-                            let clues = chinese_clues(v, &forms);
-                            (!clues.is_empty()).then_some((v, clues))
-                        })
+                        .find_map(|v| Some((v, chinese_clue(v, &forms)?, verification(v)?)))
                     else {
                         continue;
                     };
-                    if !prompts.insert(clues[0].text.clone()) {
+                    if !prompts.insert(clue.text.clone()) {
                         continue;
                     }
                     let reference = primary.content.text().trim().to_owned();
+                    let mut verified_answers = Vec::new();
+                    if verified {
+                        verified_answers.push(reference.clone());
+                    }
                     let exact_alternatives = variants
                         .iter()
                         .filter(|v| {
                             v.id != primary.id
                                 && matches!(v.locale.as_str(), "en" | "en-GB" | "en-US")
-                                && valid(v)
-                                && chinese_clues(v, &forms)
-                                    .first()
-                                    .is_some_and(|c| c.text == clues[0].text)
                         })
-                        .map(|v| v.content.text().trim().to_owned())
+                        .filter_map(|v| {
+                            let verified = verification(v)?;
+                            if chinese_clue(v, &forms)?.text != clue.text {
+                                return None;
+                            }
+                            let answer = v.content.text().trim().to_owned();
+                            if verified {
+                                verified_answers.push(answer.clone());
+                            }
+                            Some(answer)
+                        })
                         .collect();
                     let mut target_forms: Vec<_> =
                         forms.iter().map(|(_, _, _, s)| s.clone()).collect();
@@ -179,9 +186,10 @@ pub(in crate::learning_tasks) async fn candidates(
                     target_forms.dedup();
                     examples.push(TranslationExample {
                         sentence_id: *id,
-                        clues,
+                        clues: vec![clue],
                         reference,
                         exact_alternatives,
+                        verified_answers,
                         target_word: target_word.clone(),
                         target_forms,
                         part_of_speech: pos.pos.clone(),
@@ -247,12 +255,13 @@ struct TargetOwner {
 }
 
 impl TargetOwner {
-    fn matches(
+    // None excludes the variant. Only an explicit association can confirm target use.
+    fn verification(
         &self,
         variant: &NextSentenceVariant,
         forms: &[(Uuid, Dialect, bool, String)],
         single_owner: bool,
-    ) -> bool {
+    ) -> Option<bool> {
         let mut annotated = false;
         for annotation in variant.associations.iter().flatten() {
             if let NextSentenceTarget::Linked {
@@ -267,17 +276,15 @@ impl TargetOwner {
                 && *target_source != Some(AssociationTargetSource::V3)
             {
                 if *target_pos_id != self.pos_id || *target_sense_id != self.sense_id {
-                    return false;
+                    return None;
                 }
                 annotated |= forms.iter().any(|(id, _, _, _)| id == target_form_id);
             }
         }
         if annotated {
-            return true;
+            return Some(true);
         }
-        // For older sentences there may be no annotation. A uniquely owned sense
-        // and a unique full-token occurrence of an allowed form anchor the example.
-        single_owner && unique_occurrence(variant.content.text(), forms)
+        (single_owner && unique_occurrence(variant.content.text(), forms)).then_some(false)
     }
 }
 
@@ -303,11 +310,11 @@ fn unique_occurrence(text: &str, forms: &[(Uuid, Dialect, bool, String)]) -> boo
     starts.len() == 1
 }
 
-fn chinese_clues(
+fn chinese_clue(
     variant: &NextSentenceVariant,
     forms: &[(Uuid, Dialect, bool, String)],
-) -> Vec<TranslationClue> {
-    let items: Vec<_> = variant
+) -> Option<TranslationClue> {
+    variant
         .translations
         .iter()
         .filter(|t| {
@@ -319,48 +326,18 @@ fn chinese_clues(
                     .iter()
                     .any(|(_, _, _, word)| leaks(text, &key_v1(word)))
         })
-        .collect();
-    let medium = if items.iter().any(|t| t.locale == "zh-Hans") {
-        "zh-Hans"
-    } else {
-        "zh-Hant"
-    };
-    let mut clues = Vec::<TranslationClue>::new();
-    let mut seen = HashSet::new();
-    for style in [
-        Style::BalancedFluency,
-        Style::WordForWord,
-        Style::AdaptedCreation,
-    ] {
-        if let Some(t) = items
-            .iter()
-            .find(|t| t.locale == medium && t.style == style)
-        {
-            let text = t.content.text().trim();
-            let same_facts = clues.first().is_none_or(|primary| {
-                let negatives =
-                    |s: &str| s.contains(['不', '没', '沒', '无', '無', '未', '别', '別', '勿']);
-                negatives(&primary.text) == negatives(text)
-                    && primary
-                        .text
-                        .chars()
-                        .filter(char::is_ascii_digit)
-                        .eq(text.chars().filter(char::is_ascii_digit))
-            });
-            let key = text
-                .trim_end_matches(['。', '.'])
-                .chars()
-                .filter(|c| !c.is_whitespace())
-                .collect::<String>();
-            if same_facts && seen.insert(key) {
-                clues.push(TranslationClue {
-                    text: text.to_owned(),
-                    style,
-                });
-            }
-        }
-    }
-    clues
+        .min_by_key(|t| {
+            let style = match t.style {
+                Style::BalancedFluency => 0,
+                Style::WordForWord => 1,
+                Style::AdaptedCreation => 2,
+            };
+            (t.locale != "zh-Hans", style)
+        })
+        .map(|t| TranslationClue {
+            text: t.content.text().trim().to_owned(),
+            style: t.style.clone(),
+        })
 }
 
 fn prompt(example: &TranslationExample) -> LearningPrompt {
