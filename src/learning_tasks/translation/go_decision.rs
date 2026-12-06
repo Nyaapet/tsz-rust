@@ -53,21 +53,20 @@ enum Answer {
     Choice { choice: Judgment, confidence: f64 },
 }
 
-fn judgment(answer: Option<&Value>, min_correct_confidence: f64) -> Judgment {
-    let Some(Answer::Choice { choice, confidence }) =
-        answer.and_then(|value| Answer::deserialize(value).ok())
-    else {
-        return Judgment::Uncertain;
-    };
+fn judgment(answer: Option<&Value>, min_correct_confidence: f64) -> Option<Judgment> {
+    let Answer::Choice { choice, confidence } = Answer::deserialize(answer?).ok()?;
+    if !(0.0..=1.0).contains(&confidence) {
+        return None;
+    }
     let minimum = match choice {
         Judgment::Correct => min_correct_confidence,
         _ => MIN_CONFIDENCE,
     };
-    if (minimum..=1.0).contains(&confidence) {
+    Some(if confidence >= minimum {
         choice
     } else {
         Judgment::Uncertain
-    }
+    })
 }
 
 pub(super) fn assessment(
@@ -80,12 +79,16 @@ pub(super) fn assessment(
         response.answers.get("meaning"),
         MIN_CORRECT_MEANING_CONFIDENCE,
     );
-    let mut target_usage = judgment(response.answers.get("target_usage"), MIN_CONFIDENCE);
+    let target_usage = judgment(response.answers.get("target_usage"), MIN_CONFIDENCE);
+    if meaning.is_none() && target_usage.is_none() {
+        return None;
+    }
+    let mut target_usage = target_usage.unwrap_or(Judgment::Uncertain);
     if target_usage == Judgment::Correct && !review::contains_target(example, answer) {
         target_usage = Judgment::Uncertain;
     }
     Some(TranslationAssessment {
-        meaning,
+        meaning: meaning.unwrap_or(Judgment::Uncertain),
         target_usage,
         comment: None,
     })
@@ -102,24 +105,27 @@ mod tests {
         let weak_rejection = json!({"type":"choice","choice":"needs_work","confidence":0.688});
         let low = json!({"type":"choice","choice":"needs_work","confidence":0.48});
         let invalid = json!({"type":"choice","choice":"correct","confidence":1.01});
-        assert_eq!(judgment(Some(&high), MIN_CONFIDENCE), Judgment::Correct);
+        assert_eq!(
+            judgment(Some(&high), MIN_CONFIDENCE),
+            Some(Judgment::Correct)
+        );
         assert_eq!(
             judgment(Some(&paraphrase), MIN_CORRECT_MEANING_CONFIDENCE),
-            Judgment::Correct
+            Some(Judgment::Correct)
         );
         assert_eq!(
             judgment(Some(&weak_rejection), MIN_CORRECT_MEANING_CONFIDENCE),
-            Judgment::Uncertain
+            Some(Judgment::Uncertain)
         );
         assert_eq!(
             judgment(Some(&paraphrase), MIN_CONFIDENCE),
-            Judgment::Uncertain
+            Some(Judgment::Uncertain)
         );
-        assert_eq!(judgment(Some(&low), MIN_CONFIDENCE), Judgment::Uncertain);
         assert_eq!(
-            judgment(Some(&invalid), MIN_CONFIDENCE),
-            Judgment::Uncertain
+            judgment(Some(&low), MIN_CONFIDENCE),
+            Some(Judgment::Uncertain)
         );
-        assert_eq!(judgment(None, MIN_CONFIDENCE), Judgment::Uncertain);
+        assert_eq!(judgment(Some(&invalid), MIN_CONFIDENCE), None);
+        assert_eq!(judgment(None, MIN_CONFIDENCE), None);
     }
 }

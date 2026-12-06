@@ -4,7 +4,7 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
 use tokio::sync::{Notify, Semaphore};
@@ -289,6 +289,115 @@ async fn go_decision_grades_meaning_and_target_usage_independently(pool: PgPool)
     );
     let result = ok(&state, &auth, "POST", &route, step("reveal", None)).await;
     assert_eq!(result["run"]["correct_count"], 1);
+    server.abort();
+}
+
+#[sqlx::test]
+async fn opencode_falls_back_in_cost_order_and_skips_unavailable_models(pool: PgPool) {
+    use axum::{
+        http::{HeaderMap, StatusCode},
+        response::IntoResponse,
+    };
+    let (state, auth, _) = learning_tasks_support::setup(&pool).await;
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let backup_requests = Arc::new(AtomicUsize::new(0));
+    let (url, server) = examiner(Router::new().route(
+        "/review",
+        post({
+            let calls = calls.clone();
+            let backup_requests = backup_requests.clone();
+            move |headers: HeaderMap, Json(body): Json<Value>| {
+                let calls = calls.clone();
+                let backup_requests = backup_requests.clone();
+                async move {
+                    let model = body["model"].as_str().unwrap();
+                    calls.lock().unwrap().push(model.to_owned());
+                    match model {
+                        "jev-1.13-free" => StatusCode::FORBIDDEN.into_response(),
+                        "gemini-decision-1" => Json(json!({"answers":{}})).into_response(),
+                        "glm-5.3-flash" => {
+                            assert_eq!(material(&body)["student_answer"], PARAPHRASE);
+                            assert!(headers.get("x-opencode-session").is_some());
+                            if backup_requests.fetch_add(1, Ordering::SeqCst) < 2 {
+                                completion(
+                                    "correct",
+                                    "needs_work",
+                                    "in the middle of the wall",
+                                    None,
+                                )
+                                .into_response()
+                            } else {
+                                StatusCode::SERVICE_UNAVAILABLE.into_response()
+                            }
+                        }
+                        _ => panic!("unexpected model"),
+                    }
+                }
+            }
+        }),
+    ))
+    .await;
+    let state = state.with_opencode_translation_pool_for_test(
+        &url,
+        "go-decision:gemini-decision-1,free-decision:jev-1.13-free,go-chat:glm-5.3-flash",
+    );
+    let entry = published_entry(&pool, &state, REFERENCE).await;
+    let list = ok(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/me/wordlists",
+        wordlists_support::create_body(&[entry]),
+    )
+    .await;
+    for stage in ["rewrite", "rewrite", "review"] {
+        let (_, run) = start_translation(&state, &auth, list["id"].clone(), "only_v1").await;
+        let questions = format!(
+            "/api/v1/me/learning-runs/{}/questions",
+            run["id"].as_str().unwrap()
+        );
+        let result = ok(&state, &auth, "GET", &questions, Value::Null).await;
+        let route = format!(
+            "{questions}/{}/translation",
+            result["items"][0]["id"].as_str().unwrap()
+        );
+        let receipt = ok(
+            &state,
+            &auth,
+            "POST",
+            &route,
+            step("submit", Some(PARAPHRASE)),
+        )
+        .await;
+        let translation = &receipt["question"]["translation"];
+        assert_eq!(translation["stage"], stage, "{translation}");
+        if stage == "rewrite" {
+            assert_eq!(translation["first_assessment"]["meaning"], "correct");
+            assert_eq!(
+                translation["first_assessment"]["target_usage"],
+                "needs_work"
+            );
+        } else {
+            assert_eq!(
+                api(&state, &auth, "POST", &route, step("retry", None))
+                    .await
+                    .0,
+                503
+            );
+            let page = ok(&state, &auth, "GET", &questions, Value::Null).await;
+            assert_eq!(page["items"][0]["translation"]["can_retry"], true);
+        }
+    }
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            "jev-1.13-free",
+            "gemini-decision-1",
+            "glm-5.3-flash",
+            "glm-5.3-flash",
+            "glm-5.3-flash"
+        ]
+    );
     server.abort();
 }
 

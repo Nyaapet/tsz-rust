@@ -7,25 +7,111 @@ use crate::learning_tasks::question::leaks;
 use crate::lexicon::text_tokenization::tokenize;
 use crate::state::AppState;
 use redis::Script;
+use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 use tokio::sync::{Semaphore, SemaphorePermit};
 use uuid::Uuid;
 
 const TIMEOUT: Duration = Duration::from_secs(7);
+const TIMEOUT_WITH_BACKUP: Duration = Duration::from_secs(3);
 const MAX_RESPONSE: usize = 32 * 1024;
+const GO_CHAT_ENDPOINT: &str = "https://opencode.ai/inference/go/openai/v1/chat/completions";
+const FREE_DECISION_ENDPOINT: &str = "https://opencode.ai/inference/systemone/v1/systemone";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Protocol {
     ChatCompletions,
-    OpenCodeGoDecision,
+    GoChatCompletions,
+    GoDecision,
+    FreeDecision,
+}
+
+struct ReviewModel {
+    endpoint: reqwest::Url,
+    id: String,
+    protocol: Protocol,
+    ready_at: Mutex<Instant>,
+}
+
+impl ReviewModel {
+    fn new(endpoint: &str, id: String, protocol: Protocol) -> anyhow::Result<Self> {
+        let endpoint = reqwest::Url::parse(endpoint)
+            .map_err(|_| anyhow::anyhow!("invalid translation review URL"))?;
+        anyhow::ensure!(
+            (endpoint.scheme() == "https" || (loopback(&endpoint) && endpoint.scheme() == "http"))
+                && endpoint.username().is_empty()
+                && endpoint.password().is_none()
+                && endpoint.query().is_none()
+                && endpoint.fragment().is_none(),
+            "translation review URL must use HTTPS or loopback HTTP"
+        );
+        anyhow::ensure!(
+            !id.trim().is_empty() && id.len() <= 120,
+            "invalid translation review model"
+        );
+        Ok(Self {
+            endpoint,
+            id,
+            protocol,
+            ready_at: Mutex::new(Instant::now()),
+        })
+    }
+
+    fn ready(&self, now: Instant) -> bool {
+        *self.ready_at.lock().expect("translation model cooldown") <= now
+    }
+
+    fn cool_down(&self, delay: Duration) {
+        let mut ready_at = self.ready_at.lock().expect("translation model cooldown");
+        *ready_at = (*ready_at).max(Instant::now() + delay);
+    }
+}
+
+fn loopback(endpoint: &reqwest::Url) -> bool {
+    matches!(
+        endpoint.host_str(),
+        Some("localhost" | "127.0.0.1" | "[::1]")
+    )
+}
+
+#[derive(Debug)]
+enum FailedReview {
+    Http(StatusCode, Option<Duration>),
+    Transport,
+    InvalidResponse,
+}
+
+impl FailedReview {
+    fn cooldown(&self) -> Duration {
+        match self {
+            Self::Http(StatusCode::TOO_MANY_REQUESTS, retry_after) => retry_after
+                .unwrap_or(Duration::from_secs(30))
+                .clamp(Duration::from_secs(5), Duration::from_secs(300)),
+            Self::Http(
+                StatusCode::UNAUTHORIZED
+                | StatusCode::FORBIDDEN
+                | StatusCode::NOT_FOUND
+                | StatusCode::GONE,
+                _,
+            ) => Duration::from_secs(300),
+            _ => Duration::from_secs(15),
+        }
+    }
+}
+
+pub(super) struct ReviewAdmission<'a> {
+    _permit: SemaphorePermit<'a>,
+    models: Vec<&'a ReviewModel>,
 }
 
 pub(crate) struct Reviewer {
-    endpoint: reqwest::Url,
-    model: String,
+    models: Vec<ReviewModel>,
     api_key: Option<String>,
-    protocol: Protocol,
     client: reqwest::Client,
     slots: Semaphore,
 }
@@ -36,12 +122,14 @@ impl Reviewer {
         let provider = setting("LEARNING_TRANSLATION_REVIEW_PROVIDER");
         let endpoint = setting("LEARNING_TRANSLATION_REVIEW_URL");
         let model = setting("LEARNING_TRANSLATION_REVIEW_MODEL");
+        let models = setting("LEARNING_TRANSLATION_REVIEW_MODELS");
         let key = setting("LEARNING_TRANSLATION_REVIEW_API_KEY");
         // A provisioned key can be installed on the server before enabling a provider.
-        if provider.is_none() && endpoint.is_none() && model.is_none() {
+        if provider.is_none() && endpoint.is_none() && model.is_none() && models.is_none() {
             return Ok(None);
         }
-        let model = model.ok_or_else(|| anyhow::anyhow!("translation review model missing"))?;
+        let require_model =
+            || model.ok_or_else(|| anyhow::anyhow!("translation review model missing"));
         let reviewer = match provider.as_deref() {
             Some("opencode_go_decision") => {
                 anyhow::ensure!(
@@ -50,12 +138,19 @@ impl Reviewer {
                 );
                 let key =
                     key.ok_or_else(|| anyhow::anyhow!("OpenCode Go Decision API key missing"))?;
-                Self::new_go_decision(go_decision::ENDPOINT, model, key)?
+                match models {
+                    Some(selection) => Self::new_opencode_pool(&selection, key, None)?,
+                    None => Self::new_go_decision(go_decision::ENDPOINT, require_model()?, key)?,
+                }
             }
             None | Some("chat_completions") => {
+                anyhow::ensure!(
+                    models.is_none(),
+                    "translation review model list requires OpenCode"
+                );
                 let endpoint =
                     endpoint.ok_or_else(|| anyhow::anyhow!("translation review URL missing"))?;
-                Self::new(&endpoint, model, key)?
+                Self::new(&endpoint, require_model()?, key)?
             }
             Some(_) => anyhow::bail!("unsupported translation review provider"),
         };
@@ -67,33 +162,24 @@ impl Reviewer {
         model: String,
         api_key: Option<String>,
     ) -> anyhow::Result<Self> {
-        let endpoint = reqwest::Url::parse(endpoint)
-            .map_err(|_| anyhow::anyhow!("invalid translation review URL"))?;
-        let loopback = matches!(
-            endpoint.host_str(),
-            Some("localhost" | "127.0.0.1" | "[::1]")
-        );
+        Self::with_models(
+            vec![ReviewModel::new(
+                endpoint,
+                model,
+                Protocol::ChatCompletions,
+            )?],
+            api_key,
+        )
+    }
+
+    fn with_models(models: Vec<ReviewModel>, api_key: Option<String>) -> anyhow::Result<Self> {
         anyhow::ensure!(
-            (endpoint.scheme() == "https" || (loopback && endpoint.scheme() == "http"))
-                && endpoint.username().is_empty()
-                && endpoint.password().is_none()
-                && endpoint.query().is_none()
-                && endpoint.fragment().is_none(),
-            "translation review URL must use HTTPS or loopback HTTP"
-        );
-        anyhow::ensure!(
-            loopback || api_key.is_some(),
+            api_key.is_some() || models.iter().all(|model| loopback(&model.endpoint)),
             "translation review API key missing"
         );
-        anyhow::ensure!(
-            !model.trim().is_empty() && model.len() <= 120,
-            "invalid translation review model"
-        );
         Ok(Self {
-            endpoint,
-            model,
+            models,
             api_key,
-            protocol: Protocol::ChatCompletions,
             client: reqwest::Client::builder()
                 .timeout(TIMEOUT)
                 .user_agent("tsz-translation-review/1.0")
@@ -108,48 +194,152 @@ impl Reviewer {
         model: String,
         key: String,
     ) -> anyhow::Result<Self> {
-        let mut reviewer = Self::new(endpoint, model, Some(key))?;
-        reviewer.protocol = Protocol::OpenCodeGoDecision;
-        Ok(reviewer)
+        Self::with_models(
+            vec![ReviewModel::new(endpoint, model, Protocol::GoDecision)?],
+            Some(key),
+        )
+    }
+
+    pub(crate) fn new_opencode_pool(
+        selection: &str,
+        key: String,
+        test_endpoint: Option<&str>,
+    ) -> anyhow::Result<Self> {
+        let mut models: Vec<ReviewModel> = Vec::new();
+        for entry in selection.split(',') {
+            let (tier, id) = entry
+                .trim()
+                .split_once(':')
+                .ok_or_else(|| anyhow::anyhow!("OpenCode translation models require tier:model"))?;
+            let (protocol, endpoint) = match tier {
+                "free-decision" if id.ends_with("-free") => {
+                    (Protocol::FreeDecision, FREE_DECISION_ENDPOINT)
+                }
+                "go-decision" => (Protocol::GoDecision, go_decision::ENDPOINT),
+                "go-chat" => (Protocol::GoChatCompletions, GO_CHAT_ENDPOINT),
+                _ => anyhow::bail!("unsupported OpenCode translation model tier"),
+            };
+            anyhow::ensure!(
+                id.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.')),
+                "invalid OpenCode translation model ID"
+            );
+            anyhow::ensure!(
+                !models
+                    .iter()
+                    .any(|model| model.id == id && model.protocol == protocol),
+                "duplicate OpenCode translation model"
+            );
+            models.push(ReviewModel::new(
+                test_endpoint.unwrap_or(endpoint),
+                id.to_owned(),
+                protocol,
+            )?);
+        }
+        // Keep the declared priority inside the paid Go tier.
+        models.sort_by_key(|model| model.protocol != Protocol::FreeDecision);
+        tracing::info!(
+            models = ?models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(),
+            "OpenCode translation model order"
+        );
+        Self::with_models(models, Some(key))
     }
 
     pub(super) async fn admit(
         &self,
         state: &AppState,
         learner: Uuid,
-    ) -> Result<SemaphorePermit<'_>, AppError> {
+    ) -> Result<ReviewAdmission<'_>, AppError> {
         let busy = || {
             AppError::unavailable(
                 ErrorCode::ServiceUnavailable,
                 "翻译判定暂时繁忙，请稍后重试",
             )
         };
+        let now = Instant::now();
+        let models: Vec<_> = self
+            .models
+            .iter()
+            .filter(|model| model.ready(now))
+            .collect();
+        if models.is_empty() {
+            return Err(busy());
+        }
         let permit = self.slots.try_acquire().map_err(|_| busy())?;
         if !reserve_review(state, learner).await {
             return Err(busy());
         }
-        Ok(permit)
+        Ok(ReviewAdmission {
+            _permit: permit,
+            models,
+        })
     }
 
     pub(super) async fn assess(
         &self,
+        admission: ReviewAdmission<'_>,
+        session: Uuid,
         example: &TranslationExample,
         answer: &str,
     ) -> Option<TranslationAssessment> {
+        let deadline = Instant::now() + TIMEOUT;
+        let ReviewAdmission { _permit, models } = admission;
+        let len = models.len();
+        for (index, model) in models.into_iter().enumerate() {
+            let mut budget = deadline.saturating_duration_since(Instant::now());
+            if budget.is_zero() {
+                break;
+            }
+            if index + 1 < len {
+                budget = budget.min(TIMEOUT_WITH_BACKUP);
+            }
+            match self
+                .assess_model(model, session, example, answer, budget)
+                .await
+            {
+                Ok(assessment) => return Some(assessment),
+                Err(error) if self.models.len() > 1 => {
+                    model.cool_down(error.cooldown());
+                    tracing::warn!(model = %model.id, ?error, "OpenCode translation model unavailable");
+                }
+                Err(_) => {}
+            }
+        }
+        None
+    }
+
+    async fn assess_model(
+        &self,
+        model: &ReviewModel,
+        session: Uuid,
+        example: &TranslationExample,
+        answer: &str,
+        budget: Duration,
+    ) -> Result<TranslationAssessment, FailedReview> {
+        let clue = example.clues.first().ok_or(FailedReview::InvalidResponse)?;
         let mut material = json!({
-            "chinese": example.clues.first()?.text,
+            "chinese": clue.text,
             "target_word": example.target_word,
             "target_forms": example.target_forms,
             "part_of_speech": example.part_of_speech,
             "sense_definition": example.sense_definition,
             "student_answer": answer
         });
-        if matches!(self.protocol, Protocol::OpenCodeGoDecision) {
+        if matches!(
+            model.protocol,
+            Protocol::GoDecision | Protocol::FreeDecision
+        ) {
             material["english_reference"] = json!(&example.reference);
             let result = self
-                .post(go_decision::request(&self.model, &material))
+                .post(
+                    model,
+                    session,
+                    go_decision::request(&model.id, &material),
+                    budget,
+                )
                 .await?;
-            return go_decision::assessment(&result, example, answer);
+            return go_decision::assessment(&result, example, answer)
+                .ok_or(FailedReview::InvalidResponse);
         }
         material["feedback_language"] = json!(
             current_locale()
@@ -157,7 +347,7 @@ impl Reviewer {
                 .as_str()
         );
         let payload = json!({
-            "model": self.model,
+            "model": model.id,
             "max_tokens": 500,
             "response_format": { "type": "json_object" },
             "messages": [
@@ -165,31 +355,60 @@ impl Reviewer {
                 { "role": "user", "content": material.to_string() }
             ]
         });
-        let data = self.post(payload).await?;
-        let envelope: Completion = serde_json::from_slice(&data).ok()?;
-        let output = &envelope.choices.first()?.message.content;
-        let review: Review = serde_json::from_str(output).ok()?;
-        Some(review.validate(example, answer))
+        let data = self.post(model, session, payload, budget).await?;
+        let envelope: Completion =
+            serde_json::from_slice(&data).map_err(|_| FailedReview::InvalidResponse)?;
+        let output = &envelope
+            .choices
+            .first()
+            .ok_or(FailedReview::InvalidResponse)?
+            .message
+            .content;
+        let review: Review =
+            serde_json::from_str(output).map_err(|_| FailedReview::InvalidResponse)?;
+        Ok(review.validate(example, answer))
     }
 
-    async fn post(&self, payload: serde_json::Value) -> Option<Vec<u8>> {
+    async fn post(
+        &self,
+        model: &ReviewModel,
+        session: Uuid,
+        payload: serde_json::Value,
+        budget: Duration,
+    ) -> Result<Vec<u8>, FailedReview> {
         let mut request = self
             .client
-            .post(self.endpoint.clone())
+            .post(model.endpoint.clone())
+            .timeout(budget)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(payload.to_string());
+        if model.protocol == Protocol::GoChatCompletions {
+            request = request.header("x-opencode-session", session.to_string());
+        }
         if let Some(key) = &self.api_key {
             request = request.bearer_auth(key);
         }
-        let mut response = request.send().await.ok()?.error_for_status().ok()?;
+        let mut response = request.send().await.map_err(|_| FailedReview::Transport)?;
+        if !response.status().is_success() {
+            let retry_after = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok()?.parse::<u64>().ok())
+                .map(Duration::from_secs);
+            return Err(FailedReview::Http(response.status(), retry_after));
+        }
         let mut data = Vec::new();
-        while let Some(chunk) = response.chunk().await.ok()? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| FailedReview::Transport)?
+        {
             if data.len() + chunk.len() > MAX_RESPONSE {
-                return None;
+                return Err(FailedReview::InvalidResponse);
             }
             data.extend_from_slice(&chunk);
         }
-        Some(data)
+        Ok(data)
     }
 }
 

@@ -59,6 +59,19 @@ impl AppState {
     }
 
     #[doc(hidden)]
+    pub fn with_opencode_translation_pool_for_test(mut self, endpoint: &str, models: &str) -> Self {
+        self.translation_reviewer = Some(Arc::new(
+            crate::learning_tasks::translation::Reviewer::new_opencode_pool(
+                models,
+                "opencode-translation-fixture-token".into(),
+                Some(endpoint),
+            )
+            .expect("valid test OpenCode translation pool"),
+        ));
+        self
+    }
+
+    #[doc(hidden)]
     pub fn with_translation_reviewer_for_test(mut self, endpoint: &str) -> Self {
         self.translation_reviewer = Some(Arc::new(
             crate::learning_tasks::translation::Reviewer::new(
