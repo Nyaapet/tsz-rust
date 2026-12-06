@@ -27,6 +27,10 @@ pub(crate) fn router() -> Router<AppState> {
             "/api/v1/me/wordlists/{wordlist_id}/follow-along",
             get(availability).post(start),
         )
+        .route(
+            "/api/v1/me/wordlists/{wordlist_id}/follow-along/entry",
+            get(entry),
+        )
         .route("/api/v1/me/follow-along-runs/{run_id}", get(run))
         .route(
             "/api/v1/me/follow-along-runs/{run_id}/questions/{question_id}/audio",
@@ -52,6 +56,17 @@ fn private<T: Serialize>(value: T) -> (HeaderMap, Json<T>) {
         HeaderValue::from_static("private, no-store"),
     );
     (headers, Json(value))
+}
+
+#[utoipa::path(get, path="/api/v1/me/wordlists/{wordlist_id}/follow-along/entry", tag="follow_along",
+    params(("wordlist_id"=Uuid, Path)), security(("bearer_auth"=[])),
+    responses((status=200, body=FollowAlongEntry), (status=400), (status=401), (status=403), (status=404), (status=409)))]
+pub(crate) async fn entry(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiPath(wordlist): ApiPath<Uuid>,
+) -> Result<(HeaderMap, Json<FollowAlongEntry>), AppError> {
+    Ok(private(service::entry(&state, &auth, wordlist).await?))
 }
 
 #[utoipa::path(get, path="/api/v1/me/wordlists/{wordlist_id}/follow-along", tag="follow_along",

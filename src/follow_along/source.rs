@@ -91,7 +91,7 @@ pub async fn list_generation(
     .map_err(AppError::internal)
 }
 
-/// Continue after the most recent completed run's last handled membership. UUIDv7 run
+/// Continue after the last handled membership, ignoring rounds finished without progress. UUIDv7 run
 /// IDs are allocated under the learner account lock in the order rounds are created.
 pub async fn resume_position(
     tx: &mut Tx<'_>,
@@ -101,14 +101,14 @@ pub async fn resume_position(
 ) -> Result<i32, AppError> {
     let position = sqlx::query_scalar(
         "SELECT i.position FROM (
-            SELECT id,public_generation FROM follow_along_runs
-            WHERE user_id=$1 AND wordlist_id=$2 AND completed ORDER BY id DESC LIMIT 1
-         ) r JOIN LATERAL (
-            SELECT entry_id,membership_id FROM follow_along_questions
-            WHERE run_id=r.id AND disposition IS NOT NULL ORDER BY position DESC LIMIT 1
-         ) q ON true
-         JOIN wordlist_items i ON i.wordlist_id=$2 AND i.entry_id=q.entry_id AND i.learning_membership_id=q.membership_id
-         WHERE r.public_generation IS NOT DISTINCT FROM $3",
+            SELECT q.entry_id,q.membership_id FROM follow_along_runs r
+            JOIN follow_along_questions q ON q.run_id=r.id
+            WHERE r.user_id=$1 AND r.wordlist_id=$2 AND r.completed
+              AND r.public_generation IS NOT DISTINCT FROM $3 AND q.disposition IS NOT NULL
+            ORDER BY r.id DESC,q.position DESC LIMIT 1
+         ) last_handled
+         JOIN wordlist_items i ON i.wordlist_id=$2 AND i.entry_id=last_handled.entry_id
+           AND i.learning_membership_id=last_handled.membership_id",
     )
     .bind(user)
     .bind(list)
