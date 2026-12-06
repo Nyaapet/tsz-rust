@@ -34,6 +34,25 @@ class HandwritingWorkerTests(unittest.TestCase):
         scores = np.eye(3)[list(indices)]
         self.assertEqual(worker.decode(scores, ["", "e", "l"]), "lle")
 
+    def test_decodes_english_letters_when_a_han_character_scores_higher(self):
+        scores = np.array([
+            [0.10, 0.85, 0.05],
+            [0.05, 0.60, 0.35],
+            [0.95, 0.02, 0.03],
+        ])
+        self.assertEqual(worker.decode(scores, ["", "厂", "F"]), "F")
+
+    def test_decodes_supported_spelling_forms(self):
+        for text in ("café", "3-D", "C++", "B&B", "It's Alice’s e-mail"):
+            with self.subTest(text=text):
+                labels = ["", *dict.fromkeys(text)]
+                indices = [index for char in text for index in (labels.index(char), 0)]
+                self.assertEqual(worker.decode(np.eye(len(labels))[indices], labels), text)
+
+    def test_returns_no_candidate_without_a_latin_letter(self):
+        scores = np.eye(4)[[1, 2, 3]]
+        self.assertEqual(worker.decode(scores, ["", "3", "-", "7"]), "")
+
     def test_worker_does_not_replace_out_of_vocabulary_text(self):
         ink = [
             stroke([(20, 10), (30, 50), (40, 10)]),
