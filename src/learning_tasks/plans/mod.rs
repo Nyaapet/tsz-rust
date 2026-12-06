@@ -3,6 +3,7 @@
 //! Main record: tsz/docs/features/task-spelling-creation/.
 pub mod dto;
 pub mod handler;
+pub(super) mod mixed_follow_along;
 mod queries;
 mod runs;
 mod source_refresh;
@@ -21,6 +22,7 @@ use uuid::Uuid;
 struct PlanMeta {
     generation_policy: String,
     choice_policy: Option<String>,
+    follow_along_mode: Option<String>,
     start_date: Option<NaiveDate>,
     end_date: Option<NaiveDate>,
 }
@@ -45,7 +47,7 @@ struct Unit {
     practice_success_days: i16,
 }
 async fn meta(tx: &mut Tx<'_>, id: Uuid) -> Result<PlanMeta, AppError> {
-    sqlx::query_as("SELECT generation_policy,choice_policy,start_date,end_date FROM learning_tasks WHERE id=$1")
+    sqlx::query_as("SELECT generation_policy,choice_policy,follow_along_mode,start_date,end_date FROM learning_tasks WHERE id=$1")
         .bind(id)
         .fetch_one(&mut **tx)
         .await
@@ -71,7 +73,26 @@ fn boundary(d: NaiveDate) -> DateTime<Utc> {
 fn digest(value: &impl serde::Serialize) -> Result<String, AppError> {
     Ok(hash(value)?.iter().map(|b| format!("{b:02x}")).collect())
 }
+pub(crate) fn mixed_follow_along_capable(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get("x-tsz-learning-capabilities")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .any(|item| item.trim() == "mixed-follow-along-v1")
+        })
+}
 fn validate(input: &PreviewLearningPlan) -> Result<(), AppError> {
+    if matches!(input.follow_along_mode, Some(FollowAlongMode::OnlyV1))
+        && (input.choice_policy.is_some()
+            || input
+                .question_type
+                .as_deref()
+                .is_some_and(|kind| kind != "spelling_zh_to_en"))
+    {
+        return Err(invalid("纯跟读任务只能选择跟读题型"));
+    }
     if input.choice_policy.as_deref().is_some_and(|p| {
         ![
             crate::question_bank::learning::STRICT_POLICY,
@@ -147,6 +168,7 @@ async fn preview_in(
         &input.wordlist_ids,
         input.question_type.as_deref(),
         input.choice_policy.as_deref(),
+        input.follow_along_mode,
     )
     .await?;
     let custom_word_count: i64 = sqlx::query_scalar(
@@ -167,7 +189,14 @@ async fn preview_in(
             .map(|n| ceil(count, i64::from(n)))
     };
     let mut reasons = vec![];
-    if count == 0 {
+    if input.follow_along_mode.is_some()
+        && !pool
+            .candidates
+            .iter()
+            .any(|c| c.answer.follow_along.is_some())
+    {
+        reasons.push("词表中没有符合当前口音的正式示范音，暂不能创建跟读任务".into());
+    } else if count == 0 {
         reasons.push(
             if crate::question_bank::learning::is_strict(input.choice_policy.as_deref())
                 && pool
@@ -390,8 +419,8 @@ pub async fn create(
     }
     let id = Uuid::now_v7();
     let s = input.schedule.as_ref();
-    sqlx::query("INSERT INTO learning_tasks(id,user_id,name,task_type,wordlist_ids,daily_question_count,ends_at,create_key,create_hash,generation_policy,start_date,end_date,question_type,choice_policy) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$13,$10,$11,$12,$14)")
- .bind(id).bind(auth.subject).bind(input.name.trim()).bind(input.task_type).bind(&input.wordlist_ids).bind(input.daily_question_count).bind(s.map(|s|boundary(s.end_date+Duration::days(1)))).bind(input.idempotency_key).bind(h).bind(s.map(|s|s.start_date)).bind(s.map(|s|s.end_date)).bind(input.question_type.as_deref().unwrap_or("spelling_zh_to_en")).bind(input.practice_mode.as_deref().unwrap_or("coverage_v1")).bind(input.choice_policy.as_deref()).execute(&mut *tx).await.map_err(AppError::internal)?;
+    sqlx::query("INSERT INTO learning_tasks(id,user_id,name,task_type,wordlist_ids,daily_question_count,ends_at,create_key,create_hash,generation_policy,start_date,end_date,question_type,choice_policy,follow_along_mode) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$13,$10,$11,$12,$14,$15)")
+ .bind(id).bind(auth.subject).bind(input.name.trim()).bind(input.task_type).bind(&input.wordlist_ids).bind(input.daily_question_count).bind(s.map(|s|boundary(s.end_date+Duration::days(1)))).bind(input.idempotency_key).bind(h).bind(s.map(|s|s.start_date)).bind(s.map(|s|s.end_date)).bind(input.question_type.as_deref().unwrap_or("spelling_zh_to_en")).bind(input.practice_mode.as_deref().unwrap_or("coverage_v1")).bind(input.choice_policy.as_deref()).bind(input.follow_along_mode.map(FollowAlongMode::as_str)).execute(&mut *tx).await.map_err(AppError::internal)?;
     if let Some((key, _)) = direct_keys {
         sqlx::query("UPDATE learning_tasks SET direct_practice_key=$2 WHERE id=$1")
             .bind(id)
@@ -449,7 +478,7 @@ pub(super) async fn require_legacy_in(
     auth: &AuthUser,
     id: Option<Uuid>,
 ) -> Result<(), AppError> {
-    let has:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM learning_tasks WHERE user_id=$1 AND ($2::uuid IS NULL OR id=$2) AND generation_policy<>'legacy_v1' AND ($2::uuid IS NOT NULL OR question_type='spelling_zh_to_en'))").bind(auth.subject).bind(id).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
+    let has:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM learning_tasks WHERE user_id=$1 AND ($2::uuid IS NULL OR id=$2) AND generation_policy<>'legacy_v1' AND ($2::uuid IS NOT NULL OR (question_type='spelling_zh_to_en' AND follow_along_mode IS NULL)))").bind(auth.subject).bind(id).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
     if has {
         return Err(conflict("任务功能已更新，请刷新页面后继续"));
     }
@@ -552,6 +581,10 @@ async fn cycle_preview_in(
         earliest = earliest.max(m.start_date.unwrap_or(day));
     }
     let req = PreviewLearningPlan {
+        follow_along_mode: m
+            .follow_along_mode
+            .as_deref()
+            .map(FollowAlongMode::from_stored),
         choice_policy: m.choice_policy.clone(),
         practice_mode: None,
         question_type: t.question_type.clone(),

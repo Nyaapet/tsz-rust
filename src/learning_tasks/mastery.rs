@@ -79,6 +79,21 @@ pub async fn record(tx: &mut Tx<'_>, q: &QuestionRow, correct: bool) -> Result<(
     sqlx::query("UPDATE learning_cycle_units SET practice_success_days=$2,practice_last_success_day=$3,practice_interval_step=$4,practice_next_day=$5,practice_last_day=$6 WHERE id=$1").bind(unit).bind(days).bind(last).bind(step).bind(due).bind(day).execute(&mut **tx).await.map_err(AppError::internal)?;
     Ok(())
 }
+/// An uncertain recognition can be tried again tomorrow without resetting prior confirmations.
+pub async fn defer_unconfirmed(tx: &mut Tx<'_>, q: &QuestionRow) -> Result<(), AppError> {
+    let unit = q
+        .cycle_unit_id
+        .ok_or_else(|| conflict("练习缺少学习目标"))?;
+    let day = business_window(now(tx).await?).0;
+    sqlx::query("UPDATE learning_cycle_units SET practice_next_day=$2::date+1,practice_last_day=$2 WHERE id=$1")
+        .bind(unit)
+        .bind(day)
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+    Ok(())
+}
+
 pub async fn retry(
     tx: &mut Tx<'_>,
     row: &RunRow,

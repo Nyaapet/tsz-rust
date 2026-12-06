@@ -1278,3 +1278,38 @@ async fn deletion_does_not_revive_a_run_from_an_older_public_generation(pool: Pg
     .await;
     assert_eq!(answered.0, 409, "{}", answered.1);
 }
+
+#[sqlx::test]
+async fn follow_along_plan_requires_an_advertised_available_client_capability(pool: PgPool) {
+    let (state, auth, list) = setup(&pool).await;
+    let (status, available) = call(
+        &state,
+        &auth,
+        "GET",
+        "/api/v1/me/learning-capabilities",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200, "{available}");
+    assert!(
+        !available["question_types"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("follow_along"))
+    );
+    let (status, body) = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        json!({
+            "task_type": "longterm",
+            "wordlist_ids": [list],
+            "daily_question_count": null,
+            "schedule": null,
+            "follow_along_mode": "only_v1"
+        }),
+    )
+    .await;
+    assert_eq!(status, 409, "{body}");
+}

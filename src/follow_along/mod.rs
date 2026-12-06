@@ -1,6 +1,6 @@
 pub(crate) mod dto;
-mod service;
-mod source;
+pub(crate) mod service;
+pub(crate) mod source;
 
 use crate::{
     api::{ApiJson, ApiPath},
@@ -42,6 +42,9 @@ pub(crate) fn router() -> Router<AppState> {
                 .layer(DefaultBodyLimit::max(MAX_WAV_BYTES))
                 .delete(cancel),
         )
+        .route("/api/v1/me/learning-runs/{run_id}/questions/{question_id}/follow-along/audio", get(task_audio))
+        .route("/api/v1/me/learning-runs/{run_id}/questions/{question_id}/follow-along/attempts/{attempt_id}",
+            put(task_assess).layer(DefaultBodyLimit::max(MAX_WAV_BYTES)).delete(task_cancel))
         .route(
             "/api/v1/me/follow-along-runs/{run_id}/advance",
             post(advance),
@@ -213,4 +216,69 @@ pub(crate) async fn finish(
     Ok(private(
         service::finish(&state, &auth, run, input.operation_id).await?,
     ))
+}
+
+#[utoipa::path(get, path="/api/v1/me/learning-runs/{run_id}/questions/{question_id}/follow-along/audio", tag="follow_along",
+    params(("run_id"=Uuid, Path), ("question_id"=Uuid, Path)), security(("bearer_auth"=[])),
+    responses((status=200, body=FollowAlongAudio), (status=400), (status=401), (status=403), (status=404), (status=409), (status=503)))]
+pub(crate) async fn task_audio(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiPath((id, question)): ApiPath<(Uuid, Uuid)>,
+) -> Result<(HeaderMap, Json<FollowAlongAudio>), AppError> {
+    use crate::learning_tasks::follow_along;
+    let (mut tx, run) = follow_along::begin_run(&state.pool, &auth, id).await?;
+    let q = follow_along::require_current(&mut tx, &auth, &run, question).await?;
+    tx.commit().await.map_err(AppError::internal)?;
+    let (url, expires_at) = crate::learning_tasks::audio::sign(&state, &q.key).await?;
+    Ok(private(FollowAlongAudio { url, expires_at }))
+}
+
+#[utoipa::path(put, path="/api/v1/me/learning-runs/{run_id}/questions/{question_id}/follow-along/attempts/{attempt_id}", tag="follow_along",
+    params(("run_id"=Uuid, Path), ("question_id"=Uuid, Path), ("attempt_id"=Uuid, Path)), security(("bearer_auth"=[])),
+    request_body(content=inline(FollowAlongWav), content_type="audio/wav", description="最多六秒的 16 kHz 单声道 PCM WAV"),
+    responses((status=200, body=FollowAlongAssessment), (status=400), (status=401), (status=403), (status=404),
+        (status=409), (status=413), (status=429, headers(("Retry-After" = u64))), (status=503)))]
+pub(crate) async fn task_assess(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiPath((run, question, attempt)): ApiPath<(Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<(HeaderMap, Json<FollowAlongAssessment>), AppError> {
+    let FollowAlongWav(wav) = FollowAlongWav::parse(&headers, body)?;
+    Ok(private(
+        service::assess_task(
+            state,
+            auth,
+            service::AttemptPath {
+                run,
+                question,
+                attempt,
+            },
+            wav,
+        )
+        .await?,
+    ))
+}
+
+#[utoipa::path(delete, path="/api/v1/me/learning-runs/{run_id}/questions/{question_id}/follow-along/attempts/{attempt_id}", tag="follow_along",
+    params(("run_id"=Uuid, Path), ("question_id"=Uuid, Path), ("attempt_id"=Uuid, Path)), security(("bearer_auth"=[])),
+    responses((status=204), (status=400), (status=401), (status=403), (status=404), (status=409)))]
+pub(crate) async fn task_cancel(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiPath((run, question, attempt)): ApiPath<(Uuid, Uuid, Uuid)>,
+) -> Result<StatusCode, AppError> {
+    service::cancel_task(
+        &state,
+        &auth,
+        service::AttemptPath {
+            run,
+            question,
+            attempt,
+        },
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
 }

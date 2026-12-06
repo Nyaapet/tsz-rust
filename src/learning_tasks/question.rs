@@ -20,6 +20,8 @@ pub const ANSWER_NORMALIZATION_VERSION: i16 = 1;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnswerSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) follow_along: Option<crate::follow_along::source::TaskPrompt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_word: Option<crate::wordlists::dto::CustomWord>,
     #[serde(default)]
     pub wordlist_fallback: bool,
@@ -234,6 +236,7 @@ fn build_with_policy(
                 let mut answer = AnswerSnapshot {
                     custom_word: None,
                     wordlist_fallback: false,
+                    follow_along: None,
                     choice: None,
                     answers: vec![],
                     keys: vec![],
@@ -347,6 +350,7 @@ pub fn custom_candidate(
         answer: AnswerSnapshot {
             custom_word: Some(word.clone()),
             wordlist_fallback: true,
+            follow_along: None,
             choice: None,
             answers: vec![answer],
             keys: vec![key],
@@ -448,6 +452,7 @@ mod tests {
         let snapshot = AnswerSnapshot {
             custom_word: None,
             wordlist_fallback: false,
+            follow_along: None,
             choice: None,
             answers: vec!["don't".into()],
             keys: vec!["don't".into()],
@@ -465,6 +470,7 @@ mod tests {
             let historical = AnswerSnapshot {
                 custom_word: None,
                 wordlist_fallback: false,
+                follow_along: None,
                 choice: None,
                 answers: vec![expected_key.into()],
                 keys: vec![expected_key.into()],

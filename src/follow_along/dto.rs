@@ -16,7 +16,7 @@ pub struct FollowAlongAvailability {
     pub eligible_count: i32,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, ToSchema)]
 pub enum FollowAlongLocale {
     #[serde(rename = "en-GB")]
     EnGb,
@@ -33,7 +33,7 @@ impl FollowAlongLocale {
     }
 }
 
-#[derive(Deserialize, Serialize, ToSchema)]
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FollowAlongMeaning {
     pub text: String,

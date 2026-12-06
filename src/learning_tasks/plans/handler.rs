@@ -10,11 +10,32 @@ use axum::{
     routing::{get, post},
 };
 fn present(mut plan: LearningPlan, headers: &HeaderMap) -> LearningPlan {
-    if !crate::question_bank::learning::practice_config_capable(headers) {
+    if !crate::question_bank::learning::practice_config_capable(headers)
+        && !mixed_follow_along_capable(headers)
+    {
         plan.question_types = None;
     }
     plan
 }
+fn require_follow_along(
+    state: &AppState,
+    headers: &HeaderMap,
+    mode: Option<FollowAlongMode>,
+) -> Result<(), AppError> {
+    if mode.is_some() {
+        if !mixed_follow_along_capable(headers) {
+            return Err(conflict("请更新客户端后创建跟读任务"));
+        }
+        if state.follow_along_speech.is_none() {
+            return Err(AppError::unavailable(
+                crate::error::ErrorCode::SpeechProviderUnavailable,
+                "语音评测暂不可用",
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/me/learning-plans/preview", post(preview))
@@ -34,13 +55,14 @@ pub fn router() -> Router<AppState> {
             get(cycles).post(cycle_create),
         )
 }
-#[utoipa::path(post,path="/api/v1/me/learning-plans/preview",tag="learning_plans",security(("bearer_auth"=[])),request_body=PreviewLearningPlan,responses((status=200,description="学习计划",body=LearningPlanPreview),(status=400,description="参数无效"),(status=401,description="会话失效"),(status=403,description="需要学生资格"),(status=404,description="资源不存在"),(status=409,description="版本、来源、预览或请求键冲突"),(status=422,description="JSON不符合契约")))]
+#[utoipa::path(post,path="/api/v1/me/learning-plans/preview",tag="learning_plans",security(("bearer_auth"=[])),request_body=PreviewLearningPlan,responses((status=200,description="学习计划",body=LearningPlanPreview),(status=400,description="参数无效"),(status=401,description="会话失效"),(status=403,description="需要学生资格"),(status=404,description="资源不存在"),(status=409,description="版本、来源、预览或请求键冲突"),(status=422,description="JSON不符合契约"),(status=503,description="跟读评测暂不可用")))]
 pub async fn preview(
     State(state): State<AppState>,
     auth: AuthUser,
     headers: HeaderMap,
     ApiJson(input): ApiJson<PreviewLearningPlan>,
 ) -> Result<Json<LearningPlanPreview>, AppError> {
+    require_follow_along(&state, &headers, input.follow_along_mode)?;
     crate::question_bank::learning::require_strict(&headers, input.choice_policy.as_deref())?;
     crate::question_bank::learning::require_capability(&headers, input.question_type.as_deref())?;
     crate::question_bank::learning::require_wordlist_capability(
@@ -51,7 +73,7 @@ pub async fn preview(
     super::super::handwriting::require_service(&state, input.question_type.as_deref())?;
     Ok(Json(super::preview(&state.pool, &auth, input).await?))
 }
-#[utoipa::path(post,path="/api/v1/me/learning-plans",tag="learning_plans",security(("bearer_auth"=[])),request_body=CreateLearningPlan,responses((status=200,description="学习计划",body=LearningPlan),(status=400,description="参数无效"),(status=401,description="会话失效"),(status=403,description="需要学生资格"),(status=404,description="资源不存在"),(status=409,description="版本、来源、预览或请求键冲突"),(status=422,description="JSON不符合契约")))]
+#[utoipa::path(post,path="/api/v1/me/learning-plans",tag="learning_plans",security(("bearer_auth"=[])),request_body=CreateLearningPlan,responses((status=200,description="学习计划",body=LearningPlan),(status=400,description="参数无效"),(status=401,description="会话失效"),(status=403,description="需要学生资格"),(status=404,description="资源不存在"),(status=409,description="版本、来源、预览或请求键冲突"),(status=422,description="JSON不符合契约"),(status=503,description="跟读评测暂不可用")))]
 pub async fn create(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -63,6 +85,7 @@ pub async fn create(
             "请更新客户端后使用词表续练",
         ));
     }
+    require_follow_along(&state, &headers, input.follow_along_mode)?;
     crate::question_bank::learning::require_strict(&headers, input.choice_policy.as_deref())?;
     crate::question_bank::learning::require_capability(&headers, input.question_type.as_deref())?;
     crate::question_bank::learning::require_wordlist_capability(
@@ -113,6 +136,7 @@ pub async fn list(
         &unsupported,
         super::super::mastery::capable(&headers),
         choice::practice_config_capable(&headers),
+        mixed_follow_along_capable(&headers),
     )
     .await?;
     page.items = page

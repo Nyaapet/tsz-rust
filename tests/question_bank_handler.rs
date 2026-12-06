@@ -3481,3 +3481,100 @@ async fn mixed_open_fallback_records_eligible_spelling_memory_only(pool: PgPool)
     .unwrap();
     assert_eq!(events, 1);
 }
+
+#[sqlx::test]
+async fn a_learning_plan_with_follow_along_presents_all_selected_question_types(pool: PgPool) {
+    let mut f = fixture(&pool).await;
+    let targets = f.entries[..3].to_vec();
+    fixture_list(&mut f, &targets).await;
+    let actor = wordlists_support::admin(&pool).await;
+    let asset = Uuid::now_v7();
+    let object_key = format!("fixtures/{asset}.mp3");
+    sqlx::query("INSERT INTO lexicon.audio_assets(id,object_key,source_key,content_type,size_bytes,locale,gender,original_name,created_by_admin_id) VALUES($1,$2,$2,'audio/mpeg',3,'en-GB','female','fixture.mp3',$3)")
+        .bind(asset).bind(object_key).bind(actor).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO lexicon_next.audio_asset_references(entry_id,asset_id) VALUES($1,$2)")
+        .bind(targets[0])
+        .bind(asset)
+        .execute(&pool)
+        .await
+        .unwrap();
+    wordlists_support::next::republish(&pool, targets[0], |draft| {
+        draft["form_editor"]["contents"][0]["regional_variants"]["uk"]["pronunciations"][0]
+            ["audio_assets"] = json!([{"id":asset,"locale":"en-GB","gender":"female",
+                "content_type":"audio/mpeg","size_bytes":3,"duration_ms":null,
+                "original_name":"fixture.mp3","created_at":"2026-12-06T00:00:00Z"}]);
+    })
+    .await;
+    let config = tsz_rust::speech::AzureSpeechConfig::from_pairs([
+        ("AZURE_SPEECH_ENABLED".into(), "true".into()),
+        ("AZURE_SPEECH_KEY".into(), "unused-in-plan-tests".into()),
+        ("AZURE_SPEECH_REGION".into(), "eastus".into()),
+    ])
+    .unwrap()
+    .unwrap();
+    f.state.follow_along_speech = Some(std::sync::Arc::new(config.build_follow_along().unwrap()));
+
+    let caps = format!("{ACTIVE_CHOICE_CAPS},mixed-follow-along-v1");
+    let mut input = json!({
+        "question_type":"choice_en_to_zh","choice_policy":"mixed_tiered_v1",
+        "follow_along_mode":"mixed_v1","practice_mode":"mastery_v1",
+        "task_type":"daily","wordlist_ids":[f.list],"daily_question_count":3,"schedule":null
+    });
+    let preview = call_with_capabilities(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        input.clone(),
+        &caps,
+    )
+    .await;
+    assert_eq!(preview.0, 200, "{}", preview.1);
+    assert_eq!(preview.1["can_create"], true, "{}", preview.1);
+    input["name"] = json!("每日混合任务");
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    input["preview_fingerprint"] = preview.1["preview_fingerprint"].clone();
+    let created =
+        call_with_capabilities(&f, "POST", "/api/v1/me/learning-plans", input, &caps).await;
+    assert_eq!(created.0, 200, "{}", created.1);
+    let plan = created.1;
+    assert_eq!(
+        plan["question_types"],
+        json!(["spelling_zh_to_en", "choice_en_to_zh", "follow_along"])
+    );
+    let task = &plan["task"];
+    let task_path = format!("/api/v1/me/learning-plans/{}", task["id"].as_str().unwrap());
+    let unsupported =
+        call_with_capabilities(&f, "GET", &task_path, Value::Null, ACTIVE_CHOICE_CAPS).await;
+    assert_eq!(unsupported.0, 404, "{}", unsupported.1);
+    let legacy_page = call_with_capabilities(
+        &f,
+        "GET",
+        "/api/v1/me/learning-plans",
+        Value::Null,
+        ACTIVE_CHOICE_CAPS,
+    )
+    .await;
+    assert_eq!(legacy_page.1["items"], json!([]));
+    let run = call_with_capabilities(
+        &f, "POST", &format!("{task_path}/runs"),
+        json!({"idempotency_key":Uuid::now_v7(),"expected_revision":task["revision"],"after_run_id":null}),
+        &caps,
+    ).await;
+    assert_eq!(run.0, 200, "{}", run.1);
+    let (_, page) = call_with_capabilities(
+        &f,
+        "GET",
+        &format!(
+            "/api/v1/me/learning-runs/{}/questions",
+            run.1["id"].as_str().unwrap()
+        ),
+        Value::Null,
+        &caps,
+    )
+    .await;
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3, "{page}");
+    assert_eq!(items[0]["follow_along"]["word"], "apple");
+    assert!(items[1]["meaning_choice"]["options"].is_array(), "{page}");
+    assert_eq!(items[2]["prompt"]["definition"], "橙子");
+}
