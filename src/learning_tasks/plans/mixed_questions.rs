@@ -95,10 +95,21 @@ impl Slot {
     }
 }
 
-fn interleave(mut slots: Vec<Option<Slot>>, kinds: &[Kind]) -> Vec<Candidate> {
+fn interleave(slots: Vec<Slot>, kinds: &[Kind]) -> Vec<Candidate> {
+    let mut seen = HashSet::new();
+    if kinds == [Kind::Translation] {
+        // With one kind, the only priority is a first question for each entry.
+        let (mut first, repeats): (Vec<_>, Vec<_>) = slots
+            .into_iter()
+            .filter_map(|slot| slot.translation)
+            .partition(|candidate| candidate.entry_id.is_none_or(|id| seen.insert(id)));
+        first.extend(repeats);
+        return first;
+    }
+
+    let mut slots: Vec<_> = slots.into_iter().map(Some).collect();
     let mut chosen = Vec::with_capacity(slots.len());
     let mut followed = HashSet::new();
-    let mut seen = HashSet::new();
     loop {
         let before = chosen.len();
         for &kind in kinds {
@@ -148,7 +159,7 @@ pub(in crate::learning_tasks) async fn pool(
 ) -> Result<CandidatePool, AppError> {
     let (mut result, slots, kinds) =
         available_slots(tx, access, context, question_type, policy, extra).await?;
-    result.candidates = interleave(slots.into_iter().map(Some).collect(), &kinds);
+    result.candidates = interleave(slots, &kinds);
     if result.choice_preview.is_some() {
         // A target assigned to follow-along is part of the plan's usable scope.
         service::strict_choice_preview(&mut result, access, context)?;
