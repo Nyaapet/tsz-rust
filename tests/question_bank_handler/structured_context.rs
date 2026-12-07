@@ -140,6 +140,48 @@ async fn another_sense_of_a_contrast_target_cannot_use_semantic_fallback(pool: P
 }
 
 #[sqlx::test]
+async fn another_source_cannot_lend_unreviewed_contrasts_to_this_question(pool: PgPool) {
+    let f = fixture(&pool).await;
+    structured_cricket_list(&pool, &f).await;
+    let lookup = |word: &'static str| {
+        let pool = &pool;
+        async move {
+            sqlx::query_as::<_, (Uuid, Uuid, Uuid)>(
+                "SELECT e.id,(p.snapshot#>>'{draft,senses,0,id}')::uuid,p.id
+                 FROM lexicon_next.entries e JOIN learning_source.current_publications c ON c.entry_id=e.id
+                 JOIN lexicon_next.publications p ON p.id=c.publication_id WHERE e.headword=$1",
+            ).bind(word).fetch_one(pool).await.unwrap()
+        }
+    };
+    let (cricket, _, _) = lookup("cricket").await;
+    let (tennis, tennis_sense, tennis_publication) = lookup("tennis").await;
+    let (beetle, beetle_sense, beetle_publication) = lookup("beetle").await;
+    let helper = wordlists_support::next::reviewed_entry(&pool, "helper", &["辅助事物"]).await;
+    wordlists_support::next::republish(&pool, helper, |draft| {
+        draft["senses"][0]["relations"] = json!([
+            {"id":Uuid::now_v7(),"relation":"contrast","target_word_id":tennis,"target_sense_id":tennis_sense,"target_publication_id":tennis_publication,"score":"100"},
+            {"id":Uuid::now_v7(),"relation":"contrast","target_word_id":beetle,"target_sense_id":beetle_sense,"target_publication_id":beetle_publication,"score":"100"}
+        ]);
+    }).await;
+    let (status, list) = call(
+        &f,
+        "POST",
+        "/api/v1/me/wordlists",
+        wordlists_support::create_body(&[cricket, helper]),
+    )
+    .await;
+    assert_eq!(status, 200, "{list}");
+    let preview = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        strict_multi_select(list["id"].clone()),
+    )
+    .await;
+    assert_eq!(preview["eligible_count"], 0, "{preview}");
+}
+
+#[sqlx::test]
 async fn reviewed_contrasts_supply_wrong_options_for_every_correct_sense(pool: PgPool) {
     let f = fixture(&pool).await;
     let list = structured_cricket_list(&pool, &f).await;

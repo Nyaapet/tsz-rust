@@ -274,7 +274,7 @@ fn wrong_quality(
                 row.relation == "contrast" && row.target_word_id == Some(c.source.entry_id)
             })
     };
-    let has_contrast = contrasts().next().is_some();
+    let has_contrast = catalog.contrast_entries.contains(&c.source.entry_id);
     if has_contrast
         && (!contrasts().any(|row| row.target_sense_id == Some(c.source.sense_id))
             || catalog.contrast_publications.get(&(

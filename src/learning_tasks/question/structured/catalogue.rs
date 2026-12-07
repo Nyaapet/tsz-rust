@@ -14,6 +14,7 @@ pub(super) struct Catalogue {
     pub positive_semantics: CandidateSemantics,
     pub distractor_semantics: CandidateSemantics,
     pub contrast_publications: HashMap<(Uuid, Uuid, Uuid), Uuid>,
+    pub contrast_entries: HashSet<Uuid>,
     equivalents: HashMap<(Uuid, Uuid), Vec<String>>,
     synonyms: HashMap<Uuid, (HashSet<Uuid>, HashSet<String>)>,
     spelling: Vec<Rival>,
@@ -174,14 +175,13 @@ impl Catalogue {
             .values()
             .map(|m| m.publication)
             .collect::<BTreeSet<_>>();
-        let has_contrasts = multi
-            && materials.values().any(|material| {
-                material
-                    .sense
-                    .relations
-                    .iter()
-                    .any(|row| row.relation == "contrast")
-            });
+        let contrast_entries: HashSet<_> = materials
+            .values()
+            .flat_map(|material| &material.sense.relations)
+            .filter(|row| row.relation == "contrast")
+            .filter_map(|row| row.target_word_id)
+            .collect();
+        let has_contrasts = multi && !contrast_entries.is_empty();
         let contrast_versions: Vec<(Uuid, Uuid, Uuid, Uuid)> = if has_contrasts {
             sqlx::query_as(
             "SELECT p.id, (t->>'entry_id')::uuid, (t->>'sense_id')::uuid, (t->>'publication_id')::uuid
@@ -373,6 +373,7 @@ impl Catalogue {
             sub_pos_names,
             equivalents,
             contrast_publications,
+            contrast_entries,
             positive_semantics,
             distractor_semantics: CandidateSemantics::default(),
             synonyms: HashMap::new(),
