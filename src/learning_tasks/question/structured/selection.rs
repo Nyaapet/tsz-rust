@@ -263,6 +263,28 @@ fn wrong_quality(
     c: &QuestionCandidate,
 ) -> Option<u16> {
     let c_ev = &catalog.distractor_semantics.evidence[&c.accepted_spellings];
+    let contrasts = || {
+        m.content
+            .meanings
+            .pos
+            .iter()
+            .flat_map(|pos| &pos.senses)
+            .flat_map(|sense| &sense.relations)
+            .filter(|row| {
+                row.relation == "contrast" && row.target_word_id == Some(c.source.entry_id)
+            })
+    };
+    let has_contrast = catalog.contrast_entries.contains(&c.source.entry_id);
+    if has_contrast
+        && (!contrasts().any(|row| row.target_sense_id == Some(c.source.sense_id))
+            || catalog.contrast_publications.get(&(
+                m.publication,
+                c.source.entry_id,
+                c.source.sense_id,
+            )) != Some(&c.source.publication_id))
+    {
+        return None;
+    }
     let mut best = 0;
     let mut all_curated = true;
     let mut all_aligned = true;
@@ -271,17 +293,19 @@ fn wrong_quality(
             return None;
         }
         let a_ev = &catalog.positive_semantics.evidence[&a.accepted_spellings];
-        let curated = m
-            .meanings
-            .senses
-            .iter()
-            .find(|s| s.id == a.source.sense_id)
-            .is_some_and(|s| {
-                s.relations.iter().any(|r| {
-                    r.relation == "antonym"
-                        && r.bound_target() == Some((c.source.entry_id, c.source.sense_id))
-                })
-            });
+        let sense = m.meanings.senses.iter().find(|s| s.id == a.source.sense_id);
+        let curated = sense.is_some_and(|s| {
+            s.relations.iter().any(|r| {
+                r.bound_target() == Some((c.source.entry_id, c.source.sense_id))
+                    && (r.relation == "antonym"
+                        || (r.relation == "contrast"
+                            && catalog.contrast_publications.get(&(
+                                m.publication,
+                                c.source.entry_id,
+                                c.source.sense_id,
+                            )) == Some(&c.source.publication_id)))
+            })
+        });
         all_curated &= curated;
         if a_ev.complete
             && c_ev.complete
@@ -297,7 +321,9 @@ fn wrong_quality(
             best = best.max(ctx.quality(a, other, c).unwrap_or(0));
         }
     }
-    if all_curated {
+    if has_contrast && !all_curated {
+        None
+    } else if all_curated {
         Some(200)
     } else {
         (all_aligned && best > 0).then_some(best)

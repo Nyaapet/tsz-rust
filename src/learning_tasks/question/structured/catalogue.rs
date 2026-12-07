@@ -13,6 +13,8 @@ pub(super) struct Catalogue {
     pub local: HashSet<Uuid>,
     pub positive_semantics: CandidateSemantics,
     pub distractor_semantics: CandidateSemantics,
+    pub contrast_publications: HashMap<(Uuid, Uuid, Uuid), Uuid>,
+    pub contrast_entries: HashSet<Uuid>,
     equivalents: HashMap<(Uuid, Uuid), Vec<String>>,
     synonyms: HashMap<Uuid, (HashSet<Uuid>, HashSet<String>)>,
     spelling: Vec<Rival>,
@@ -173,6 +175,31 @@ impl Catalogue {
             .values()
             .map(|m| m.publication)
             .collect::<BTreeSet<_>>();
+        let contrast_entries: HashSet<_> = materials
+            .values()
+            .flat_map(|material| &material.sense.relations)
+            .filter(|row| row.relation == "contrast")
+            .filter_map(|row| row.target_word_id)
+            .collect();
+        let has_contrasts = multi && !contrast_entries.is_empty();
+        let contrast_versions: Vec<(Uuid, Uuid, Uuid, Uuid)> = if has_contrasts {
+            sqlx::query_as(
+            "SELECT p.id, (t->>'entry_id')::uuid, (t->>'sense_id')::uuid, (t->>'publication_id')::uuid
+             FROM lexicon_next.publications p
+             CROSS JOIN LATERAL jsonb_array_elements(COALESCE(p.snapshot->'relation_targets', '[]'::jsonb)) t
+             WHERE p.id=ANY($1)",
+        )
+        .bind(publications.iter().copied().collect::<Vec<_>>())
+        .fetch_all(&mut **tx)
+        .await
+            .map_err(AppError::internal)?
+        } else {
+            Vec::new()
+        };
+        let contrast_publications = contrast_versions
+            .into_iter()
+            .map(|(source, entry, sense, version)| ((source, entry, sense), version))
+            .collect();
         let mut equivalents =
             sense_equivalents(tx, &publications.iter().copied().collect::<Vec<_>>()).await?;
         glosses.extend(equivalents.values().flatten().map(|s| key_v1(s)));
@@ -345,6 +372,8 @@ impl Catalogue {
             spelling,
             sub_pos_names,
             equivalents,
+            contrast_publications,
+            contrast_entries,
             positive_semantics,
             distractor_semantics: CandidateSemantics::default(),
             synonyms: HashMap::new(),

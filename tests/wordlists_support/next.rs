@@ -56,6 +56,7 @@ pub async fn command(
         "sentence-drafts",
         "equivalents",
         "relations",
+        "contrasts",
         "publications",
         "levels",
         "grammar-form-links",

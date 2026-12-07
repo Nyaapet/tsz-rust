@@ -127,6 +127,30 @@ pub struct NextEquivalentScore {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+pub struct NextWordRelation {
+    pub id: Uuid,
+    pub relation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub target_word_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub target_sense_id: Option<Uuid>,
+    /// Published target version explicitly reviewed for a contrast relation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub target_publication_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub pending_target_headword: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, max_length = 5000)]
+    pub pending_target_gloss: Option<String>,
+    pub score: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct NextSense {
     /// Omission preserves saved links. An empty array clears them.
     #[serde(
@@ -142,7 +166,7 @@ pub struct NextSense {
         deserialize_with = "non_null_relations"
     )]
     #[schema(nullable = false)]
-    pub relations: Option<Vec<crate::lexicon::dto::WordRelationWritableV3>>,
+    pub relations: Option<Vec<NextWordRelation>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -411,6 +435,9 @@ pub struct NextCapabilities {
     pub relations: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
+    pub contrast_relations: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub sentence_details: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -526,7 +553,7 @@ pub struct NextSenseView {
     pub component_usages: Option<Vec<NextPhraseComponentUsage>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
-    pub relations: Option<Vec<crate::lexicon::dto::WordRelationWritableV3>>,
+    pub relations: Option<Vec<NextWordRelation>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub sentence_ids: Option<Vec<Uuid>>,
@@ -669,6 +696,6 @@ fn definition_unbound_schema() -> utoipa::openapi::schema::Object {
 
 fn non_null_relations<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<Vec<crate::lexicon::dto::WordRelationWritableV3>>, D::Error> {
+) -> Result<Option<Vec<NextWordRelation>>, D::Error> {
     Vec::deserialize(deserializer).map(Some)
 }
