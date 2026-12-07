@@ -8,6 +8,317 @@ fn strict_multi_select(list: Value) -> Value {
     })
 }
 
+fn retain_primary_form(draft: &mut Value) {
+    let editor = &mut draft["form_editor"];
+    editor["contents"].as_array_mut().unwrap().truncate(1);
+    editor["pos"][0]["forms"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(1);
+    editor["pos"][0]["form_groups"][0]["members"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(1);
+}
+
+#[sqlx::test]
+async fn multi_select_can_use_a_safe_single_alternative_from_a_form_list(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let list = structured_cricket_list(&pool, &f).await;
+    let cricket: Uuid =
+        sqlx::query_scalar("SELECT id FROM lexicon_next.entries WHERE headword='cricket'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let targets: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "SELECT e.id,(p.snapshot#>>'{draft,senses,0,id}')::uuid,p.id
+         FROM lexicon_next.entries e JOIN learning_source.current_publications c ON c.entry_id=e.id
+         JOIN lexicon_next.publications p ON p.id=c.publication_id
+         WHERE e.headword IN ('tennis','beetle') ORDER BY e.headword",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(targets.len(), 2);
+    let mut plural = wordlists_support::next::form_editor("crickets", "crickets");
+    let mut form = plural["pos"][0]["forms"][0].take();
+    form["form_type"] = json!("plural");
+    let form_id = form["id"].clone();
+    wordlists_support::next::republish(&pool, cricket, |draft| {
+        draft["grammar_structures"][0]["variants"][0]["content"]["text"] =
+            json!("a cricket / crickets");
+        for sense in draft["senses"].as_array_mut().unwrap() {
+            sense["relations"] =
+                json!(targets.iter().map(|(entry, sense, publication)| json!({
+                "id":Uuid::now_v7(),"relation":"contrast","target_word_id":entry,
+                "target_sense_id":sense,"target_publication_id":publication,"score":"100"
+            })).collect::<Vec<_>>());
+        }
+        let editor = &mut draft["form_editor"];
+        editor["contents"]
+            .as_array_mut()
+            .unwrap()
+            .push(plural["contents"][0].take());
+        editor["pos"][0]["forms"].as_array_mut().unwrap().push(form);
+        editor["pos"][0]["form_groups"][0]["members"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":Uuid::now_v7(),"form_id":form_id}));
+    })
+    .await;
+    let mut input = strict_multi_select(list.clone());
+    let preview = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        input.clone(),
+    )
+    .await;
+    assert_eq!(preview["eligible_count"], 2, "{preview}");
+    input["name"] = json!("词形列表多选");
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    input["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    let plan = structured_request(&f, "POST", "/api/v1/me/learning-plans", input).await;
+    let run = structured_request(
+        &f,
+        "POST",
+        &format!(
+            "/api/v1/me/learning-plans/{}/runs",
+            plan["task"]["id"].as_str().unwrap()
+        ),
+        learning_tasks_support::start_body(None),
+    )
+    .await;
+    let questions = structured_request(
+        &f,
+        "GET",
+        &format!(
+            "/api/v1/me/learning-runs/{}/questions",
+            run["id"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        questions["items"][0]["multi_select"]["text"], "a cricket",
+        "{questions}"
+    );
+    let question = &questions["items"][0];
+    let selected: Vec<_> = question["multi_select"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| matches!(o["definition"].as_str(), Some("板球" | "蟋蟀")))
+        .map(|o| o["option_id"].clone())
+        .collect();
+    assert_eq!(selected.len(), 2, "{question}");
+    let receipt = structured_request(&f,"POST",&learning_tasks_support::answer_path(&run),
+        json!({"idempotency_key":Uuid::now_v7(),"question_id":question["id"],"selected_option_ids":selected})).await;
+    assert_eq!(receipt["is_correct"], true, "{receipt}");
+    let reread = structured_request(
+        &f,
+        "GET",
+        &format!(
+            "/api/v1/me/learning-runs/{}/questions",
+            run["id"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(reread["items"][0]["answered"], true, "{reread}");
+
+    // A slash is not by itself evidence that every alternative means the same word.
+    wordlists_support::next::republish(&pool, cricket, |draft| {
+        draft["grammar_structures"][0]["variants"][0]["content"]["text"] =
+            json!("a cricket / a bat");
+    })
+    .await;
+    let unsafe_preview = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        strict_multi_select(list),
+    )
+    .await;
+    assert_eq!(unsafe_preview["eligible_count"], 0, "{unsafe_preview}");
+}
+
+#[sqlx::test]
+async fn single_choice_can_align_a_published_sense_using_its_own_translation(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let pear =
+        wordlists_support::next::reviewed_entry_with_draft(&pool, "pear", &["梨"], None, |draft| {
+            draft["senses"][0]["definitions"][0]["text"] = json!("梨树所结的果实");
+        })
+        .await;
+    sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator) SELECT id,'pear','pear','noun',$1,'owned-fixture' FROM dictionary.datasets WHERE status='active'")
+        .bind(json!([{"glosses":["sweet fruit of a pear tree"],"hypernyms":[{"word":"fruit"}],"translations":[{"code":"zh","word":"梨"}]}]))
+        .execute(&pool).await.unwrap();
+    let (status, list) = call(
+        &f,
+        "POST",
+        "/api/v1/me/wordlists",
+        wordlists_support::create_body(&[pear]),
+    )
+    .await;
+    assert_eq!(status, 200, "{list}");
+    let preview=structured_request(&f,"POST","/api/v1/me/learning-plans/preview",json!({
+        "task_type":"longterm","wordlist_ids":[list["id"]],"daily_question_count":null,"schedule":null,
+        "question_type":"choice_en_to_zh","choice_policy":"strict_tiered_v1"
+    })).await;
+    assert_eq!(preview["eligible_count"], 1, "{preview}");
+}
+
+#[sqlx::test]
+async fn single_choice_does_not_borrow_another_senses_translation(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let pear = wordlists_support::next::reviewed_entry_with_draft(
+        &pool,
+        "pear",
+        &["果实", "梨"],
+        None,
+        |draft| {
+            draft["senses"][0]["definitions"][0]["text"] = json!("树木结出的可食果实");
+            draft["senses"][1]["definitions"][0]["text"] = json!("另一个义项的说明");
+        },
+    )
+    .await;
+    sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator) SELECT id,'pear','pear','noun',$1,'owned-fixture' FROM dictionary.datasets WHERE status='active'")
+        .bind(json!([{"glosses":["sweet fruit of a pear tree"],"hypernyms":[{"word":"fruit"}],"translations":[{"code":"zh","word":"梨"}]}]))
+        .execute(&pool).await.unwrap();
+    let (status, list) = call(
+        &f,
+        "POST",
+        "/api/v1/me/wordlists",
+        wordlists_support::create_body(&[pear]),
+    )
+    .await;
+    assert_eq!(status, 200, "{list}");
+    let preview=structured_request(&f,"POST","/api/v1/me/learning-plans/preview",json!({"task_type":"longterm","wordlist_ids":[list["id"]],"daily_question_count":null,"schedule":null,"question_type":"choice_en_to_zh","choice_policy":"strict_tiered_v1"})).await;
+    assert!(
+        preview["choice"]["unavailable_items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["definition"] == "树木结出的可食果实"
+                && item["reason"] == "target_unaligned"),
+        "{preview}"
+    );
+}
+
+#[sqlx::test]
+async fn single_choice_rejects_ambiguous_dictionary_sense_matches(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let pear =
+        wordlists_support::next::reviewed_entry_with_draft(&pool, "pear", &["梨"], None, |draft| {
+            draft["senses"][0]["definitions"][0]["text"] = json!("梨树结出的果实");
+        })
+        .await;
+    sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator) SELECT id,'pear','pear','noun',$1,'owned-fixture' FROM dictionary.datasets WHERE status='active'")
+        .bind(json!([
+            {"glosses":["sweet fruit"],"hypernyms":[{"word":"fruit"}],"translations":[{"code":"zh","word":"梨"}]},
+            {"glosses":["a pear tree"],"hypernyms":[{"word":"tree"}],"translations":[{"code":"zh","word":"梨"}]}
+        ])).execute(&pool).await.unwrap();
+    let (status, list) = call(
+        &f,
+        "POST",
+        "/api/v1/me/wordlists",
+        wordlists_support::create_body(&[pear]),
+    )
+    .await;
+    assert_eq!(status, 200, "{list}");
+    let preview=structured_request(&f,"POST","/api/v1/me/learning-plans/preview",json!({"task_type":"longterm","wordlist_ids":[list["id"]],"daily_question_count":null,"schedule":null,"question_type":"choice_en_to_zh","choice_policy":"strict_tiered_v1"})).await;
+    assert_eq!(preview["eligible_count"], 0, "{preview}");
+    assert_eq!(
+        preview["choice"]["unavailable_items"][0]["reason"],
+        "target_unaligned"
+    );
+}
+
+#[sqlx::test]
+async fn single_choice_aligns_distractors_using_their_own_translations(pool: PgPool) {
+    let f = fixture(&pool).await;
+    wordlists_support::next::republish(&pool, f.entries[1], |draft| {
+        retain_primary_form(draft);
+        draft["senses"][0]["definitions"][0]["text"] = json!("弯曲的黄色热带水果");
+    })
+    .await;
+    let preview = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        json!({
+            "task_type":"longterm", "wordlist_ids":[f.list], "daily_question_count":null,
+            "schedule":null, "question_type":"choice_en_to_zh", "choice_policy":"strict_tiered_v1"
+        }),
+    )
+    .await;
+    assert_eq!(preview["eligible_count"], 1, "{preview}");
+}
+
+#[sqlx::test]
+async fn single_choice_rejects_distractors_that_share_approved_translations(pool: PgPool) {
+    let f = fixture(&pool).await;
+    wordlists_support::next::republish(&pool, f.entries[1], |draft| {
+        retain_primary_form(draft);
+        draft["senses"][0]["definitions"][0]["text"] = json!("弯曲的黄色热带水果");
+        draft["senses"][0]["equivalents"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id":Uuid::now_v7(), "locale":"zh-Hans", "text":"苹果"
+            }));
+    })
+    .await;
+    let preview = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        json!({
+            "task_type":"longterm", "wordlist_ids":[f.list], "daily_question_count":null,
+            "schedule":null, "question_type":"choice_en_to_zh", "choice_policy":"strict_tiered_v1"
+        }),
+    )
+    .await;
+    assert_eq!(preview["eligible_count"], 0, "{preview}");
+
+    // A collision between two wrong options also makes the choice ambiguous.
+    wordlists_support::next::republish(&pool, f.entries[1], |draft| {
+        draft["senses"][0]["equivalents"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|e| e["text"] != "苹果");
+        draft["senses"][0]["equivalents"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id":Uuid::now_v7(), "locale":"zh-Hans", "text":"水果"
+            }));
+    })
+    .await;
+    wordlists_support::next::republish(&pool, f.entries[2], |draft| {
+        retain_primary_form(draft);
+        draft["senses"][0]["equivalents"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id":Uuid::now_v7(), "locale":"zh-Hans", "text":"水果"
+            }));
+    })
+    .await;
+    let collision = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        json!({
+            "task_type":"longterm", "wordlist_ids":[f.list], "daily_question_count":null,
+            "schedule":null, "question_type":"choice_en_to_zh", "choice_policy":"strict_tiered_v1"
+        }),
+    )
+    .await;
+    assert_eq!(collision["eligible_count"], 0, "{collision}");
+}
+
 #[sqlx::test]
 async fn partial_contrast_review_cannot_use_contextual_fallback(pool: PgPool) {
     let f = fixture(&pool).await;

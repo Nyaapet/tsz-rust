@@ -340,6 +340,95 @@ async fn equipped(pool: &PgPool) -> (AppState, AuthUser, Uuid, [Uuid; 3], [Strin
     )
 }
 
+#[sqlx::test]
+async fn published_short_phrase_with_matching_demo_is_available_in_both_follow_along_paths(
+    pool: PgPool,
+) {
+    let (state, learner, list, _, _) = equipped(&pool).await;
+    let store = state
+        .object_storage
+        .get(&StorageSpace::parse("audio").unwrap())
+        .unwrap();
+    let phrase = wordlists_support::next::entry(&pool, "seed coat").await;
+    let missing_audio = wordlists_support::next::entry(&pool, "pollen grain").await;
+    sqlx::query("UPDATE lexicon_next.entries SET kind='phrase' WHERE id=ANY($1)")
+        .bind([phrase, missing_audio])
+        .execute(&pool)
+        .await
+        .unwrap();
+    with_demo(&pool, &*store, phrase, "en-GB", "uk").await;
+    wordlists_support::next::review(&pool, phrase, true).await;
+    sqlx::query("DELETE FROM wordlist_items WHERE wordlist_id=$1")
+        .bind(list)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO wordlist_items(wordlist_id,entry_id,position) VALUES($1,$2,0),($1,$3,1)",
+    )
+    .bind(list)
+    .bind(phrase)
+    .bind(missing_audio)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let path = format!("/api/v1/me/wordlists/{list}/follow-along");
+    let (status, availability) = call(&state, &learner, "GET", &path, Value::Null).await;
+    assert_eq!(status, 200, "{availability}");
+    assert_eq!(availability["eligible_count"], 1, "{availability}");
+    let (status, run) = call(
+        &state,
+        &learner,
+        "POST",
+        &path,
+        json!({"operation_id":Uuid::now_v7()}),
+    )
+    .await;
+    assert_eq!(status, 200, "{run}");
+    assert_eq!(run["current_question"]["word"], "seed coat");
+
+    let plans = "/api/v1/me/learning-plans";
+    let input = json!({"follow_along_mode":"only_v1","practice_mode":"mastery_v1","task_type":"longterm","wordlist_ids":[list],"daily_question_count":null,"schedule":null});
+    let preview = task_call(
+        &state,
+        &learner,
+        "POST",
+        &format!("{plans}/preview"),
+        input.clone(),
+    )
+    .await;
+    assert_eq!(preview.0, 200, "{}", preview.1);
+    assert_eq!(preview.1["eligible_count"], 1, "{}", preview.1);
+    let mut create = input;
+    create["name"] = json!("短语跟读");
+    create["idempotency_key"] = json!(Uuid::now_v7());
+    create["preview_fingerprint"] = preview.1["preview_fingerprint"].clone();
+    let plan = task_call(&state, &learner, "POST", plans, create).await;
+    assert_eq!(plan.0, 200, "{}", plan.1);
+    let run = task_call(
+        &state,
+        &learner,
+        "POST",
+        &format!("{plans}/{}/runs", plan.1["task"]["id"].as_str().unwrap()),
+        learning_tasks_support::start_body(None),
+    )
+    .await;
+    assert_eq!(run.0, 200, "{}", run.1);
+    let page = task_call(
+        &state,
+        &learner,
+        "GET",
+        &format!(
+            "/api/v1/me/learning-runs/{}/questions",
+            run.1["id"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(page.0, 200, "{}", page.1);
+    assert_eq!(page.1["items"][0]["follow_along"]["word"], "seed coat");
+}
+
 async fn with_demo(
     pool: &PgPool,
     store: &dyn ObjectStore,

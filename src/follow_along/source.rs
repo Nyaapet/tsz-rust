@@ -105,7 +105,7 @@ pub(crate) async fn task_prompts(
 ) -> Result<HashMap<Uuid, TaskPrompt>, AppError> {
     let eligible: Vec<Uuid> = sqlx::query_scalar(
         "SELECT p.entry_id FROM lexicon_next.dictionary_publications p
-         WHERE p.entry_id=ANY($1) AND p.kind='word' AND EXISTS (
+         WHERE p.entry_id=ANY($1) AND p.kind IN ('word','phrase') AND EXISTS (
              SELECT 1 FROM lexicon_next.publication_audio_references r
              JOIN lexicon.audio_assets a ON a.id=r.asset_id
              WHERE r.publication_id=p.publication_id
@@ -202,7 +202,7 @@ pub async fn candidates(
             let members: Vec<(i32, Uuid, Uuid)> = sqlx::query_as(
                 "SELECT i.position,i.entry_id,i.learning_membership_id FROM wordlist_items i
                  JOIN lexicon_next.dictionary_publications p ON p.entry_id=i.entry_id
-                 WHERE i.wordlist_id=$1 AND i.position>$2 AND i.position<=$3 AND p.kind='word'
+                 WHERE i.wordlist_id=$1 AND i.position>$2 AND i.position<=$3 AND p.kind IN ('word','phrase')
                    AND EXISTS (
                        SELECT 1 FROM lexicon_next.publication_audio_references r
                        JOIN lexicon.audio_assets a ON a.id=r.asset_id
@@ -269,9 +269,6 @@ fn snapshot(
     membership_id: Uuid,
     locale: FollowAlongLocale,
 ) -> Option<Question> {
-    if entry.content.kind != WordEntryKindV3::Word {
-        return None;
-    }
     let dialect = match locale {
         FollowAlongLocale::EnGb => Dialect::Uk,
         FollowAlongLocale::EnUs => Dialect::Us,
@@ -306,7 +303,10 @@ fn snapshot(
                 .find(|row| row.id == audio.target_id)
                 .or_else(|| variant.pronunciations.first())
                 .map(|row| row.dict_phonetic.clone());
-            if variant.spelling.trim().is_empty() {
+            if variant.spelling.trim().is_empty()
+                || (entry.content.kind == WordEntryKindV3::Phrase
+                    && !(2..=6).contains(&variant.spelling.split_whitespace().count()))
+            {
                 continue;
             }
             let mut meanings: Vec<FollowAlongMeaning> = Vec::new();

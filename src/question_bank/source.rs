@@ -12,6 +12,33 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+/// Only the current eligible native publication can provide sense-specific translations.
+pub(crate) async fn sense_equivalents(
+    tx: &mut Tx<'_>,
+    publications: &[Uuid],
+) -> Result<HashMap<(Uuid, Uuid), Vec<String>>, AppError> {
+    let rows: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+        "SELECT p.id,(s->>'id')::uuid,t->>'text' FROM lexicon_next.publications p
+         JOIN learning_source.next_entries eligible ON eligible.current_publication_id=p.id AND eligible.id=p.entry_id
+         JOIN lexicon_next.entries e ON e.id=p.entry_id
+         CROSS JOIN LATERAL jsonb_array_elements(p.snapshot#>'{draft,senses}') s
+         CROSS JOIN LATERAL jsonb_array_elements(s->'equivalents') t
+         WHERE p.id=ANY($1) AND t->>'locale'=e.medium_locale AND t->>'text' IS NOT NULL
+         ORDER BY p.id,s->>'id',t->>'text'",
+    )
+    .bind(publications)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
+    let mut result = HashMap::<_, Vec<_>>::new();
+    for (publication, sense, text) in rows {
+        if crate::learning_tasks::question::chinese_prompt(&text) {
+            result.entry((publication, sense)).or_default().push(text);
+        }
+    }
+    Ok(result)
+}
+
 pub fn validate_context(level: &str, profile: &str) -> Result<(), AppError> {
     if !["A1", "A2", "B1", "B2", "C1", "C2"].contains(&level) || !["BrE", "AmE"].contains(&profile)
     {

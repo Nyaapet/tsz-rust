@@ -258,6 +258,27 @@ impl Evidence {
         self.sense_context(target, &[])
     }
 
+    /// Preserve existing definition alignment; use approved translations only when they
+    /// identify exactly one dictionary sense, rather than combining ambiguous senses.
+    pub(crate) fn choice_context(
+        &self,
+        target: &QuestionCandidate,
+        equivalents: &[String],
+    ) -> Option<Context> {
+        self.context(target).or_else(|| {
+            self.explicit_sense(target, equivalents)?;
+            self.sense_context(target, equivalents)
+        })
+    }
+
+    pub(crate) fn conflicts_with_translations(&self, terms: &[String]) -> bool {
+        terms.iter().any(|term| {
+            self.translations
+                .iter()
+                .any(|translation| meanings_overlap(term, translation))
+        })
+    }
+
     pub(crate) fn recall_context(&self, pos: &str) -> Context {
         let mut context = Context::default();
         if self.complete {
@@ -407,8 +428,9 @@ impl Evidence {
         context: &Context,
         target: &QuestionCandidate,
         candidate: &QuestionCandidate,
+        equivalents: &[String],
     ) -> Option<u16> {
-        let c = self.context(candidate)?;
+        let c = self.choice_context(candidate, equivalents)?;
         context.quality(target, &c, candidate)
     }
 }
@@ -522,9 +544,9 @@ mod evidence_tests {
             json!([{"parents":["transport facility"],"glosses":["aircraft landing facility"],"translations":["机场"]}]),
         );
         let ctx = a.context(&apple).unwrap();
-        assert!(b.quality(&ctx, &apple, &orange).is_some());
+        assert!(b.quality(&ctx, &apple, &orange, &[]).is_some());
         assert!(!a.conflicts(&b, &apple, &orange));
-        assert!(c.quality(&ctx, &apple, &airport).is_none());
+        assert!(c.quality(&ctx, &apple, &airport, &[]).is_none());
     }
     #[test]
     fn synonyms_alt_forms_and_hidden_second_senses_are_rejected() {

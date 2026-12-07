@@ -51,6 +51,8 @@ pub struct Pool {
     evidence: HashMap<String, Arc<Evidence>>,
     current: HashMap<Uuid, Vec<QuestionCandidate>>,
     synonyms: HashMap<Uuid, (HashSet<Uuid>, HashSet<String>)>,
+    equivalents: HashMap<(Uuid, Uuid), Vec<String>>,
+    equivalent_publications: HashSet<Uuid>,
     level: String,
     profile: String,
 }
@@ -70,9 +72,28 @@ impl Pool {
             evidence: HashMap::new(),
             current: HashMap::new(),
             synonyms: HashMap::new(),
+            equivalents: HashMap::new(),
+            equivalent_publications: HashSet::new(),
             level: level.into(),
             profile: profile.into(),
         })
+    }
+    pub(super) async fn load_equivalents(
+        &mut self,
+        tx: &mut Tx<'_>,
+        publications: impl IntoIterator<Item = Uuid>,
+    ) -> Result<(), AppError> {
+        let missing: HashSet<_> = publications
+            .into_iter()
+            .filter(|id| !self.equivalent_publications.contains(id))
+            .collect();
+        let missing: Vec<_> = missing.into_iter().collect();
+        for chunk in missing.chunks(PAGE_SIZE) {
+            self.equivalents
+                .extend(source::sense_equivalents(tx, chunk).await?);
+            self.equivalent_publications.extend(chunk.iter().copied());
+        }
+        Ok(())
     }
     async fn load_next(&mut self, tx: &mut Tx<'_>, key: &Recall) -> Result<(), AppError> {
         let after = self.pages.get(key).and_then(|p| p.after);
@@ -163,7 +184,14 @@ impl Pool {
             );
         }
         let target_evidence = self.evidence[&evidence_key].clone();
-        let Some(context) = target_evidence.context(target) else {
+        self.load_equivalents(tx, [target.source.publication_id])
+            .await?;
+        let target_equivalents = self
+            .equivalents
+            .get(&(target.source.publication_id, target.source.sense_id))
+            .cloned()
+            .unwrap_or_default();
+        let Some(context) = target_evidence.choice_context(target, &target_equivalents) else {
             self.failure_reason = Some(if target_evidence.complete {
                 "target_unaligned"
             } else {
@@ -220,7 +248,9 @@ impl Pool {
         // Explicit relations use indexed word lookup; domain pages are shared across targets.
         for key in recalls {
             let supplementary = key.domains.is_empty() && key.related.is_empty();
-            if supplementary && best_choices(&choices, target, meaning_choice).len() == 3 {
+            if supplementary
+                && best_choices(&choices, target, meaning_choice, &self.equivalents).len() == 3
+            {
                 break;
             }
             let mut start = 0;
@@ -230,11 +260,16 @@ impl Pool {
                 {
                     self.load_next(tx, &key).await?;
                 }
-                let page = &self.pages[&key];
-                let end = (start + PAGE_SIZE).min(page.rows.len());
+                let end = (start + PAGE_SIZE).min(self.pages[&key].rows.len());
                 if start == end {
                     break;
                 }
+                let publication_ids: Vec<_> = self.pages[&key].rows[start..end]
+                    .iter()
+                    .map(|row| row.publication_id)
+                    .collect();
+                self.load_equivalents(tx, publication_ids).await?;
+                let page = &self.pages[&key];
                 let ranked: Vec<_> = page.rows[start..end]
                     .iter()
                     .filter(|r| {
@@ -313,14 +348,36 @@ impl Pool {
                         );
                     }
                     let evidence = &self.evidence[&candidate_key];
-                    if target_evidence.conflicts(evidence, target, c) {
+                    let candidate_equivalents = self
+                        .equivalents
+                        .get(&(c.source.publication_id, c.source.sense_id))
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    if target_evidence.conflicts(evidence, target, c)
+                        || evidence.conflicts_with_translations(&target_equivalents)
+                        || target_evidence.conflicts_with_translations(candidate_equivalents)
+                        || target_equivalents.iter().any(|term| {
+                            c.other_definitions
+                                .iter()
+                                .chain(std::iter::once(&c.definition))
+                                .any(|d| definitions_overlap(term, d))
+                        })
+                        || candidate_equivalents.iter().any(|term| {
+                            target
+                                .other_definitions
+                                .iter()
+                                .chain(std::iter::once(&target.definition))
+                                .any(|d| definitions_overlap(term, d))
+                        })
+                    {
                         continue;
                     }
                     // Alignment/completeness remains mandatory even when semantic relatedness is optional.
-                    if evidence.context(c).is_none() {
+                    if evidence.choice_context(c, candidate_equivalents).is_none() {
                         continue;
                     }
-                    let quality = match evidence.quality(&context, target, c) {
+                    let quality = match evidence.quality(&context, target, c, candidate_equivalents)
+                    {
                         Some(quality) => quality,
                         None if supplementary => 0,
                         None => continue,
@@ -346,7 +403,8 @@ impl Pool {
                     }
                 }
                 // A bounded window of distinct entries; continue if spelling aliases still prevent a triple.
-                if choices.len() >= 24 && best_choices(&choices, target, meaning_choice).len() == 3
+                if choices.len() >= 24
+                    && best_choices(&choices, target, meaning_choice, &self.equivalents).len() == 3
                 {
                     break;
                 }
@@ -361,7 +419,7 @@ impl Pool {
             .filter(|(_, (score, _))| score.0 == 0)
             .map(|(id, _)| *id)
             .collect();
-        let mut choices = best_choices(&choices, target, meaning_choice);
+        let mut choices = best_choices(&choices, target, meaning_choice, &self.equivalents);
         if choices.len() != 3 {
             return Ok(None);
         }
@@ -401,6 +459,7 @@ fn best_choices(
     choices: &HashMap<Uuid, (Quality, QuestionCandidate)>,
     target: &QuestionCandidate,
     meaning_choice: bool,
+    equivalents: &HashMap<(Uuid, Uuid), Vec<String>>,
 ) -> Vec<QuestionCandidate> {
     let mut ranked: Vec<_> = choices.values().collect();
     ranked.sort_by(|a, b| {
@@ -423,9 +482,21 @@ fn best_choices(
             .collect();
         if !keys.is_disjoint(&used)
             || (meaning_choice
-                && selected
-                    .iter()
-                    .any(|other| definitions_overlap(&other.definition, &c.definition)))
+                && selected.iter().any(|other| {
+                    let a = equivalents
+                        .get(&(other.source.publication_id, other.source.sense_id))
+                        .into_iter()
+                        .flatten();
+                    let b = equivalents
+                        .get(&(c.source.publication_id, c.source.sense_id))
+                        .into_iter()
+                        .flatten();
+                    std::iter::once(&other.definition).chain(a).any(|left| {
+                        std::iter::once(&c.definition)
+                            .chain(b.clone())
+                            .any(|right| definitions_overlap(left, right))
+                    })
+                }))
         {
             continue;
         }

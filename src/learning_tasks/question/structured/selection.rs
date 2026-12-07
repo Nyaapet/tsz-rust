@@ -35,6 +35,28 @@ fn frame<'a>(material: &'a Material<'_>, id: Uuid, dialect: Dialect) -> Option<F
     if text.is_empty() || text.chars().count() > 500 {
         return None;
     }
+    // A reviewed structure may list singular and plural forms ("a cat / cats").
+    // Only use one complete alternative if every part independently refers to
+    // an eligible form; otherwise a slash could conceal a different construction.
+    let alternatives: Vec<_> = text.split(" / ").map(str::trim).collect();
+    if alternatives.len() > 4 {
+        return None;
+    }
+    let mut valid = alternatives
+        .iter()
+        .map(|text| frame_alternative(material, id, text, dialect));
+    let first = valid.next()??;
+    valid
+        .all(|alternative| alternative.is_some())
+        .then_some(first)
+}
+
+fn frame_alternative<'a>(
+    material: &'a Material<'_>,
+    id: Uuid,
+    text: &'a str,
+    dialect: Dialect,
+) -> Option<Frame<'a>> {
     // Only a verified occurrence of an eligible form can be highlighted. All alternatives
     // for the same surface must agree on its position and on which senses it can express.
     let mut matched = None;
