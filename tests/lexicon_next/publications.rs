@@ -2147,6 +2147,7 @@ async fn form_question_eligibility_survives_legacy_writes_and_freezes_at_publica
 #[sqlx::test]
 async fn publication_limits_distinct_choice_definitions(pool: PgPool) {
     let author = admin(&pool, PUBLISH).await;
+    let legacy_reviewer = admin(&pool, &["words.access", "words.review_assessment"]).await;
     let state = AppState::for_test(pool.clone());
     for overlapping in [true, false] {
         let (path, saved) = fixture(&state, &pool, author).await;
@@ -2207,6 +2208,30 @@ async fn publication_limits_distinct_choice_definitions(pool: PgPool) {
             count().await.unwrap(),
             if overlapping { definition_count } else { 0 }
         );
+        if overlapping {
+            // Legacy clients can still repair an index created by an older algorithm.
+            sqlx::query(
+                "DELETE FROM learning_source.next_choice_candidates WHERE publication_id=$1",
+            )
+            .bind(publication)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let assessment = format!("{path}/assessment");
+            let (status, current) =
+                full_call(&state, legacy_reviewer, "GET", &assessment, Value::Null).await;
+            assert_eq!(status, StatusCode::OK, "{current}");
+            let (status, repaired) = full_call(
+                &state, legacy_reviewer, "PUT", &assessment,
+                json!({
+                    "publication_id": published["id"], "lifecycle_revision": published["lifecycle_revision"],
+                    "expected_version": current["version"], "approved": true
+                }),
+            ).await;
+            assert_eq!(status, StatusCode::OK, "{repaired}");
+            assert_eq!(repaired, current);
+            assert_eq!(count().await.unwrap(), definition_count);
+        }
     }
 }
 

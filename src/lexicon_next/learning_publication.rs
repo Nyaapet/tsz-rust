@@ -102,7 +102,20 @@ pub(super) async fn project_current(
     tx: &mut Transaction<'_, Postgres>,
     entry: Uuid,
 ) -> Result<(), AppError> {
-    project_missing(tx, entry, entry, 1).await?;
+    if project_missing(tx, entry, entry, 1).await?.is_none() {
+        // A restore can reactivate a projection after the dictionary changed while it was archived.
+        let current: Option<Uuid> = sqlx::query_scalar(
+            "SELECT current_publication_id FROM learning_source.next_entries
+             WHERE id=$1 AND teaching_eligible",
+        )
+        .bind(entry)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+        if let Some(publication) = current {
+            index_candidates(tx, entry, publication).await?;
+        }
+    }
     Ok(())
 }
 

@@ -2056,6 +2056,76 @@ async fn dictionary_import_before_publication_is_indexed_when_word_becomes_activ
 }
 
 #[sqlx::test]
+async fn restored_and_upgraded_sources_refresh_dictionary_evidence(pool: PgPool) {
+    let _fixture = fixture(&pool).await;
+    let entry = wordlists_support::next::published_entry(&pool, "peach", &["桃子"]).await;
+    let count = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM dictionary.choice_semantics WHERE normalized_term='peach'",
+        )
+        .fetch_one(&pool)
+    };
+    wordlists_support::next::set_archived(&pool, entry, true).await;
+    sqlx::query(
+        "INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator)
+         SELECT id,'peach','peach','noun',$1,'owned-fixture' FROM dictionary.datasets WHERE status='active'",
+    )
+        .bind(json!([{"glosses":["an edible summer fruit"],"hypernyms":[{"word":"fruit"}],"translations":[{"code":"zh","word":"桃子"}]}]))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        count().await.unwrap(),
+        0,
+        "archive is outside the learning source"
+    );
+    wordlists_support::next::set_archived(&pool, entry, false).await;
+    assert_eq!(
+        count().await.unwrap(),
+        1,
+        "restoring must refresh dictionary evidence"
+    );
+
+    // Model an old release with a retained projection and a withdrawn approval.
+    sqlx::query(
+        "INSERT INTO learning_source.reviews(entry_id,publication_id,lifecycle_revision,approved,actor_id)
+         SELECT e.id, p.id, e.lifecycle_revision, history.approved, e.owner_id
+         FROM lexicon_next.entries e
+         JOIN lexicon_next.publications p ON p.entry_id=e.id
+         CROSS JOIN (VALUES (true, 1), (false, 2)) AS history(approved, position)
+         WHERE e.id=$1
+         ORDER BY history.position",
+    )
+    .bind(entry)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261207103000_published_learning_sources.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE dictionary.entry_contents SET senses=$1 WHERE normalized_term='peach'")
+        .bind(json!([{"glosses":["a round summer fruit"],"hypernyms":[{"word":"fruit"}],"translations":[{"code":"zh","word":"桃子"}]}]))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count().await.unwrap(), 0);
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261207103000_published_learning_sources.up.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        count().await.unwrap(),
+        1,
+        "existing publications regain evidence on upgrade"
+    );
+}
+
+#[sqlx::test]
 async fn adjective_pos_and_explicit_antonym_evidence_are_used_without_spelling_similarity(
     pool: PgPool,
 ) {

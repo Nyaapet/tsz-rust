@@ -357,7 +357,9 @@ async fn published_short_phrase_with_matching_demo_is_available_in_both_follow_a
         .await
         .unwrap();
     with_demo(&pool, &*store, phrase, "en-GB", "uk").await;
-    wordlists_support::next::review(&pool, phrase, true).await;
+    tsz_rust::lexicon_next::backfill_learning_publications(&pool)
+        .await
+        .unwrap();
     sqlx::query("DELETE FROM wordlist_items WHERE wordlist_id=$1")
         .bind(list)
         .execute(&pool)

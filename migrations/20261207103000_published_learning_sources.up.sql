@@ -22,3 +22,22 @@ LEFT JOIN LATERAL (
 ) r ON true
 WHERE e.target_language = 'en'
   AND NOT EXISTS (SELECT FROM lexicon_next.test_resource_entries t WHERE t.entry_id = e.id);
+
+-- Previously inactive projections can lack semantic evidence from imports made
+-- while the old review rule excluded them. New projections are indexed by Rust.
+WITH reactivated_spellings AS (
+    SELECT DISTINCT lexicon.question_candidate_key_v1(candidate.spelling) AS spelling
+    FROM learning_source.next_entries entry
+    JOIN learning_source.next_choice_candidates candidate
+      ON candidate.entry_id = entry.id AND candidate.publication_id = entry.current_publication_id
+    WHERE entry.wordlist_archive_generation < 0
+)
+SELECT dictionary.refresh_choice_semantics(content.dataset_id, content.source_key)
+FROM reactivated_spellings
+JOIN dictionary.entry_contents content ON content.normalized_term = reactivated_spellings.spelling
+WHERE jsonb_array_length(content.senses) <= 256
+  AND NOT EXISTS (
+      SELECT FROM dictionary.choice_semantics existing
+      WHERE existing.dataset_id = content.dataset_id AND existing.source_key = content.source_key
+  )
+ORDER BY content.dataset_id, content.source_key;

@@ -77,6 +77,7 @@ pub async fn decide(
 ) -> Result<Json<NextAssessmentState>, AppError> {
     let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
     permissions::lock_session(&mut tx, &auth, "words.review_assessment").await?;
+    super::repository::lock_list_writers(&mut tx).await?;
     let current = status(&mut tx, id).await?;
     // An older client may replay an approval, but publication owns eligibility.
     if current.approved
@@ -85,6 +86,8 @@ pub async fn decide(
         && current.lifecycle_revision == input.lifecycle_revision
         && current.version == input.expected_version
     {
+        super::learning_publication::project_current(&mut tx, id).await?;
+        tx.commit().await.map_err(AppError::internal)?;
         return Ok(Json(current));
     }
     Err(AppError::conflict(
