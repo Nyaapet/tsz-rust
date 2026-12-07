@@ -9,14 +9,7 @@ use crate::{
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    FollowAlong,
-    Translation,
-    Choice,
-    MultiSelect,
-    Spelling,
-}
+use super::{dto::PracticeQuestionType as Kind, readiness::TypeSupply};
 
 impl Kind {
     fn existing(unit: &Unit) -> Self {
@@ -25,7 +18,7 @@ impl Kind {
             ("follow_along", Self::FollowAlong),
             ("translation", Self::Translation),
             ("multi_select", Self::MultiSelect),
-            ("choice", Self::Choice),
+            ("choice", Self::SingleChoice),
         ]
         .into_iter()
         .find_map(|(key, kind)| {
@@ -35,16 +28,6 @@ impl Kind {
                 .then_some(kind)
         })
         .unwrap_or(Self::Spelling)
-    }
-
-    fn configured(candidate: &Candidate) -> Self {
-        if candidate.answer.multi_select.is_some() {
-            Self::MultiSelect
-        } else if candidate.answer.choice.is_some() {
-            Self::Choice
-        } else {
-            Self::Spelling
-        }
     }
 }
 
@@ -66,7 +49,7 @@ impl Slot {
                     || self
                         .configured
                         .as_ref()
-                        .is_some_and(|c| Kind::configured(c) == kind)
+                        .is_some_and(|c| Kind::from_candidate(c) == kind)
             }
         }
     }
@@ -213,18 +196,14 @@ pub(super) async fn refresh_pool(
     Ok(result)
 }
 
-async fn available_slots(
-    tx: &mut Tx<'_>,
-    access: &SourceAccess,
-    context: &LearningContext,
+pub(super) fn selected_types(
     question_type: Option<&str>,
     policy: Option<&str>,
     extra: ExtraQuestions,
-) -> Result<(CandidatePool, Vec<Slot>, Vec<Kind>), AppError> {
+) -> Vec<Kind> {
     let mixed = !matches!(extra.follow_along, Some(FollowAlongMode::OnlyV1))
         && extra.translation != Some(TranslationMode::OnlyV1);
     let multi = question_type == Some(choice::MULTI_SELECT);
-    let structured = multi || question_type == Some(choice::FORM_SPELLING);
     let include_choice = mixed
         && if multi {
             choice::multi_allows_single(policy)
@@ -237,6 +216,34 @@ async fn available_slots(
         } else {
             !include_choice || !choice::is_strict(policy)
         };
+    [
+        (extra.follow_along.is_some(), Kind::FollowAlong),
+        (extra.translation.is_some(), Kind::Translation),
+        (mixed && multi, Kind::MultiSelect),
+        (include_choice, Kind::SingleChoice),
+        (include_spelling, Kind::Spelling),
+    ]
+    .into_iter()
+    .filter_map(|(selected, kind)| selected.then_some(kind))
+    .collect()
+}
+
+async fn available_slots(
+    tx: &mut Tx<'_>,
+    access: &SourceAccess,
+    context: &LearningContext,
+    question_type: Option<&str>,
+    policy: Option<&str>,
+    extra: ExtraQuestions,
+) -> Result<(CandidatePool, Vec<Slot>, Vec<Kind>), AppError> {
+    let mixed = !matches!(extra.follow_along, Some(FollowAlongMode::OnlyV1))
+        && extra.translation != Some(TranslationMode::OnlyV1);
+    let kinds = selected_types(question_type, policy, extra);
+    let structured = matches!(
+        question_type,
+        Some(choice::MULTI_SELECT | choice::FORM_SPELLING)
+    );
+    let include_choice = kinds.contains(&Kind::SingleChoice);
     let mut result = service::candidates_for_sources(tx, access, context, None, true, None).await?;
     let mut configured = if mixed && (structured || include_choice) {
         let questions =
@@ -246,7 +253,14 @@ async fn available_slots(
         result.choice_failures = questions.choice_failures;
         if structured {
             result.exclusions = questions.exclusions;
+            result.practice_supply.remove(&Kind::Spelling);
         }
+        result.practice_supply.extend(
+            questions
+                .practice_supply
+                .into_iter()
+                .filter(|(kind, _)| structured || *kind != Kind::Spelling),
+        );
         questions
             .candidates
             .into_iter()
@@ -283,22 +297,6 @@ async fn available_slots(
     } else {
         BTreeMap::new()
     };
-    let mut kinds = Vec::new();
-    if extra.follow_along.is_some() {
-        kinds.push(Kind::FollowAlong);
-    }
-    if extra.translation.is_some() {
-        kinds.push(Kind::Translation);
-    }
-    if mixed && multi {
-        kinds.push(Kind::MultiSelect);
-    }
-    if include_choice {
-        kinds.push(Kind::Choice);
-    }
-    if include_spelling {
-        kinds.push(Kind::Spelling);
-    }
     let mut slot = |base: Candidate, configured| {
         let spoken = base
             .entry_id
@@ -333,5 +331,25 @@ async fn available_slots(
         translation: Some(c),
         legacy_spelling: false,
     }));
+    if extra.follow_along.is_some() {
+        let word_count = slots
+            .iter()
+            .filter(|slot| slot.spoken.is_some())
+            .filter_map(|slot| slot.base.entry_id)
+            .collect::<HashSet<_>>()
+            .len();
+        result
+            .practice_supply
+            .insert(Kind::FollowAlong, TypeSupply::counted(word_count));
+    }
+    if extra.translation.is_some() {
+        let count = slots
+            .iter()
+            .filter(|slot| slot.translation.is_some())
+            .count();
+        result
+            .practice_supply
+            .insert(Kind::Translation, TypeSupply::counted(count));
+    }
     Ok((result, slots, kinds))
 }

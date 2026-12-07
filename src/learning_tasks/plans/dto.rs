@@ -177,9 +177,46 @@ pub struct ChoicePlanPreview {
     pub unavailable_truncated: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PracticeQuestionType {
+    SingleChoice,
+    MultiSelect,
+    Spelling,
+    FollowAlong,
+    Translation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PracticeReadinessReason {
+    NoEligibleSource,
+    MissingStructure,
+    InsufficientCorrectOptions,
+    EvidenceIncomplete,
+    TargetUnaligned,
+    InsufficientDistractors,
+    MissingSpellingClue,
+    MissingOfficialAudio,
+    MissingTranslationExample,
+    NotInFirstBatch,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PracticeTypeReadiness {
+    pub question_type: PracticeQuestionType,
+    pub source_count: i64,
+    pub first_batch_count: i64,
+    pub reasons: Vec<PracticeReadinessReason>,
+}
+
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LearningPlanPreview {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub practice_readiness: Option<Vec<PracticeTypeReadiness>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub choice: Option<ChoicePlanPreview>,

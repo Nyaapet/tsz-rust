@@ -395,6 +395,11 @@ pub async fn build_pool(
         });
         eligible.push(candidate);
     }
+    use crate::learning_tasks::plans::{dto::PracticeQuestionType, readiness::TypeSupply};
+    pool.practice_supply.insert(
+        PracticeQuestionType::SingleChoice,
+        TypeSupply::choice(eligible.len(), &pool.choice_failures),
+    );
     pool.candidates = eligible;
     Ok(pool)
 }
