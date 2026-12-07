@@ -5,6 +5,7 @@ pub mod dto;
 pub mod handler;
 pub(super) mod mixed_questions;
 mod queries;
+pub(crate) mod readiness;
 mod runs;
 mod source_refresh;
 mod spelling_resume;
@@ -316,6 +317,7 @@ async fn preview_in(
     auth: &AuthUser,
     input: &PreviewLearningPlan,
     earliest: Option<NaiveDate>,
+    include_readiness: bool,
 ) -> Result<(LearningPlanPreview, Vec<Candidate>), AppError> {
     validate(input)?;
     let (pool, entry_count, settings) = service::pool_for_plan(
@@ -421,6 +423,10 @@ async fn preview_in(
     learner(tx, auth).await?;
     Ok((
         LearningPlanPreview {
+            practice_readiness: (include_readiness
+                && input.practice_mode.is_some()
+                && !input.reuse_active)
+                .then(|| readiness::preview(input, &pool)),
             choice: pool.choice_preview,
             translation_count,
             entry_count,
@@ -445,7 +451,7 @@ pub async fn preview(
     auth: &AuthUser,
     input: PreviewLearningPlan,
 ) -> Result<LearningPlanPreview, AppError> {
-    preview_with_handwriting(pool, auth, input, false).await
+    preview_with_handwriting(pool, auth, input, false, false).await
 }
 
 async fn preview_with_handwriting(
@@ -453,6 +459,7 @@ async fn preview_with_handwriting(
     auth: &AuthUser,
     input: PreviewLearningPlan,
     allow_handwriting: bool,
+    include_readiness: bool,
 ) -> Result<LearningPlanPreview, AppError> {
     validate(&input)?;
     let mut tx = begin(pool, auth, &input.wordlist_ids).await?;
@@ -461,7 +468,9 @@ async fn preview_with_handwriting(
     {
         prior
     } else {
-        preview_in(&mut tx, auth, &input, None).await?.0
+        preview_in(&mut tx, auth, &input, None, include_readiness)
+            .await?
+            .0
     };
     tx.commit().await.map_err(AppError::internal)?;
     Ok(p)
@@ -570,7 +579,7 @@ pub async fn create(
         tx.commit().await.map_err(AppError::internal)?;
         return detail(pool, auth, id).await;
     }
-    let (p, candidates) = preview_in(&mut tx, auth, &configuration, None).await?;
+    let (p, candidates) = preview_in(&mut tx, auth, &configuration, None, false).await?;
     if p.preview_fingerprint != input.preview_fingerprint {
         return Err(conflict("题量、来源或学习设置已变化，请重新核对预览后创建"));
     }
@@ -815,7 +824,7 @@ async fn cycle_preview_in(
         daily_question_count: t.daily_question_count,
         schedule: schedule(m),
     };
-    let (p, cs) = preview_in(tx, auth, &req, Some(earliest)).await?;
+    let (p, cs) = preview_in(tx, auth, &req, Some(earliest), false).await?;
     if p.business_day != day {
         return Err(conflict("学习日已变化，请重新核对新轮计划"));
     }

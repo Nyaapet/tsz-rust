@@ -154,6 +154,7 @@ pub(super) async fn preview_in(
                 unavailable_count: rows.len() as i64 - count,
             }),
             preview: LearningPlanPreview {
+                practice_readiness: None,
                 translation_count: extra.translation.map(|_| {
                     candidates
                         .iter()

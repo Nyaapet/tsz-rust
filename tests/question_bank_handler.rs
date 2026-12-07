@@ -4078,7 +4078,7 @@ async fn new_question_formats_can_share_a_plan_with_follow_along(pool: PgPool) {
     publish_test_read_aloud_demo(&pool, apple).await;
     enable_test_read_aloud(&mut f);
     let cricket_list = structured_cricket_list(&pool, &f).await;
-    let caps = format!("{STRUCTURED_CAPS},mixed-follow-along-v1");
+    let caps = format!("{STRUCTURED_CAPS},mixed-follow-along-v1,practice-readiness-v1");
 
     for (kind, policy, lists, format) in [
         (
@@ -4110,7 +4110,18 @@ async fn new_question_formats_can_share_a_plan_with_follow_along(pool: PgPool) {
         .await;
         assert_eq!(status, 200, "{preview}");
         assert_eq!(preview["can_create"], true, "{preview}");
+        let readiness = preview["practice_readiness"].as_array().unwrap();
+        let row = |kind: &str| {
+            readiness
+                .iter()
+                .find(|row| row["question_type"] == kind)
+                .unwrap()
+        };
+        assert_eq!(row("follow_along")["source_count"], 1);
+        assert_eq!(row("follow_along")["first_batch_count"], 1);
         if policy.is_some() {
+            assert_eq!(row("multi_select")["source_count"], 2);
+            assert_eq!(row("multi_select")["first_batch_count"], 1);
             assert_eq!(preview["choice"]["unavailable_count"], 0, "{preview}");
             assert_eq!(preview["choice"]["total_count"], preview["eligible_count"]);
             let mut with_orange = input.clone();

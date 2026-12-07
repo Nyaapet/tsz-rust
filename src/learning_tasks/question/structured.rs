@@ -203,7 +203,10 @@ pub async fn build_pool(
     let mut catalog =
         catalogue::Catalogue::load(tx, &materials, custom, ctx, include_multi_select).await?;
     base.candidates.extend(custom.iter().cloned());
+    use crate::learning_tasks::plans::{dto::PracticeQuestionType as Kind, readiness::TypeSupply};
     let mut eligible = Vec::new();
+    let mut spellable = 0;
+    let mut selectables = 0;
     for mut candidate in base.candidates {
         let unit = candidate
             .entry_id
@@ -220,6 +223,7 @@ pub async fn build_pool(
             Err("missing_structure")
         };
         if let Some((clue, definition_id)) = spell.as_ref() {
+            spellable += 1;
             candidate.prompt.definition.clone_from(clue);
             candidate.definition_id = *definition_id;
             candidate.answer.form_spelling = unit.is_some();
@@ -228,6 +232,7 @@ pub async fn build_pool(
         }
         match generated {
             Ok(templates) => {
+                selectables += 1;
                 let mut templates = templates.into_iter();
                 candidate.answer.multi_select = templates.next();
                 candidate.answer.multi_select_variants = templates.collect();
@@ -248,6 +253,16 @@ pub async fn build_pool(
             }
         }
         eligible.push(candidate);
+    }
+    if include_spelling {
+        base.practice_supply
+            .insert(Kind::Spelling, TypeSupply::counted(spellable));
+    }
+    if include_multi_select {
+        base.practice_supply.insert(
+            Kind::MultiSelect,
+            TypeSupply::choice(selectables, &base.choice_failures),
+        );
     }
     base.candidates = eligible;
     Ok(base)

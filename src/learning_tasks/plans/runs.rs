@@ -137,22 +137,23 @@ pub async fn start(
             } else {
                 mastery::eligible(&mut tx, c.id, day).await?
             };
-            let mut seen = std::collections::HashSet::new();
-            eligible
-                .into_iter()
-                .filter(|id| {
-                    rows.iter().find(|u| u.question.id == *id).is_some_and(|u| {
-                        access.can_practice(&u.question)
-                            && seen.insert((
-                                u.question.entry_id,
-                                u.question
-                                    .custom_item_id
-                                    .map(|item| (u.question.source_wordlist_id, item)),
-                            ))
-                    })
-                })
-                .take(t.daily_question_count.unwrap_or(20).min(20) as usize)
-                .collect()
+            super::readiness::mastery_batch(
+                eligible.into_iter().filter_map(|id| {
+                    rows.iter()
+                        .find(|u| u.question.id == id && access.can_practice(&u.question))
+                }),
+                t.daily_question_count,
+                |u| {
+                    (
+                        u.question.entry_id,
+                        u.question
+                            .custom_item_id
+                            .map(|item| (u.question.source_wordlist_id, item)),
+                    )
+                },
+            )
+            .map(|u| u.question.id)
+            .collect()
         } else if multi {
             let limit = t.daily_question_count.map_or(usize::MAX, |n| n as usize);
             multi_select_batches(

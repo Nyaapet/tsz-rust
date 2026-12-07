@@ -56,6 +56,7 @@ pub(super) async fn preview(
         }
         return Ok(Some((
             LearningPlanPreview {
+                practice_readiness: None,
                 translation_count: None,
                 choice: None,
                 entry_count: items

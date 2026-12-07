@@ -812,12 +812,142 @@ async fn task_follow_along_requires_a_saved_evaluation_and_recovers_the_progress
     );
 }
 
+#[sqlx::test]
+async fn mixed_readiness_separates_source_supply_and_first_batch(pool: PgPool) {
+    let (state, learner, list, entries, _) = equipped(&pool).await;
+    tsz_rust::lexicon_next::backfill_learning_publications(&pool)
+        .await
+        .unwrap();
+    let preview_path = "/api/v1/me/learning-plans/preview";
+    let input = json!({
+        "follow_along_mode":"mixed_v1","practice_mode":"mastery_v1",
+        "task_type":"daily","wordlist_ids":[list],"daily_question_count":1,"schedule":null
+    });
+    let (status, legacy) = task_call(&state, &learner, "POST", preview_path, input.clone()).await;
+    assert_eq!(status, 200, "{legacy}");
+    assert!(legacy.get("practice_readiness").is_none());
+    let (status, preview) = task_call_with_capability(
+        &state,
+        &learner,
+        "POST",
+        preview_path,
+        input.clone(),
+        ",practice-readiness-v1",
+    )
+    .await;
+    assert_eq!(status, 200, "{preview}");
+    assert_eq!(
+        preview["preview_fingerprint"],
+        legacy["preview_fingerprint"]
+    );
+    let rows = preview["practice_readiness"]
+        .as_array()
+        .expect("readiness rows");
+    let row = |kind: &str| rows.iter().find(|r| r["question_type"] == kind).unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(row("follow_along")["source_count"], 2);
+    assert_eq!(row("follow_along")["first_batch_count"], 1);
+    assert!(row("spelling")["source_count"].as_u64().unwrap() > 0);
+    assert_eq!(row("spelling")["first_batch_count"], 0);
+    assert_eq!(row("spelling")["reasons"], json!(["not_in_first_batch"]));
+    let mut create = input;
+    create["name"] = json!("A1 word choice and formal audio");
+    create["idempotency_key"] = json!(Uuid::now_v7());
+    create["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    let (status, plan) = task_call(
+        &state,
+        &learner,
+        "POST",
+        "/api/v1/me/learning-plans",
+        create,
+    )
+    .await;
+    assert_eq!(status, 200, "{plan}");
+    let task = plan["task"]["id"].as_str().unwrap();
+    let (status, run) = task_call(
+        &state, &learner, "POST", &format!("/api/v1/me/learning-plans/{task}/runs"),
+        json!({"idempotency_key": Uuid::now_v7(), "expected_revision":plan["task"]["revision"],"after_run_id":null})
+    ).await;
+    assert_eq!(status, 200, "{run}");
+    let run_id = run["id"].as_str().unwrap();
+    let (status, questions) = task_call(
+        &state,
+        &learner,
+        "GET",
+        &format!("/api/v1/me/learning-runs/{run_id}/questions"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200, "{questions}");
+    assert_eq!(questions["items"].as_array().unwrap().len(), 1);
+    assert!(questions["items"][0]["follow_along"].is_object());
+
+    let (status, wrong_accent) = call(
+        &state,
+        &learner,
+        "POST",
+        "/api/v1/me/wordlists",
+        wordlists_support::create_body(&[entries[2]]),
+    )
+    .await;
+    assert_eq!(status, 200, "{wrong_accent}");
+    let (status, preview) = task_call_with_capability(
+        &state,
+        &learner,
+        "POST",
+        preview_path,
+        json!({"follow_along_mode":"only_v1","practice_mode":"mastery_v1",
+            "task_type":"longterm","wordlist_ids":[wrong_accent["id"]],
+            "daily_question_count":null,"schedule":null}),
+        ",practice-readiness-v1",
+    )
+    .await;
+    assert_eq!(status, 200, "{preview}");
+    assert_eq!(preview["can_create"], false);
+    assert_eq!(
+        preview["practice_readiness"],
+        json!([{
+            "question_type":"follow_along","source_count":0,"first_batch_count":0,
+            "reasons":["missing_official_audio"]
+        }])
+    );
+}
+
+#[sqlx::test]
+async fn resumable_practice_omits_new_first_batch_diagnostics(pool: PgPool) {
+    let (state, learner, list) = setup(&pool).await;
+    let (status, preview) = task_call_with_capability(
+        &state,
+        &learner,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        json!({"task_type":"longterm","wordlist_ids":[list],"daily_question_count":null,
+            "schedule":null,"practice_mode":"mastery_v1","reuse_active":true,
+            "question_type":"form_spelling_zh_to_en"}),
+        ",choice-v1,choice-en-to-zh-v1,strict-choice-v1,multi-select-v1,practice-readiness-v1",
+    )
+    .await;
+    assert_eq!(status, 200, "{preview}");
+    assert!(preview.get("practice_readiness").is_none(), "{preview}");
+}
+
 async fn task_call(
     state: &AppState,
     auth: &AuthUser,
     method: &str,
     path: &str,
     body: Value,
+) -> (axum::http::StatusCode, Value) {
+    task_call_with_capability(state, auth, method, path, body, "").await
+}
+
+async fn task_call_with_capability(
+    state: &AppState,
+    auth: &AuthUser,
+    method: &str,
+    path: &str,
+    body: Value,
+    capability_suffix: &str,
 ) -> (axum::http::StatusCode, Value) {
     let token = state
         .token_manager
@@ -832,7 +962,7 @@ async fn task_call(
                 .header("Content-Type", "application/json")
                 .header(
                     "X-TSZ-Learning-Capabilities",
-                    "mastery-v1,practice-config-v1,wordlist-spelling-v1,mixed-follow-along-v1",
+                    format!("mastery-v1,practice-config-v1,wordlist-spelling-v1,mixed-follow-along-v1{capability_suffix}"),
                 )
                 .body(Body::from(body.to_string()))
                 .unwrap(),
