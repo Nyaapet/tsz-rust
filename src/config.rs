@@ -482,16 +482,6 @@ mod tests {
     }
 
     #[test]
-    fn explicit_port_overrides_default() {
-        let mut input = valid_baseline();
-        input.push(("PORT", "9000"));
-
-        let cfg = parse(&input).expect("字段齐全应能解析");
-
-        assert_eq!(cfg.port.get(), 9000, "显式 PORT 应覆盖默认值");
-    }
-
-    #[test]
     fn all_fields_parsed_when_present() {
         let mut input = valid_baseline();
         input.extend([
@@ -512,68 +502,30 @@ mod tests {
     }
 
     #[test]
-    fn non_numeric_port_errors() {
-        // port 是 NonZeroU16：非数字的值应在解析阶段就被 envy 挡下（类型即约束）。
-        let mut input = valid_baseline();
-        input.push(("PORT", "not-a-number"));
-
-        assert!(parse(&input).is_err(), "非数字端口应解析失败");
+    fn invalid_ports_are_rejected() {
+        for port in ["not-a-number", "70000", "0"] {
+            let mut input = valid_baseline();
+            input.push(("PORT", port));
+            assert!(parse(&input).is_err(), "应拒绝非法 PORT {port:?}");
+        }
     }
 
     #[test]
-    fn out_of_range_port_errors() {
-        // 超出 u16 上限（65535）的值同样应被拒绝。
-        let mut input = valid_baseline();
-        input.push(("PORT", "70000"));
-
-        assert!(parse(&input).is_err(), "越界端口应解析失败");
-    }
-
-    #[test]
-    fn zero_port_errors() {
-        // NonZeroU16 相比 u16 的增量约束：端口 0 非法（bind 语义里表示随机端口），应被拒。
-        let mut input = valid_baseline();
-        input.push(("PORT", "0"));
-
-        assert!(parse(&input).is_err(), "端口 0 应解析失败");
-    }
-
-    #[test]
-    fn missing_database_url_errors() {
-        let input = [("JWT_SECRET", "b8Ym3xNq7Pz5Av9Kc2Rh6Dt4Wj1Fse0L")];
-        assert!(parse(&input).is_err(), "缺少必填的 DATABASE_URL 应返回错误");
-    }
-
-    #[test]
-    fn missing_jwt_secret_errors() {
-        let input = [("DATABASE_URL", "postgres://localhost/tsz")];
-        assert!(parse(&input).is_err(), "缺少必填的 JWT_SECRET 应返回错误");
-    }
-
-    #[test]
-    fn missing_redis_url_errors() {
-        // REDIS_URL 无 #[serde(default)]，与 DATABASE_URL 同为硬依赖：缺了必须解析失败，
-        // 让「Redis 连接串没配」在启动即暴露，而不是运行到发验证码时才炸。
-        let input = [
-            ("DATABASE_URL", "postgres://localhost/tsz"),
-            ("JWT_SECRET", "b8Ym3xNq7Pz5Av9Kc2Rh6Dt4Wj1Fse0L"),
-        ];
-        assert!(parse(&input).is_err(), "缺少必填的 REDIS_URL 应返回错误");
-    }
-
-    #[test]
-    fn missing_admin_jwt_secret_errors() {
-        // ADMIN_JWT_SECRET 无 default，必填（admin-design.md §4）：缺了必须启动即失败，
-        // 而不是 admin 登录时才发现签不出 token。⚠️ 部署面：上 admin 版前生产 .env 先加此项。
-        let input = [
-            ("DATABASE_URL", "postgres://localhost/tsz"),
-            ("JWT_SECRET", "b8Ym3xNq7Pz5Av9Kc2Rh6Dt4Wj1Fse0L"),
-            ("REDIS_URL", "redis://localhost:6379/0"),
-        ];
-        assert!(
-            parse(&input).is_err(),
-            "缺少必填的 ADMIN_JWT_SECRET 应返回错误"
-        );
+    fn each_required_setting_is_rejected_when_missing() {
+        for (key, field) in [
+            ("DATABASE_URL", "database_url"),
+            ("JWT_SECRET", "jwt_secret"),
+            ("REDIS_URL", "redis_url"),
+            ("ADMIN_JWT_SECRET", "admin_jwt_secret"),
+        ] {
+            let mut input = valid_baseline();
+            input.retain(|(name, _)| *name != key);
+            assert_eq!(
+                parse(&input).unwrap_err(),
+                envy::Error::MissingValue(field),
+                "{key} must be required"
+            );
+        }
     }
 
     #[test]

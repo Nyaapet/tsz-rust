@@ -103,10 +103,6 @@ mod tests {
                 key: "it's well-known".to_owned(),
             }
         );
-    }
-
-    #[test]
-    fn compatibility_characters_and_case_share_one_key() {
         assert_eq!(
             normalize_headword("ＣＥＮＴＥＲ").unwrap().key,
             normalize_headword("center").unwrap().key
@@ -175,36 +171,24 @@ mod tests {
             NormalizedHeadword::parse("give\u{3000}up").unwrap().display,
             "give up"
         );
-        // 空、超长、控制字符仍走原有分支，不被字符集错误盖掉。
-        assert_eq!(
-            NormalizedHeadword::parse("   ").unwrap_err(),
-            HeadwordNormalizationError::Empty
-        );
-        // 制表符、换行前端报的是字符集文案，后端更早一步按控制字符拒——两侧都拒，
-        // 只是理由不同；这条断言把顺序钉住，免得字符集校验被挪到归一化之前。
-        assert_eq!(
-            NormalizedHeadword::parse("give\tup").unwrap_err(),
-            HeadwordNormalizationError::ControlCharacter
-        );
-        assert_eq!(
-            NormalizedHeadword::parse(&"a".repeat(201)).unwrap_err(),
-            HeadwordNormalizationError::TooLong
-        );
-    }
-
-    #[test]
-    fn rejects_empty_long_and_control_values() {
-        assert_eq!(
-            normalize_headword(" \t ").unwrap_err(),
-            HeadwordNormalizationError::ControlCharacter
-        );
-        assert_eq!(
-            normalize_headword("   ").unwrap_err(),
-            HeadwordNormalizationError::Empty
-        );
-        assert_eq!(
-            normalize_headword(&"a".repeat(201)).unwrap_err(),
-            HeadwordNormalizationError::TooLong
-        );
+        // 录入校验应先返回归一化错误，再检查录入字符集。
+        let too_long = "a".repeat(201);
+        for (value, expected) in [
+            ("   ", HeadwordNormalizationError::Empty),
+            (" \t ", HeadwordNormalizationError::ControlCharacter),
+            ("give\tup", HeadwordNormalizationError::ControlCharacter),
+            (too_long.as_str(), HeadwordNormalizationError::TooLong),
+        ] {
+            assert_eq!(
+                normalize_headword(value).unwrap_err(),
+                expected,
+                "{value:?}"
+            );
+            assert_eq!(
+                NormalizedHeadword::parse(value).unwrap_err(),
+                expected,
+                "{value:?}"
+            );
+        }
     }
 }
