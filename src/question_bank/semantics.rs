@@ -112,6 +112,29 @@ pub fn meanings_overlap(a: &str, b: &str) -> bool {
         })
     })
 }
+
+/// A reviewed one-character Chinese equivalent can describe a longer label
+/// ("梨" / "梨子"). Use it only as exclusion evidence, never for alignment.
+pub(crate) fn reviewed_term_overlaps(term: &str, other: &str) -> bool {
+    let is_single_han = |value: &str| {
+        let mut chars = value.chars();
+        chars.next().is_some_and(|c| {
+            chars.next().is_none()
+                && matches!(c as u32, 0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x2fa1f)
+        })
+    };
+    let terms = atoms(term);
+    let others = atoms(other);
+    terms.iter().any(|a| {
+        others.iter().any(|b| {
+            a == b
+                || ((a.chars().count() >= 2 && b.chars().count() >= 2
+                    || is_single_han(a)
+                    || is_single_han(b))
+                    && (a.contains(b) || b.contains(a)))
+        })
+    })
+}
 fn gloss_tokens(value: &str) -> HashSet<String> {
     key_v1(value)
         .split(|c: char| !c.is_ascii_alphabetic())
@@ -275,7 +298,7 @@ impl Evidence {
         terms.iter().any(|term| {
             self.translations
                 .iter()
-                .any(|translation| meanings_overlap(term, translation))
+                .any(|translation| reviewed_term_overlaps(term, translation))
         })
     }
 

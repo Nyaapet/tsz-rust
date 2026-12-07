@@ -360,14 +360,14 @@ impl Pool {
                             c.other_definitions
                                 .iter()
                                 .chain(std::iter::once(&c.definition))
-                                .any(|d| definitions_overlap(term, d))
+                                .any(|d| semantics::reviewed_term_overlaps(term, d))
                         })
                         || candidate_equivalents.iter().any(|term| {
                             target
                                 .other_definitions
                                 .iter()
                                 .chain(std::iter::once(&target.definition))
-                                .any(|d| definitions_overlap(term, d))
+                                .any(|d| semantics::reviewed_term_overlaps(term, d))
                         })
                     {
                         continue;
@@ -485,17 +485,21 @@ fn best_choices(
                 && selected.iter().any(|other| {
                     let a = equivalents
                         .get(&(other.source.publication_id, other.source.sense_id))
-                        .into_iter()
-                        .flatten();
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
                     let b = equivalents
                         .get(&(c.source.publication_id, c.source.sense_id))
-                        .into_iter()
-                        .flatten();
-                    std::iter::once(&other.definition).chain(a).any(|left| {
-                        std::iter::once(&c.definition)
-                            .chain(b.clone())
-                            .any(|right| definitions_overlap(left, right))
-                    })
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    definitions_overlap(&other.definition, &c.definition)
+                        || a.iter().any(|left| {
+                            std::iter::once(&c.definition)
+                                .chain(b)
+                                .any(|right| semantics::reviewed_term_overlaps(left, right))
+                        })
+                        || b.iter().any(|right| {
+                            semantics::reviewed_term_overlaps(right, &other.definition)
+                        })
                 }))
         {
             continue;

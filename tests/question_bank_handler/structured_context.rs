@@ -236,6 +236,51 @@ async fn single_choice_rejects_ambiguous_dictionary_sense_matches(pool: PgPool) 
 }
 
 #[sqlx::test]
+async fn single_choice_does_not_treat_single_character_equivalent_as_wrong(pool: PgPool) {
+    let f = fixture(&pool).await;
+    // Leave only two unrelated distractors, so using nashi is the only way
+    // an unsafe implementation could produce a four-option question.
+    wordlists_support::next::review(&pool, f.entries[2], false).await;
+    wordlists_support::next::review(&pool, f.entries[3], false).await;
+    let pear =
+        wordlists_support::next::reviewed_entry_with_draft(&pool, "pear", &["梨"], None, |draft| {
+            draft["senses"][0]["definitions"][0]["text"] = json!("梨树所结的果实");
+        })
+        .await;
+    wordlists_support::next::reviewed_entry_with_draft(&pool, "nashi", &["梨子"], None, |draft| {
+        draft["senses"][0]["definitions"][0]["text"] = json!("梨的果实");
+    })
+    .await;
+    for (word, chinese, gloss) in [
+        ("pear", "梨", "sweet fruit of a pear tree"),
+        ("nashi", "梨子", "crisp fruit of an asian tree"),
+    ] {
+        sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator) SELECT id,$1,$1,'noun',$2,'owned-fixture' FROM dictionary.datasets WHERE status='active'")
+            .bind(word).bind(json!([{"glosses":[gloss],"hypernyms":[{"word":"fruit"}],"translations":[{"code":"zh","word":chinese}]}]))
+            .execute(&pool).await.unwrap();
+    }
+    let (status, list) = call(
+        &f,
+        "POST",
+        "/api/v1/me/wordlists",
+        wordlists_support::create_body(&[pear]),
+    )
+    .await;
+    assert_eq!(status, 200, "{list}");
+    let preview = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        json!({
+            "task_type":"longterm", "wordlist_ids":[list["id"]], "daily_question_count":null,
+            "schedule":null, "question_type":"choice_en_to_zh", "choice_policy":"strict_tiered_v1"
+        }),
+    )
+    .await;
+    assert_eq!(preview["eligible_count"], 0, "{preview}");
+}
+
+#[sqlx::test]
 async fn single_choice_aligns_distractors_using_their_own_translations(pool: PgPool) {
     let f = fixture(&pool).await;
     wordlists_support::next::republish(&pool, f.entries[1], |draft| {
@@ -292,7 +337,7 @@ async fn single_choice_rejects_distractors_that_share_approved_translations(pool
             .as_array_mut()
             .unwrap()
             .push(json!({
-                "id":Uuid::now_v7(), "locale":"zh-Hans", "text":"水果"
+                "id":Uuid::now_v7(), "locale":"zh-Hans", "text":"梨"
             }));
     })
     .await;
@@ -302,7 +347,7 @@ async fn single_choice_rejects_distractors_that_share_approved_translations(pool
             .as_array_mut()
             .unwrap()
             .push(json!({
-                "id":Uuid::now_v7(), "locale":"zh-Hans", "text":"水果"
+                "id":Uuid::now_v7(), "locale":"zh-Hans", "text":"梨子"
             }));
     })
     .await;
