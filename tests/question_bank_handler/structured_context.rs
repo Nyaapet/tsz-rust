@@ -146,11 +146,16 @@ async fn multi_select_can_use_a_safe_single_alternative_from_a_form_list(pool: P
 #[sqlx::test]
 async fn single_choice_can_align_a_published_sense_using_its_own_translation(pool: PgPool) {
     let f = fixture(&pool).await;
-    let pear =
-        wordlists_support::next::reviewed_entry_with_draft(&pool, "pear", &["梨"], None, |draft| {
+    let pear = wordlists_support::next::published_entry_with_draft(
+        &pool,
+        "pear",
+        &["梨"],
+        None,
+        |draft| {
             draft["senses"][0]["definitions"][0]["text"] = json!("梨树所结的果实");
-        })
-        .await;
+        },
+    )
+    .await;
     sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator) SELECT id,'pear','pear','noun',$1,'owned-fixture' FROM dictionary.datasets WHERE status='active'")
         .bind(json!([{"glosses":["sweet fruit of a pear tree"],"hypernyms":[{"word":"fruit"}],"translations":[{"code":"zh","word":"梨"}]}]))
         .execute(&pool).await.unwrap();
@@ -172,7 +177,7 @@ async fn single_choice_can_align_a_published_sense_using_its_own_translation(poo
 #[sqlx::test]
 async fn single_choice_does_not_borrow_another_senses_translation(pool: PgPool) {
     let f = fixture(&pool).await;
-    let pear = wordlists_support::next::reviewed_entry_with_draft(
+    let pear = wordlists_support::next::published_entry_with_draft(
         &pool,
         "pear",
         &["果实", "梨"],
@@ -209,11 +214,16 @@ async fn single_choice_does_not_borrow_another_senses_translation(pool: PgPool) 
 #[sqlx::test]
 async fn single_choice_rejects_ambiguous_dictionary_sense_matches(pool: PgPool) {
     let f = fixture(&pool).await;
-    let pear =
-        wordlists_support::next::reviewed_entry_with_draft(&pool, "pear", &["梨"], None, |draft| {
+    let pear = wordlists_support::next::published_entry_with_draft(
+        &pool,
+        "pear",
+        &["梨"],
+        None,
+        |draft| {
             draft["senses"][0]["definitions"][0]["text"] = json!("梨树结出的果实");
-        })
-        .await;
+        },
+    )
+    .await;
     sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator) SELECT id,'pear','pear','noun',$1,'owned-fixture' FROM dictionary.datasets WHERE status='active'")
         .bind(json!([
             {"glosses":["sweet fruit"],"hypernyms":[{"word":"fruit"}],"translations":[{"code":"zh","word":"梨"}]},
@@ -240,16 +250,27 @@ async fn single_choice_does_not_treat_single_character_equivalent_as_wrong(pool:
     let f = fixture(&pool).await;
     // Leave only two unrelated distractors, so using nashi is the only way
     // an unsafe implementation could produce a four-option question.
-    wordlists_support::next::review(&pool, f.entries[2], false).await;
-    wordlists_support::next::review(&pool, f.entries[3], false).await;
-    let pear =
-        wordlists_support::next::reviewed_entry_with_draft(&pool, "pear", &["梨"], None, |draft| {
+    wordlists_support::next::set_archived(&pool, f.entries[2], true).await;
+    wordlists_support::next::set_archived(&pool, f.entries[3], true).await;
+    let pear = wordlists_support::next::published_entry_with_draft(
+        &pool,
+        "pear",
+        &["梨"],
+        None,
+        |draft| {
             draft["senses"][0]["definitions"][0]["text"] = json!("梨树所结的果实");
-        })
-        .await;
-    wordlists_support::next::reviewed_entry_with_draft(&pool, "nashi", &["梨子"], None, |draft| {
-        draft["senses"][0]["definitions"][0]["text"] = json!("梨的果实");
-    })
+        },
+    )
+    .await;
+    wordlists_support::next::published_entry_with_draft(
+        &pool,
+        "nashi",
+        &["梨子"],
+        None,
+        |draft| {
+            draft["senses"][0]["definitions"][0]["text"] = json!("梨的果实");
+        },
+    )
     .await;
     for (word, chinese, gloss) in [
         ("pear", "梨", "sweet fruit of a pear tree"),
@@ -512,7 +533,7 @@ async fn another_source_cannot_lend_unreviewed_contrasts_to_this_question(pool: 
     let (cricket, _, _) = lookup("cricket").await;
     let (tennis, tennis_sense, tennis_publication) = lookup("tennis").await;
     let (beetle, beetle_sense, beetle_publication) = lookup("beetle").await;
-    let helper = wordlists_support::next::reviewed_entry(&pool, "helper", &["辅助事物"]).await;
+    let helper = wordlists_support::next::published_entry(&pool, "helper", &["辅助事物"]).await;
     wordlists_support::next::republish(&pool, helper, |draft| {
         draft["senses"][0]["relations"] = json!([
             {"id":Uuid::now_v7(),"relation":"contrast","target_word_id":tennis,"target_sense_id":tennis_sense,"target_publication_id":tennis_publication,"score":"100"},
@@ -818,7 +839,7 @@ async fn structured_context_recalls_distractors_on_first_publication(pool: PgPoo
     structured_cricket_list(&pool, &f).await;
     sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator) SELECT dataset_id,'crickete','crickete',pos,senses,source_locator FROM dictionary.entry_contents WHERE source_key='cricket'")
         .execute(&pool).await.unwrap();
-    let entry = wordlists_support::next::reviewed_entry_with_draft(
+    let entry = wordlists_support::next::published_entry_with_draft(
         &pool, "crickete", &["板球", "蟋蟀"], None, |draft| {
             let structure = Uuid::now_v7();
             draft["grammar_structures"] = json!([{

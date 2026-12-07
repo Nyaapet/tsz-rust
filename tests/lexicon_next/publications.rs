@@ -2145,9 +2145,9 @@ async fn form_question_eligibility_survives_legacy_writes_and_freezes_at_publica
 }
 
 #[sqlx::test]
-async fn assessment_limits_distinct_choice_definitions(pool: PgPool) {
+async fn publication_limits_distinct_choice_definitions(pool: PgPool) {
     let author = admin(&pool, PUBLISH).await;
-    let reviewer = admin(&pool, &["words.access", "words.review_assessment"]).await;
+    let legacy_reviewer = admin(&pool, &["words.access", "words.review_assessment"]).await;
     let state = AppState::for_test(pool.clone());
     for overlapping in [true, false] {
         let (path, saved) = fixture(&state, &pool, author).await;
@@ -2188,19 +2188,10 @@ async fn assessment_limits_distinct_choice_definitions(pool: PgPool) {
             1,
         )
         .await;
-        let (s, published) = full_call(
-            &state,
-            author,
-            "POST",
-            &format!("{path}/publications"),
-            command(&preview),
-        )
-        .await;
+        let publish_url = format!("{path}/publications");
+        let input = command(&preview);
+        let (s, published) = full_call(&state, author, "POST", &publish_url, input.clone()).await;
         assert_eq!(s, StatusCode::OK, "{published}");
-        let url = format!("{path}/assessment");
-        let mut decision = json!({"publication_id":published["id"],"lifecycle_revision":published["lifecycle_revision"],"expected_version":0,"approved":true});
-        let (s, review) = full_call(&state, reviewer, "PUT", &url, decision.clone()).await;
-        assert_eq!(s, StatusCode::OK, "{review}");
         let publication: Uuid = published["id"].as_str().unwrap().parse().unwrap();
         let count = || {
             sqlx::query_scalar::<_, i64>("SELECT count(DISTINCT definition_id) FROM learning_source.next_choice_candidates WHERE publication_id=$1")
@@ -2210,8 +2201,15 @@ async fn assessment_limits_distinct_choice_definitions(pool: PgPool) {
             count().await.unwrap(),
             if overlapping { definition_count } else { 0 }
         );
+        let (status, replayed) = full_call(&state, author, "POST", &publish_url, input).await;
+        assert_eq!(status, StatusCode::OK, "{replayed}");
+        assert_eq!(replayed, published);
+        assert_eq!(
+            count().await.unwrap(),
+            if overlapping { definition_count } else { 0 }
+        );
         if overlapping {
-            // Model an already-approved publication indexed by the previous version.
+            // Legacy clients can still repair an index created by an older algorithm.
             sqlx::query(
                 "DELETE FROM learning_source.next_choice_candidates WHERE publication_id=$1",
             )
@@ -2219,17 +2217,26 @@ async fn assessment_limits_distinct_choice_definitions(pool: PgPool) {
             .execute(&pool)
             .await
             .unwrap();
-            decision["expected_version"] = review["version"].clone();
-            let (s, repaired) = full_call(&state, reviewer, "PUT", &url, decision).await;
-            assert_eq!(s, StatusCode::OK, "{repaired}");
-            assert_eq!(repaired, review);
+            let assessment = format!("{path}/assessment");
+            let (status, current) =
+                full_call(&state, legacy_reviewer, "GET", &assessment, Value::Null).await;
+            assert_eq!(status, StatusCode::OK, "{current}");
+            let (status, repaired) = full_call(
+                &state, legacy_reviewer, "PUT", &assessment,
+                json!({
+                    "publication_id": published["id"], "lifecycle_revision": published["lifecycle_revision"],
+                    "expected_version": current["version"], "approved": true
+                }),
+            ).await;
+            assert_eq!(status, StatusCode::OK, "{repaired}");
+            assert_eq!(repaired, current);
             assert_eq!(count().await.unwrap(), definition_count);
         }
     }
 }
 
 #[sqlx::test]
-async fn dictionary_uses_frozen_next_publications_before_teaching_approval(pool: PgPool) {
+async fn dictionary_and_wordlists_use_frozen_next_publications(pool: PgPool) {
     use crate::account_deletion_support::{call as student_call, setup_bound};
     let (state, student) = setup_bound(&pool).await;
     let actor = admin(&pool, PUBLISH).await;
@@ -2300,7 +2307,7 @@ async fn dictionary_uses_frozen_next_publications_before_teaching_approval(pool:
         Value::Null,
     )
     .await;
-    assert_eq!(suggest["items"], json!([]));
+    assert_eq!(suggest["items"][0]["publication_id"], publication["id"]);
     let (status, rejection) = student_call(
         &state,
         &student,
@@ -2317,7 +2324,7 @@ async fn dictionary_uses_frozen_next_publications_before_teaching_approval(pool:
 }
 
 #[sqlx::test]
-async fn reviewed_publication_enters_next_wordlist_and_revocation_blocks_new_answers(pool: PgPool) {
+async fn published_entry_enters_student_wordlist_until_archived(pool: PgPool) {
     use crate::{
         account_deletion_support::call as student_call, learning_tasks_support as learning,
         wordlists_support as lists,
@@ -2331,11 +2338,14 @@ async fn reviewed_publication_enters_next_wordlist_and_revocation_blocks_new_ans
     .await
     .unwrap();
     let author = admin(&pool, PUBLISH).await;
-    let reviewer = admin(&pool, &["words.access", "words.review_assessment"]).await;
     let (path, saved) = fixture(&state, &pool, author).await;
     let entry: Uuid = serde_json::from_value(saved["id"].clone()).unwrap();
+    let search = "/api/v1/wordlists/suggestions?q=centre";
+    let pre = student_call(&state, &auth, "GET", search, Value::Null).await;
+    assert_eq!(pre.0, 200, "{}", pre.1);
+    assert_eq!(pre.1["items"], json!([]));
     let preview = checked(&state, author, &path, 2, 1).await;
-    let (_, p) = full_call(
+    let (status, p) = full_call(
         &state,
         author,
         "POST",
@@ -2343,24 +2353,28 @@ async fn reviewed_publication_enters_next_wordlist_and_revocation_blocks_new_ans
         command(&preview),
     )
     .await;
-    let url = format!("{path}/assessment");
-    let (status, pending) = full_call(&state, author, "GET", &url, Value::Null).await;
-    assert_eq!(status, StatusCode::OK, "{pending}");
-    assert_eq!(pending["approved"], false, "{pending}");
-    let mut decision = json!({"publication_id":p["id"],"lifecycle_revision":pending["lifecycle_revision"],"expected_version":0,"approved":true});
-    let search = "/api/v1/wordlists/suggestions?q=centre";
-    let pre = student_call(&state, &auth, "GET", search, Value::Null).await;
-    assert_eq!(pre.0, 200, "{}", pre.1);
-    assert_eq!(pre.1["items"], json!([]));
-    assert_eq!(
-        full_call(&state, author, "PUT", &url, decision.clone())
-            .await
-            .0,
-        StatusCode::FORBIDDEN
-    );
-    let (s, approved) = full_call(&state, reviewer, "PUT", &url, decision.clone()).await;
-    assert_eq!(s, StatusCode::OK, "{approved}");
-    assert_eq!(approved["approved"], true);
+    assert_eq!(status, StatusCode::OK, "{p}");
+    let found = student_call(&state, &auth, "GET", search, Value::Null).await;
+    assert_eq!(found.0, StatusCode::OK, "{}", found.1);
+    assert_eq!(found.1["items"][0]["publication_id"], p["id"]);
+    let assessment = format!("{path}/assessment");
+    let (status, compatibility) = full_call(&state, author, "GET", &assessment, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{compatibility}");
+    assert_eq!(compatibility["publication_id"], p["id"]);
+    assert_eq!(compatibility["approved"], true);
+    let old_reviewer = admin(&pool, &["words.access", "words.review_assessment"]).await;
+    let (status, error) = full_call(
+        &state,
+        old_reviewer,
+        "PUT",
+        &assessment,
+        json!({
+            "publication_id": p["id"], "lifecycle_revision": p["lifecycle_revision"],
+            "expected_version": compatibility["version"], "approved": false
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
     let idx: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM learning_source.next_choice_candidates WHERE entry_id=$1",
     )
@@ -2369,7 +2383,6 @@ async fn reviewed_publication_enters_next_wordlist_and_revocation_blocks_new_ans
     .await
     .unwrap();
     assert!(idx > 0);
-    let found = student_call(&state, &auth, "GET", search, Value::Null).await;
     assert_eq!(found.1["items"][0]["entry_id"], saved["id"]);
     let typo = student_call(
         &state,
@@ -2409,7 +2422,7 @@ async fn reviewed_publication_enters_next_wordlist_and_revocation_blocks_new_ans
         .unwrap()
         .iter()
         .find(|q| q["prompt"]["definition"] == "某物的中心位置")
-        .expect("reviewed source is included");
+        .expect("published source is included");
     let (s, answer) = student_call(
         &state,
         &auth,
@@ -2420,17 +2433,15 @@ async fn reviewed_publication_enters_next_wordlist_and_revocation_blocks_new_ans
     .await;
     assert_eq!(s, 200, "{answer}");
     assert_eq!(answer["is_correct"], true);
-    decision["approved"] = json!(false);
-    assert_eq!(
-        full_call(&state, reviewer, "PUT", &url, decision.clone())
-            .await
-            .0,
-        StatusCode::CONFLICT
-    );
-    decision["expected_version"] = approved["version"].clone();
-    let (s, revoked) = full_call(&state, reviewer, "PUT", &url, decision).await;
-    assert_eq!(s, StatusCode::OK, "{revoked}");
-    assert_eq!(revoked["approved"], false);
+    let (status, archived) = full_call(
+        &state,
+        author,
+        "POST",
+        "/workspace/commands",
+        list_command("archive", &[(&saved, 2)]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{archived}");
     assert_eq!(
         student_call(&state, &auth, "GET", search, Value::Null)
             .await
@@ -2467,31 +2478,89 @@ async fn reviewed_publication_enters_next_wordlist_and_revocation_blocks_new_ans
     .await
     .unwrap();
     assert_eq!(history, 1);
+    let (status, restored) = full_call(
+        &state,
+        author,
+        "POST",
+        "/workspace/commands",
+        list_command("restore", &[(&saved, 3)]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    let found = student_call(&state, &auth, "GET", search, Value::Null).await;
+    assert_eq!(found.1["items"][0]["publication_id"], p["id"]);
 }
 
 #[sqlx::test]
-async fn republish_requires_new_assessment_and_closed_forms_remain_readable(pool: PgPool) {
+async fn existing_published_entries_are_backfilled_without_review(pool: PgPool) {
     use crate::account_deletion_support::{call as student_call, setup_bound};
     let (state, student) = setup_bound(&pool).await;
     let author = admin(&pool, PUBLISH).await;
-    let reviewer = admin(&pool, &["words.access", "words.review_assessment"]).await;
     let (path, saved) = fixture(&state, &pool, author).await;
-    let review_url = format!("{path}/assessment");
+    let preview = checked(&state, author, &path, 2, 1).await;
+    let (status, publication) = full_call(
+        &state,
+        author,
+        "POST",
+        &format!("{path}/publications"),
+        command(&preview),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{publication}");
+    let entry: Uuid = serde_json::from_value(saved["id"].clone()).unwrap();
+    let publication_id: Uuid = serde_json::from_value(publication["id"].clone()).unwrap();
+    // A publication made before the change may have no student projection at all.
+    sqlx::query("DELETE FROM learning_source.reviewed_publications WHERE id=$1")
+        .bind(publication_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM learning_source.identities WHERE next_id=$1")
+        .bind(entry)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let search = "/api/v1/wordlists/suggestions?q=centre";
+    let (_, missing) = student_call(&state, &student, "GET", search, Value::Null).await;
+    assert_eq!(missing["items"], json!([]));
+
+    for _ in 0..2 {
+        tsz_rust::lexicon_next::backfill_learning_publications(&pool)
+            .await
+            .unwrap();
+        let (status, found) = student_call(&state, &student, "GET", search, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["items"][0]["publication_id"], publication["id"]);
+        let decisions: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM learning_source.reviews WHERE entry_id=$1")
+                .bind(entry)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(decisions, 0);
+    }
+    let (status, rows) = student_call(
+        &state,
+        &student,
+        "POST",
+        "/api/v1/me/wordlists",
+        crate::wordlists_support::create_body(&[entry]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+}
+
+#[sqlx::test]
+async fn republish_applies_form_eligibility_and_keeps_closed_forms_readable(pool: PgPool) {
+    use crate::account_deletion_support::{call as student_call, setup_bound};
+    let (state, student) = setup_bound(&pool).await;
+    let author = admin(&pool, PUBLISH).await;
+    let (path, saved) = fixture(&state, &pool, author).await;
     let publish_url = format!("{path}/publications");
     let preview = checked(&state, author, &path, 2, 1).await;
     let (status, first) = full_call(&state, author, "POST", &publish_url, command(&preview)).await;
     assert_eq!(status, StatusCode::OK);
-    let (_, initial) = full_call(&state, reviewer, "GET", &review_url, Value::Null).await;
-    let review = |id: &Value, state: &Value| json!({"publication_id":id,"lifecycle_revision":state["lifecycle_revision"],"expected_version":state["version"],"approved":true});
-    let (status, approved) = full_call(
-        &state,
-        reviewer,
-        "PUT",
-        &review_url,
-        review(&first["id"], &initial),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{approved}");
     let mut draft = saved["draft"].clone();
     let form = draft["form_editor"]["pos"][0]["forms"][0]["id"].clone();
     draft["form_question_eligibility"] = json!([{"form_id":form,"eligible":false}]);
@@ -2505,30 +2574,9 @@ async fn republish_requires_new_assessment_and_closed_forms_remain_readable(pool
     .await;
     assert_eq!(status, StatusCode::OK, "{updated}");
     let preview = checked(&state, author, &path, 3, 2).await;
-    let (_, second) = full_call(&state, author, "POST", &publish_url, command(&preview)).await;
-    let (_, pending) = full_call(&state, reviewer, "GET", &review_url, Value::Null).await;
-    assert_eq!(pending["approved"], false);
-    assert_eq!(
-        full_call(
-            &state,
-            reviewer,
-            "PUT",
-            &review_url,
-            review(&first["id"], &approved)
-        )
-        .await
-        .0,
-        StatusCode::CONFLICT
-    );
-    let (status, ok) = full_call(
-        &state,
-        reviewer,
-        "PUT",
-        &review_url,
-        review(&second["id"], &pending),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{ok}");
+    assert_ne!(updated["revision"], first["revision"]);
+    let (status, second) = full_call(&state, author, "POST", &publish_url, command(&preview)).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
     let matches = student_call(
         &state,
         &student,

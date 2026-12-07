@@ -464,7 +464,7 @@ async fn prepare(
             "语体或行业配置已失效，请重新选择后发布",
         ));
     }
-    // Text publication is allowed; it never grants listening or assessment eligibility.
+    // Text publication can proceed with audio gaps. Listening still checks its own assets.
     audio_warnings(&document, &mut warnings);
     for sentence in &snapshot.sentence_resources {
         audio_warnings(
@@ -994,6 +994,7 @@ pub async fn publish(
         .await
         .map_err(AppError::internal)?;
     }
+    super::learning_publication::project_current(&mut tx, id).await?;
     // The immutable snapshot owns the successful bindings after this commit.
     sqlx::query("DELETE FROM lexicon_next.form_audio_preparations WHERE entry_id=$1")
         .bind(id)

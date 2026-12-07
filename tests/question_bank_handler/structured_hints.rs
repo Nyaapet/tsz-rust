@@ -169,7 +169,7 @@ async fn structured_coverage_replaces_the_active_batch_after_a_distractor_is_wit
             .fetch_one(&pool)
             .await
             .unwrap();
-    wordlists_support::next::review(&pool, tennis, false).await;
+    wordlists_support::next::set_archived(&pool, tennis, true).await;
     let withdrawn = structured_request(
         &f,
         "GET",

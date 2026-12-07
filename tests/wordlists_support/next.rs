@@ -76,20 +76,20 @@ pub async fn command(
     result
 }
 
-pub async fn reviewed_entry(pool: &PgPool, label: &str, glosses: &[&str]) -> Uuid {
-    reviewed_entry_with_alias(pool, label, glosses, None).await
+pub async fn published_entry(pool: &PgPool, label: &str, glosses: &[&str]) -> Uuid {
+    published_entry_with_alias(pool, label, glosses, None).await
 }
 
-pub async fn reviewed_entry_with_alias(
+pub async fn published_entry_with_alias(
     pool: &PgPool,
     label: &str,
     glosses: &[&str],
     alias: Option<&str>,
 ) -> Uuid {
-    reviewed_entry_with_draft(pool, label, glosses, alias, |_| {}).await
+    published_entry_with_draft(pool, label, glosses, alias, |_| {}).await
 }
 
-pub async fn reviewed_entry_with_draft(
+pub async fn published_entry_with_draft(
     pool: &PgPool,
     label: &str,
     glosses: &[&str],
@@ -148,24 +148,45 @@ pub async fn reviewed_entry_with_draft(
     )
     .await;
     assert_eq!(preview["can_publish"], true, "{preview}");
-    let publication=command(&state,actor,"POST",&format!("{path}/publications"),json!({"request_id":Uuid::now_v7(),"base_revision":saved["revision"],"base_lifecycle_revision":1,"preview_token":preview["preview_token"]})).await;
-    command(&state,actor,"PUT",&format!("{path}/assessment"),json!({"publication_id":publication["id"],"lifecycle_revision":publication["lifecycle_revision"],"expected_version":0,"approved":true})).await;
+    command(&state,actor,"POST",&format!("{path}/publications"),json!({"request_id":Uuid::now_v7(),"base_revision":saved["revision"],"base_lifecycle_revision":1,"preview_token":preview["preview_token"]})).await;
     id
 }
 
 pub async fn entry(pool: &PgPool, label: &str) -> Uuid {
-    reviewed_entry(pool, label, &["测试中文"]).await
+    published_entry(pool, label, &["测试中文"]).await
 }
 pub async fn full_entry(pool: &PgPool, label: &str) -> Uuid {
-    reviewed_entry(pool, label, &["测试中文", "专用词义"]).await
+    published_entry(pool, label, &["测试中文", "专用词义"]).await
 }
 
-pub async fn review(pool: &PgPool, id: Uuid, approved: bool) {
+pub async fn set_archived(pool: &PgPool, id: Uuid, archived: bool) {
     let state = AppState::for_test(pool.clone());
     let actor = super::admin(pool).await;
-    let path = format!("/entries/{id}/assessment");
-    let current = command(&state, actor, "GET", &path, Value::Null).await;
-    command(&state,actor,"PUT",&path,json!({"publication_id":current["publication_id"],"lifecycle_revision":current["lifecycle_revision"],"expected_version":current["version"],"approved":approved})).await;
+    let entry = command(
+        &state,
+        actor,
+        "GET",
+        &format!("/workspace/entries/{id}"),
+        Value::Null,
+    )
+    .await;
+    let action = if archived { "archive" } else { "restore" };
+    command(
+        &state,
+        actor,
+        "POST",
+        "/workspace/commands",
+        json!({
+            "request_id": Uuid::now_v7(),
+            "action": action,
+            "items": [{
+                "entry_id": id,
+                "base_revision": entry["revision"],
+                "base_lifecycle_revision": entry["lifecycle_revision"]
+            }]
+        }),
+    )
+    .await;
 }
 pub async fn republish(pool: &PgPool, id: Uuid, edit: impl FnOnce(&mut Value)) {
     let state = AppState::for_test(pool.clone());
@@ -200,5 +221,4 @@ pub async fn republish(pool: &PgPool, id: Uuid, edit: impl FnOnce(&mut Value)) {
     .await;
     assert_eq!(preview["can_publish"], true, "{preview}");
     command(&state,actor,"POST",&format!("{path}/publications"),json!({"request_id":Uuid::now_v7(),"base_revision":base["base_revision"],"base_lifecycle_revision":base["base_lifecycle_revision"],"preview_token":preview["preview_token"]})).await;
-    review(pool, id, true).await;
 }

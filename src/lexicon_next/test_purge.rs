@@ -137,7 +137,7 @@ async fn ensure_no_external_references(
     )
     .await?;
     let used_by_students: bool = sqlx::query_scalar(
-        "SELECT CASE WHEN EXISTS(SELECT FROM learning_source.reviews WHERE entry_id=ANY($1)) THEN
+        "SELECT CASE WHEN EXISTS(SELECT FROM learning_source.identities WHERE next_id=ANY($1)) THEN
             EXISTS(SELECT FROM wordlist_items WHERE entry_id=ANY($1))
             OR EXISTS(SELECT FROM wordlist_review_requests WHERE entry_ids && $1)
             OR EXISTS(SELECT FROM learning_memories WHERE entry_id=ANY($1))

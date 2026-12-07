@@ -17,7 +17,7 @@ pub async fn setup(pool: &PgPool) -> (AppState, AuthUser, Uuid) {
     .await
     .unwrap();
     let entry =
-        wordlists_support::next::reviewed_entry(pool, "apple", &["测试中文", "专用词义"]).await;
+        wordlists_support::next::published_entry(pool, "apple", &["测试中文", "专用词义"]).await;
     let list = call(
         &state,
         &auth,

@@ -567,6 +567,9 @@ pub async fn command(
                 };
                 sqlx::query("UPDATE lexicon_next.entries SET status=$2,lifecycle_revision=lifecycle_revision+1 WHERE id=$1")
                     .bind(target.entry_id).bind(next).execute(&mut *tx).await.map_err(annotation_write_error)?;
+                if next == "published" {
+                    super::learning_publication::project_current(&mut tx, target.entry_id).await?;
+                }
             }
             NextListAction::Delete => {
                 // Only new-language drafts exist here; FK checks remain enabled.

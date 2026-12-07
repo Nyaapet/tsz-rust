@@ -452,7 +452,9 @@ TASK#190 与后续 #402 的耦合：录音 `is_default` 保留 absent／true／f
 
 跨仓主记录见前端仓库 `docs/features/zentao-232-form-eligibility/README.md`。目录字段 `default_question_eligible` 只初始化新增词形。新版词条和发布读写使用 `x-tsz-next-form-questions: v1`，以具体词形 ID 保存设置，旧客户端省略时保留既有值。
 
-`GET /api/v1/admin/lexicon-next/entries/{id}/assessment` 读取当前发布版本和测评资格。`PUT` 需要 `words.review_assessment`，提交 `publication_id`、`lifecycle_revision`、`expected_version` 和 `approved`，版本过期返回 409。学生词表同时读取旧库及当前审核通过的新版发布；候选搜索和批量导入携带 `X-TSZ-Wordlist-Source: v1` 时返回可选的 `source_library`。撤销或重发后按新的资格重新取题。
+学生词表同时读取旧库与新版当前发布。发布和恢复时自动准备学生用的内容与索引，启动时补齐已有发布。归档移出题源，词形出题开关继续随发布版本生效。候选搜索和批量导入携带 `X-TSZ-Wordlist-Source: v1` 时返回可选的 `source_library`。
+
+旧 Admin 仍可通过 `GET /api/v1/admin/lexicon-next/entries/{id}/assessment` 读取兼容状态。保留原 `PUT` 的权限与响应结构；与当前状态完全一致的通过请求可重放，尝试撤销或使用过期版本时返回 409。历史决定留作原始记录。
 
 ### 智能词库词形发布配音
 

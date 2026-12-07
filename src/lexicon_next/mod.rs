@@ -16,6 +16,8 @@ pub mod generation;
 mod grammar;
 pub mod inbound_references;
 pub mod language;
+mod learning_publication;
+pub use learning_publication::backfill_learning_publications;
 pub mod list_model;
 pub mod model;
 pub mod publication_model;

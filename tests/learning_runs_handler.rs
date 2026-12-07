@@ -33,7 +33,7 @@ async fn translation_preview_recognizes_the_mode_without_advertising_an_unconfig
 #[sqlx::test]
 async fn source_update_archive_and_deleted_source_receipt(pool: PgPool) {
     let (state, auth, _) = setup(&pool).await;
-    let source = wordlists_support::next::reviewed_entry_with_alias(
+    let source = wordlists_support::next::published_entry_with_alias(
         &pool,
         "apple",
         &["测试中文", "专用词义"],
