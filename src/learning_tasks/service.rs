@@ -141,6 +141,7 @@ pub(super) async fn candidates_for_sources(
         .iter()
         .filter(|e| access.new_learning_publication(e).is_none())
         .count() as i64;
+    use super::plans::{dto::PracticeQuestionType as Kind, readiness::TypeSupply};
     use crate::question_bank::learning as choice;
     if matches!(
         question_type,
@@ -161,6 +162,7 @@ pub(super) async fn candidates_for_sources(
             structured::build_pool(tx, &sources, context, &custom, spelling, multiple).await?;
         if multiple && choice::multi_allows_single(policy) {
             let singles = choice::build_pool(tx, &sources, context, true, true).await?;
+            result.practice_supply.extend(singles.practice_supply);
             let mut singles: std::collections::BTreeMap<_, _> = singles
                 .candidates
                 .into_iter()
@@ -202,11 +204,17 @@ pub(super) async fn candidates_for_sources(
         strict_choice_preview(&mut candidates, access, context)?;
         return Ok(candidates);
     }
+    let mut spelling_count = if choice {
+        0
+    } else {
+        candidates.candidates.len()
+    };
     if wordlist && choice {
         let mut spelling = build_wordlist_candidates(
             &access.learning_sources(&context.english_variant)?,
             context,
         )?;
+        spelling_count = spelling.candidates.len();
         spelling.candidates.retain(|candidate| {
             !candidates
                 .candidates
@@ -221,12 +229,18 @@ pub(super) async fn candidates_for_sources(
         for source in &access.custom {
             if let Some((revision, generation)) = access.lists.get(&source.wordlist_id) {
                 match custom_candidate(source, *revision, *generation) {
-                    Ok(candidate) => candidates.candidates.push(candidate),
+                    Ok(candidate) => {
+                        spelling_count += 1;
+                        candidates.candidates.push(candidate);
+                    }
                     Err(reason) => reason.record(&mut candidates.exclusions),
                 }
             }
         }
     }
+    candidates
+        .practice_supply
+        .insert(Kind::Spelling, TypeSupply::counted(spelling_count));
     Ok(candidates)
 }
 

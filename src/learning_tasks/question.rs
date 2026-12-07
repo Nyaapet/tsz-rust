@@ -74,6 +74,10 @@ pub struct LearningSource {
     pub content: PublishedContentV3,
 }
 pub struct CandidatePool {
+    pub(crate) practice_supply: std::collections::BTreeMap<
+        super::plans::dto::PracticeQuestionType,
+        super::plans::readiness::TypeSupply,
+    >,
     pub choice_preview: Option<super::plans::dto::ChoicePlanPreview>,
     pub choice_failures: std::collections::HashMap<String, String>,
     pub candidates: Vec<Candidate>,
@@ -219,6 +223,7 @@ fn build_with_policy(
     structured: bool,
 ) -> Result<CandidatePool, AppError> {
     let mut pool = CandidatePool {
+        practice_supply: Default::default(),
         choice_failures: Default::default(),
         choice_preview: None,
         candidates: vec![],
