@@ -193,9 +193,7 @@ fn validate(input: &PreviewLearningPlan) -> Result<(), AppError> {
         && (kind != Some(choice::FORM_SPELLING)
             || input.task_type != LearningTaskType::Longterm
             || input.wordlist_ids.len() != 1
-            || input.schedule.is_some()
-            || input.follow_along_mode.is_some()
-            || input.translation_mode.is_some())
+            || input.schedule.is_some())
     {
         return Err(invalid("原形拼写续练仅适用于单份词表的长期练习"));
     }

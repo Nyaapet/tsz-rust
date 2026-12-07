@@ -12,7 +12,7 @@ use tower::ServiceExt;
 use tsz_rust::{auth::extract::AuthUser, state::AppState};
 use uuid::Uuid;
 
-const CAPS: &str = "practice-config-v1,mastery-v1,translation-v1";
+const CAPS: &str = "practice-config-v1,mastery-v1,translation-v1,choice-v1,strict-choice-v1,wordlist-spelling-v1,choice-en-to-zh-v1,multi-select-v1,mixed-follow-along-v1";
 const REFERENCE: &str = "Centre the picture on the wall.";
 const PROMPT: &str = "把画放在墙面正中央。";
 const PARAPHRASE: &str = "Put the picture in the middle of the wall.";
@@ -216,6 +216,141 @@ async fn examiner(app: Router) -> (String, tokio::task::JoinHandle<()>) {
     let url = format!("http://{}/review", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (url, server)
+}
+
+async fn direct_translation_list(pool: &PgPool) -> (AppState, AuthUser, Value) {
+    let (state, auth, _) = learning_tasks_support::setup(pool).await;
+    let state = state.with_translation_reviewer_for_test("http://127.0.0.1:9/review");
+    let entry = published_entry(pool, &state, REFERENCE).await;
+    let list = ok(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/me/wordlists",
+        json!({
+            "idempotency_key":Uuid::now_v7(),"name":"翻译续练",
+            "items":[
+                {"entry_id":entry,"private_note":""},
+                {"item_id":Uuid::now_v7(),"custom_word":{"word":"bird","definition":"鸟"},"private_note":""}
+            ]
+        }),
+    )
+    .await;
+    (state, auth, list["id"].clone())
+}
+
+async fn create_direct_plan(
+    state: &AppState,
+    auth: &AuthUser,
+    preview: Value,
+    reuse: bool,
+) -> Value {
+    let mut input = preview.clone();
+    if input.get("reuse_active").is_none() && reuse {
+        input["reuse_active"] = json!(true);
+    }
+    let shown = ok(
+        state,
+        auth,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        preview,
+    )
+    .await;
+    assert_eq!(shown["can_create"], true, "{shown}");
+    input["name"] = json!("词表练习");
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    input["preview_fingerprint"] = shown["preview_fingerprint"].clone();
+    ok(state, auth, "POST", "/api/v1/me/learning-plans", input).await
+}
+
+#[sqlx::test]
+async fn pure_spelling_does_not_resume_an_unfinished_translation_run(pool: PgPool) {
+    let (state, auth, list) = direct_translation_list(&pool).await;
+    let base = json!({
+        "task_type":"longterm","wordlist_ids":[list],"daily_question_count":null,
+        "schedule":null,"practice_mode":"mastery_v1"
+    });
+    let mut translation = base.clone();
+    translation["translation_mode"] = json!("only_v1");
+    let first = create_direct_plan(&state, &auth, translation, true).await;
+    let run = ok(
+        &state,
+        &auth,
+        "POST",
+        &format!(
+            "/api/v1/me/learning-plans/{}/runs",
+            first["task"]["id"].as_str().unwrap()
+        ),
+        learning_tasks_support::start_body(None),
+    )
+    .await;
+    let page = ok(
+        &state,
+        &auth,
+        "GET",
+        &format!(
+            "/api/v1/me/learning-runs/{}/questions",
+            run["id"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await;
+    assert!(page["items"][0]["translation"].is_object());
+
+    let mut spelling = base;
+    spelling["question_type"] = json!("form_spelling_zh_to_en");
+    spelling["reuse_active"] = json!(true);
+    let second = create_direct_plan(&state, &auth, spelling, true).await;
+    assert_ne!(second["task"]["id"], first["task"]["id"], "{second}");
+}
+
+#[sqlx::test]
+async fn direct_spelling_with_translation_resumes_the_same_run(pool: PgPool) {
+    let (state, auth, list) = direct_translation_list(&pool).await;
+    let input = json!({
+        "task_type":"longterm","wordlist_ids":[list],"daily_question_count":null,"schedule":null,
+        "practice_mode":"mastery_v1","question_type":"form_spelling_zh_to_en",
+        "translation_mode":"mixed_v1","reuse_active":true
+    });
+    let first = create_direct_plan(&state, &auth, input.clone(), true).await;
+    let run = ok(
+        &state,
+        &auth,
+        "POST",
+        &format!(
+            "/api/v1/me/learning-plans/{}/runs",
+            first["task"]["id"].as_str().unwrap()
+        ),
+        learning_tasks_support::start_body(None),
+    )
+    .await;
+    let questions_path = format!(
+        "/api/v1/me/learning-runs/{}/questions",
+        run["id"].as_str().unwrap()
+    );
+    let page = ok(&state, &auth, "GET", &questions_path, Value::Null).await;
+    let first_question = &page["items"][0];
+    assert!(
+        first_question["translation"].is_object(),
+        "{first_question}"
+    );
+    let answered = ok(
+        &state,
+        &auth,
+        "POST",
+        &format!(
+            "{questions_path}/{}/translation",
+            first_question["id"].as_str().unwrap()
+        ),
+        step("submit", Some(REFERENCE)),
+    )
+    .await;
+    assert_eq!(answered["run"]["answered_count"], 1);
+    let resumed = create_direct_plan(&state, &auth, input, true).await;
+    assert_eq!(resumed["task"]["id"], first["task"]["id"]);
+    assert_eq!(resumed["current_run"]["id"], run["id"]);
+    assert_eq!(resumed["current_run"]["answered_count"], 1);
 }
 
 #[sqlx::test]
