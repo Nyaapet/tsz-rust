@@ -525,7 +525,7 @@ async fn prepare_relation_targets(
                     .entry(target)
                     .or_default()
                     .push((slots.len(), sense_id));
-                slots.push((relation.id, None));
+                slots.push((relation.id, relation.target_publication_id, None));
             } else {
                 warnings.push(issue(
                     relation.id,
@@ -589,7 +589,7 @@ async fn prepare_relation_targets(
                 })
                 .cloned()
                 .unwrap_or_default();
-            slots[index].1 = Some(NextPublicationRelation {
+            slots[index].2 = Some(NextPublicationRelation {
                 entry_id: target,
                 sense_id: sense.id,
                 publication_id,
@@ -600,9 +600,17 @@ async fn prepare_relation_targets(
         }
     }
     let mut targets = Vec::with_capacity(slots.len());
-    for (relation_id, resolved) in slots {
+    for (relation_id, reviewed_publication, resolved) in slots {
         if let Some(resolved) = resolved {
-            targets.push(resolved);
+            if reviewed_publication.is_some_and(|id| id != resolved.publication_id) {
+                issues.push(issue(
+                    relation_id,
+                    "relations",
+                    "对照词义已更新，请重新选择并审核",
+                ));
+            } else {
+                targets.push(resolved);
+            }
         } else {
             issues.push(issue(
                 relation_id,

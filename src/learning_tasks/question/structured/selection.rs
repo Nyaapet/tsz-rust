@@ -266,22 +266,31 @@ fn wrong_quality(
     let mut best = 0;
     let mut all_curated = true;
     let mut all_aligned = true;
+    let mut has_contrast = false;
     for a in positive {
         if conflicts(a, c) || catalog.equivalent_labels(a, c) || catalog.synonyms(a, c) {
             return None;
         }
         let a_ev = &catalog.positive_semantics.evidence[&a.accepted_spellings];
-        let curated = m
-            .meanings
-            .senses
-            .iter()
-            .find(|s| s.id == a.source.sense_id)
-            .is_some_and(|s| {
-                s.relations.iter().any(|r| {
-                    matches!(r.relation.as_str(), "antonym" | "contrast")
-                        && r.bound_target() == Some((c.source.entry_id, c.source.sense_id))
-                })
-            });
+        let sense = m.meanings.senses.iter().find(|s| s.id == a.source.sense_id);
+        has_contrast |= sense.is_some_and(|s| {
+            s.relations.iter().any(|r| {
+                r.relation == "contrast"
+                    && r.bound_target() == Some((c.source.entry_id, c.source.sense_id))
+            })
+        });
+        let curated = sense.is_some_and(|s| {
+            s.relations.iter().any(|r| {
+                r.bound_target() == Some((c.source.entry_id, c.source.sense_id))
+                    && (r.relation == "antonym"
+                        || (r.relation == "contrast"
+                            && catalog.contrast_publications.get(&(
+                                m.publication,
+                                c.source.entry_id,
+                                c.source.sense_id,
+                            )) == Some(&c.source.publication_id)))
+            })
+        });
         all_curated &= curated;
         if a_ev.complete
             && c_ev.complete
@@ -297,7 +306,9 @@ fn wrong_quality(
             best = best.max(ctx.quality(a, other, c).unwrap_or(0));
         }
     }
-    if all_curated {
+    if has_contrast && !all_curated {
+        None
+    } else if all_curated {
         Some(200)
     } else {
         (all_aligned && best > 0).then_some(best)

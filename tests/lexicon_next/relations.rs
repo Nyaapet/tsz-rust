@@ -127,7 +127,8 @@ async fn curated_contrasts_are_hidden_and_preserved_for_older_editors(pool: PgPo
         StatusCode::UNPROCESSABLE_ENTITY
     );
     let contrast = json!({"id":Uuid::now_v7(),"relation":"contrast",
-        "target_word_id":target["id"],"target_sense_id":target["draft"]["senses"][0]["id"],"score":"100"});
+        "target_word_id":target["id"],"target_sense_id":target["draft"]["senses"][0]["id"],
+        "target_publication_id":Uuid::now_v7(),"score":"100"});
     let mut draft = source["draft"].clone();
     draft["senses"][0]["relations"] = json!([contrast]);
     let body = json!({"expected_revision":2,"draft":draft});

@@ -978,7 +978,7 @@ impl Modify for SmartLexiconV3SchemaAddon {
             "WordRelationWritableV3",
             vec![
                 (
-                    vec!["target_word_id", "target_sense_id"],
+                    vec!["target_word_id", "target_sense_id", "target_publication_id"],
                     vec!["target_word_id", "target_sense_id"],
                 ),
                 (
@@ -2588,6 +2588,12 @@ mod tests {
         let writable_relations = schemas["WordRelationWritableV3"]["oneOf"]
             .as_array()
             .expect("relation request must be a strict union");
+        assert!(
+            writable_relations
+                .iter()
+                .any(|branch| branch["properties"]["target_publication_id"]["format"] == "uuid"),
+            "reviewed contrast version must be allowed in the bound relation contract"
+        );
         for field in ["target_headword", "target_gloss"] {
             assert!(
                 writable_relations

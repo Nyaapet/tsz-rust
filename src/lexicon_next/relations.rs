@@ -26,8 +26,14 @@ pub(super) fn validate(draft: &NextDraft, ids: &mut HashSet<Uuid>) -> Result<(),
             {
                 return Err(invalid("拓展词类型、分值或关联词义无效"));
             }
-            if row.relation == "contrast" && row.target_word_id.is_none() {
-                return Err(invalid("多选对照项必须关联词条的具体词义"));
+            if row.relation == "contrast"
+                && (row.target_word_id.is_none()
+                    || row.target_publication_id.is_none_or(|id| id.is_nil()))
+            {
+                return Err(invalid("多选对照项必须关联已发布词义及其审核版本"));
+            }
+            if row.relation != "contrast" && row.target_publication_id.is_some() {
+                return Err(invalid("只有多选对照项可以指定审核版本"));
             }
             if let Some(word) = row.target_word_id {
                 if word.is_nil()

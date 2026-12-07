@@ -1817,6 +1817,10 @@ pub struct WordRelationWritableV3 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub target_sense_id: Option<Uuid>,
+    /// Published target version explicitly reviewed for a contrast relation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub target_publication_id: Option<Uuid>,
     /// Unlinked display text; saving and publishing never creates or binds a target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
