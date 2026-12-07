@@ -147,38 +147,20 @@ mod tests {
     // 边界钉死，否则 login-code 和 login 各自重写会漂移（正是 #4 的病根）。
 
     #[test]
-    fn future_lock_is_locked() {
+    fn only_future_lock_deadlines_are_locked() {
+        // 与 register_failed_login 的 SQL 判据一致，截止时刻即解锁。
         let now = Utc::now();
-        let admin = admin_with_lock(Some(now + Duration::minutes(10)));
-        assert!(admin.is_locked(now), "locked_until 在未来应视为锁定");
-    }
-
-    #[test]
-    fn past_lock_is_not_locked() {
-        // 过去的 locked_until 不是锁（自动解锁，无 cron）——设计 §3。
-        let now = Utc::now();
-        let admin = admin_with_lock(Some(now - Duration::minutes(1)));
-        assert!(!admin.is_locked(now), "已过期的 locked_until 不应视为锁定");
-    }
-
-    #[test]
-    fn none_lock_is_not_locked() {
-        let admin = admin_with_lock(None);
-        assert!(
-            !admin.is_locked(Utc::now()),
-            "locked_until 为 None 不应视为锁定"
-        );
-    }
-
-    #[test]
-    fn exactly_now_is_not_locked() {
-        // 判据是严格 `> now`：截止时刻整点即视为已解锁（边界不含），
-        // 与 register_failed_login 里 `locked_until > NOW()` 的 SQL 判据一致。
-        let now = Utc::now();
-        let admin = admin_with_lock(Some(now));
-        assert!(
-            !admin.is_locked(now),
-            "locked_until == now 应视为已解锁（严格大于）"
-        );
+        for (deadline, expected) in [
+            (Some(now + Duration::minutes(10)), true),
+            (Some(now - Duration::minutes(1)), false),
+            (Some(now), false),
+            (None, false),
+        ] {
+            assert_eq!(
+                admin_with_lock(deadline).is_locked(now),
+                expected,
+                "{deadline:?}"
+            );
+        }
     }
 }

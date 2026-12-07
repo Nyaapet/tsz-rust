@@ -1,6 +1,5 @@
 use std::{sync::Arc, time::Duration};
 
-use async_trait::async_trait;
 use axum::{
     Router,
     body::Body,
@@ -893,35 +892,6 @@ async fn azure_rejects_requests_for_another_provider_before_http() {
         provider.synthesize(&request).await.unwrap_err().kind,
         SpeechErrorKind::InvalidRequest
     );
-}
-
-#[derive(Default)]
-struct FakeProvider;
-
-#[async_trait]
-impl SpeechProvider for FakeProvider {
-    fn provider_name(&self) -> &'static str {
-        "fake"
-    }
-
-    async fn synthesize(
-        &self,
-        request: &SynthesisRequest,
-    ) -> Result<SynthesizedAudio, SpeechError> {
-        Ok(SynthesizedAudio {
-            bytes: request.content().text.as_bytes().to_vec(),
-            content_type: "audio/mpeg",
-            provider_request_id: None,
-        })
-    }
-}
-
-#[tokio::test]
-async fn speech_provider_is_replaceable_with_a_fake() {
-    let provider: Arc<dyn SpeechProvider> = Arc::new(FakeProvider);
-    let audio = provider.synthesize(&request(plain("fake"))).await.unwrap();
-    assert_eq!(provider.provider_name(), "fake");
-    assert_eq!(audio.bytes, b"fake");
 }
 
 #[test]

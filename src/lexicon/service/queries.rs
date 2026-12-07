@@ -725,21 +725,18 @@ mod v3_list_dialects_tests {
     use super::*;
 
     #[test]
-    fn any_distinguish_group_yields_uk_us() {
-        let modes = ["unified".to_owned(), "distinguish".to_owned()];
-        assert_eq!(v3_list_dialects(&modes), vec![Dialect::Uk, Dialect::Us]);
-    }
-
-    #[test]
-    fn all_unified_groups_yield_common() {
-        assert_eq!(
-            v3_list_dialects(&["unified".to_owned()]),
-            vec![Dialect::Common]
-        );
-    }
-
-    #[test]
-    fn no_group_yields_empty() {
-        assert!(v3_list_dialects(&[]).is_empty());
+    fn list_dialects_follow_current_spelling_modes() {
+        let cases: &[(&[&str], &[Dialect])] = &[
+            (&["unified", "distinguish"], &[Dialect::Uk, Dialect::Us]),
+            (&["unified"], &[Dialect::Common]),
+            (&[], &[]),
+        ];
+        for &(modes, expected) in cases {
+            let modes = modes
+                .iter()
+                .map(|mode| (*mode).to_owned())
+                .collect::<Vec<_>>();
+            assert_eq!(v3_list_dialects(&modes), expected, "{modes:?}");
+        }
     }
 }

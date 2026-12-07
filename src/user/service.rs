@@ -296,21 +296,9 @@ mod display_name_tests {
         assert_eq!(d.as_str(), "Alice", "两端空白应被 trim 掉");
     }
 
-    /// `'` `"` `&` 在没有 `<` `>` 时构不成标签，是合法昵称的一部分
-    /// （O'Brien、Tom&Jerry、a"b），不能误杀。
     #[test]
-    fn accepts_apostrophe_quote_ampersand() {
-        for name in ["O'Brien", "Tom&Jerry", "a\"b"] {
-            let d =
-                DisplayName::parse(name).unwrap_or_else(|e| panic!("{name:?} 应放行，却报 {e:?}"));
-            assert_eq!(d.as_str(), name, "放行的名字应原样保留");
-        }
-    }
-
-    /// 多语言昵称合法：非 ASCII 字母原样放行，校验不能是 ASCII-only。
-    #[test]
-    fn accepts_non_ascii_letters() {
-        for name in ["新昵称", "他/她", "Björk"] {
+    fn preserves_legal_punctuation_and_non_ascii_letters() {
+        for name in ["O'Brien", "Tom&Jerry", "a\"b", "新昵称", "他/她", "Björk"] {
             let d =
                 DisplayName::parse(name).unwrap_or_else(|e| panic!("{name:?} 应放行，却报 {e:?}"));
             assert_eq!(d.as_str(), name);
@@ -333,12 +321,16 @@ mod display_name_tests {
 
     // ——————————————— 长度：按 char 数，不是 byte ———————————————
 
-    /// 50 字符是上界，恰好 50 应通过。
     #[test]
-    fn accepts_exactly_50_chars() {
-        let name = "a".repeat(50);
-        let d = DisplayName::parse(&name).expect("恰好 50 字符应通过");
-        assert_eq!(d.as_str().chars().count(), 50);
+    fn accepts_fifty_unicode_characters_after_trimming() {
+        let ascii = "a".repeat(50);
+        let chinese = "字".repeat(50);
+        let padded = format!("   {ascii}   ");
+        for (raw, expected) in [(&ascii, &ascii), (&chinese, &chinese), (&padded, &ascii)] {
+            let name = DisplayName::parse(raw)
+                .unwrap_or_else(|e| panic!("{raw:?} trim 后恰好 50 字符，应放行，却报 {e:?}"));
+            assert_eq!(name.as_str(), expected);
+        }
     }
 
     /// 超过 50 字符 → TooLong。
@@ -349,24 +341,6 @@ mod display_name_tests {
             matches!(DisplayName::parse(&name), Err(DisplayNameError::TooLong)),
             "51 字符应判 TooLong"
         );
-    }
-
-    /// 长度按 Unicode `char` 数、不是字节数：50 个中文（150 字节）应通过。
-    /// 若误用 `raw.len()`（字节）会得到 150 > 50 而错判 TooLong——这条专门网住它。
-    #[test]
-    fn length_counts_chars_not_bytes() {
-        let name = "字".repeat(50); // 50 char，150 byte
-        assert_eq!(name.len(), 150, "前提：50 个中文是 150 字节");
-        let d = DisplayName::parse(&name).expect("50 个中文字符应通过（按 char 数）");
-        assert_eq!(d.as_str().chars().count(), 50);
-    }
-
-    /// 长度应在 **trim 之后**再数：两端各垫 3 个空格、中间恰好 50 字符 → 通过。
-    #[test]
-    fn length_measured_after_trim() {
-        let name = format!("   {}   ", "a".repeat(50));
-        let d = DisplayName::parse(&name).expect("trim 后恰好 50 字符应通过");
-        assert_eq!(d.as_str().chars().count(), 50);
     }
 
     // ——————————————— 禁用字符：< > ———————————————
