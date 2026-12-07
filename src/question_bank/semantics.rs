@@ -112,6 +112,29 @@ pub fn meanings_overlap(a: &str, b: &str) -> bool {
         })
     })
 }
+
+/// A reviewed one-character Chinese equivalent can describe a longer label
+/// ("梨" / "梨子"). Use it only as exclusion evidence, never for alignment.
+pub(crate) fn reviewed_term_overlaps(term: &str, other: &str) -> bool {
+    let is_single_han = |value: &str| {
+        let mut chars = value.chars();
+        chars.next().is_some_and(|c| {
+            chars.next().is_none()
+                && matches!(c as u32, 0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x2fa1f)
+        })
+    };
+    let terms = atoms(term);
+    let others = atoms(other);
+    terms.iter().any(|a| {
+        others.iter().any(|b| {
+            a == b
+                || ((a.chars().count() >= 2 && b.chars().count() >= 2
+                    || is_single_han(a)
+                    || is_single_han(b))
+                    && (a.contains(b) || b.contains(a)))
+        })
+    })
+}
 fn gloss_tokens(value: &str) -> HashSet<String> {
     key_v1(value)
         .split(|c: char| !c.is_ascii_alphabetic())
@@ -256,6 +279,27 @@ impl Evidence {
     }
     pub fn context(&self, target: &QuestionCandidate) -> Option<Context> {
         self.sense_context(target, &[])
+    }
+
+    /// Preserve existing definition alignment; use approved translations only when they
+    /// identify exactly one dictionary sense, rather than combining ambiguous senses.
+    pub(crate) fn choice_context(
+        &self,
+        target: &QuestionCandidate,
+        equivalents: &[String],
+    ) -> Option<Context> {
+        self.context(target).or_else(|| {
+            self.explicit_sense(target, equivalents)?;
+            self.sense_context(target, equivalents)
+        })
+    }
+
+    pub(crate) fn conflicts_with_translations(&self, terms: &[String]) -> bool {
+        terms.iter().any(|term| {
+            self.translations
+                .iter()
+                .any(|translation| reviewed_term_overlaps(term, translation))
+        })
     }
 
     pub(crate) fn recall_context(&self, pos: &str) -> Context {
@@ -407,8 +451,9 @@ impl Evidence {
         context: &Context,
         target: &QuestionCandidate,
         candidate: &QuestionCandidate,
+        equivalents: &[String],
     ) -> Option<u16> {
-        let c = self.context(candidate)?;
+        let c = self.choice_context(candidate, equivalents)?;
         context.quality(target, &c, candidate)
     }
 }
@@ -522,9 +567,9 @@ mod evidence_tests {
             json!([{"parents":["transport facility"],"glosses":["aircraft landing facility"],"translations":["机场"]}]),
         );
         let ctx = a.context(&apple).unwrap();
-        assert!(b.quality(&ctx, &apple, &orange).is_some());
+        assert!(b.quality(&ctx, &apple, &orange, &[]).is_some());
         assert!(!a.conflicts(&b, &apple, &orange));
-        assert!(c.quality(&ctx, &apple, &airport).is_none());
+        assert!(c.quality(&ctx, &apple, &airport, &[]).is_none());
     }
     #[test]
     fn synonyms_alt_forms_and_hidden_second_senses_are_rejected() {

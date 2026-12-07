@@ -336,6 +336,12 @@ pub async fn build_pool(
     }
     let mut algorithm =
         algorithm::Pool::load(tx, &settings.cefr_level, &settings.english_variant).await?;
+    algorithm
+        .load_equivalents(
+            tx,
+            targets.iter().map(|target| target.source.publication_id),
+        )
+        .await?;
     let mut eligible = Vec::new();
     for mut candidate in pool.candidates {
         let Some(target) = targets.iter().find(|t| {
@@ -402,11 +408,15 @@ pub async fn materialize(
     structured: bool,
 ) -> Result<(), AppError> {
     let mut has_deferred = false;
+    let mut target_publications = Vec::new();
     for unit in units {
         if let Some(value) = unit.answer_snapshot.get("choice").filter(|v| !v.is_null()) {
             let c: ChoiceSnapshot =
                 serde_json::from_value(value.clone()).map_err(AppError::internal)?;
             has_deferred |= c.deferred;
+            if c.deferred {
+                target_publications.push(c.content.target.source.publication_id);
+            }
         }
     }
     if !spelling_fallback
@@ -423,6 +433,7 @@ pub async fn materialize(
     }
     let mut algorithm =
         algorithm::Pool::load(tx, &settings.cefr_level, &settings.english_variant).await?;
+    algorithm.load_equivalents(tx, target_publications).await?;
     for unit in units {
         let mut answer: AnswerSnapshot =
             serde_json::from_value(unit.answer_snapshot.clone()).map_err(AppError::internal)?;

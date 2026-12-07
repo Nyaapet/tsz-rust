@@ -17,7 +17,7 @@ const SAMPLE_RATE: usize = 16_000;
 const PCM_BYTES_PER_SECOND: usize = SAMPLE_RATE * 2;
 pub const MAX_WAV_BYTES: usize = WAV_HEADER_BYTES + 6 * PCM_BYTES_PER_SECOND;
 /// Persisted with each assessment attempt. Bump when changing the assessment decision.
-pub const ASSESSMENT_VERSION: &str = "azure_word_follow_along_v2";
+pub const ASSESSMENT_VERSION: &str = "azure_word_phrase_follow_along_v3";
 const FRAME_BYTES: usize = PCM_BYTES_PER_SECOND / 100;
 const PRE_ROLL_FRAMES: usize = 18;
 // 10 ms of PCM at approximately -50 dBFS RMS.
@@ -319,24 +319,36 @@ fn normalize_word(value: &str) -> String {
     }
 }
 
+fn normalize_words(value: &str) -> Vec<String> {
+    value
+        .split_whitespace()
+        .map(normalize_word)
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
 fn decide(word: &str, plain: &AzureResult, scored: &AzureResult) -> AssessmentOutcome {
     if plain.recognition_status.no_speech() && scored.recognition_status.no_speech() {
         return AssessmentOutcome::NoSpeech;
     }
-    let target = normalize_word(word);
+    let target = normalize_words(word);
     let plain_confidence = plain.nbest.first().and_then(|best| best.confidence);
     if target.is_empty()
         || !plain_confidence
             .is_some_and(|confidence| (MIN_WORD_RECOGNITION_CONFIDENCE..=1.0).contains(&confidence))
-        || plain.recognized_word().as_deref() != Some(target.as_str())
-        || scored.recognized_word().as_deref() != Some(target.as_str())
+        || plain
+            .recognized_word()
+            .is_none_or(|value| normalize_words(&value) != target)
+        || scored
+            .recognized_word()
+            .is_none_or(|value| normalize_words(&value) != target)
     {
         return AssessmentOutcome::Uncertain;
     }
     let Some(best) = scored.nbest.first() else {
         return AssessmentOutcome::Uncertain;
     };
-    let has_target_evidence = best.words.iter().any(|entry| {
+    let valid_word = |entry: &WordEvidence, expected: &str| {
         let error_type = entry
             .pronunciation_assessment
             .as_ref()
@@ -346,8 +358,18 @@ fn decide(word: &str, plain: &AzureResult, scored: &AzureResult) -> AssessmentOu
             && entry
                 .word
                 .as_deref()
-                .is_some_and(|word| normalize_word(word) == target)
-    });
+                .is_some_and(|word| normalize_word(word) == expected)
+    };
+    let has_target_evidence = if target.len() == 1 {
+        best.words.iter().any(|entry| valid_word(entry, &target[0]))
+    } else {
+        best.words.len() == target.len()
+            && best
+                .words
+                .iter()
+                .zip(&target)
+                .all(|(entry, expected)| valid_word(entry, expected))
+    };
     if has_target_evidence {
         AssessmentOutcome::Confirmed
     } else {
@@ -445,6 +467,70 @@ mod tests {
             &serde_json::from_value(plain).unwrap(),
             &serde_json::from_value(scored).unwrap(),
         )
+    }
+
+    fn phrase_outcome(plain: &str, assessed: &str, words: Value) -> AssessmentOutcome {
+        let plain =
+            json!({"RecognitionStatus":"Success","NBest":[{"Lexical":plain,"Confidence":0.94}]});
+        let scored =
+            json!({"RecognitionStatus":"Success","NBest":[{"Lexical":assessed,"Words":words}]});
+        decide(
+            "seed coat",
+            &serde_json::from_value(plain).unwrap(),
+            &serde_json::from_value(scored).unwrap(),
+        )
+    }
+
+    #[test]
+    fn confirms_a_phrase_only_when_both_transcripts_and_each_word_agree() {
+        let words = json!([
+            {"Word":"seed","PronunciationAssessment":{"ErrorType":"None"}},
+            {"Word":"coat","PronunciationAssessment":{"ErrorType":"Mispronunciation"}}
+        ]);
+        assert_eq!(
+            phrase_outcome("seed coat", "seed coat", words.clone()),
+            AssessmentOutcome::Confirmed
+        );
+        assert_eq!(
+            phrase_outcome("seed", "seed coat", words.clone()),
+            AssessmentOutcome::Uncertain
+        );
+        assert_eq!(
+            phrase_outcome("seed coat", "seed", words.clone()),
+            AssessmentOutcome::Uncertain
+        );
+        assert_eq!(
+            phrase_outcome(
+                "seed coat",
+                "seed coat",
+                json!([{"Word":"seed","ErrorType":"None"}])
+            ),
+            AssessmentOutcome::Uncertain
+        );
+        assert_eq!(
+            phrase_outcome(
+                "seed coat",
+                "seed coat",
+                json!([{"Word":"coat","ErrorType":"None"},{"Word":"seed","ErrorType":"None"}])
+            ),
+            AssessmentOutcome::Uncertain
+        );
+        assert_eq!(
+            phrase_outcome(
+                "seed coat",
+                "seed coat",
+                json!([{"Word":"seed","ErrorType":"None"},{"Word":"coat","ErrorType":"Omission"}])
+            ),
+            AssessmentOutcome::Uncertain
+        );
+        assert_eq!(
+            phrase_outcome(
+                "seed coat",
+                "seed coat",
+                json!([{"Word":"seed","ErrorType":"None"},{"Word":"coat","ErrorType":"None"},{"Word":"extra","ErrorType":"Insertion"}])
+            ),
+            AssessmentOutcome::Uncertain
+        );
     }
 
     #[test]

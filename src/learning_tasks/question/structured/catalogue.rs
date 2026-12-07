@@ -84,29 +84,6 @@ struct Rival {
     equivalents: Vec<String>,
 }
 
-/// The immutable native publication preserves the original sense owner and locale.
-async fn sense_equivalents(
-    tx: &mut Tx<'_>,
-    publications: &[Uuid],
-) -> Result<HashMap<(Uuid, Uuid), Vec<String>>, AppError> {
-    let rows:Vec<(Uuid,Uuid,String)>=sqlx::query_as(
-        "SELECT p.id,(s->>'id')::uuid,t->>'text' FROM lexicon_next.publications p
-         JOIN learning_source.next_entries eligible ON eligible.current_publication_id=p.id AND eligible.id=p.entry_id
-         JOIN lexicon_next.entries e ON e.id=p.entry_id
-         CROSS JOIN LATERAL jsonb_array_elements(p.snapshot#>'{draft,senses}') s
-         CROSS JOIN LATERAL jsonb_array_elements(s->'equivalents') t
-         WHERE p.id=ANY($1) AND t->>'locale'=e.medium_locale AND t->>'text' IS NOT NULL
-         ORDER BY p.id,s->>'id',t->>'text'"
-    ).bind(publications).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
-    let mut result = HashMap::<_, Vec<_>>::new();
-    for (publication, sense, text) in rows {
-        if chinese_prompt(&text) {
-            result.entry((publication, sense)).or_default().push(text);
-        }
-    }
-    Ok(result)
-}
-
 /// An inverted lookup verifies substring/equality against whole atoms, so a frequent
 /// two-character fragment cannot qualify a rival by itself.
 struct GlossLookup {
@@ -201,7 +178,8 @@ impl Catalogue {
             .map(|(source, entry, sense, version)| ((source, entry, sense), version))
             .collect();
         let mut equivalents =
-            sense_equivalents(tx, &publications.iter().copied().collect::<Vec<_>>()).await?;
+            source::sense_equivalents(tx, &publications.iter().copied().collect::<Vec<_>>())
+                .await?;
         glosses.extend(equivalents.values().flatten().map(|s| key_v1(s)));
         let glosses: Vec<_> = glosses.into_iter().collect();
         // Competitors can live outside the learner's lists and above their level.
@@ -279,7 +257,7 @@ impl Catalogue {
             .into_iter()
             .collect();
         if !outside.is_empty() {
-            equivalents.extend(sense_equivalents(tx, &outside).await?);
+            equivalents.extend(source::sense_equivalents(tx, &outside).await?);
         }
         rows.sort_by(|a, b| a.candidate_ref.cmp(&b.candidate_ref));
         // Keep all paraphrases of a rival sense together: intersecting two hints

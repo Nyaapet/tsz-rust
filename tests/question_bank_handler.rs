@@ -1729,8 +1729,13 @@ async fn seed_corpus(
         }
     }
     native["draft"]["senses"][0]["definitions"][0]["text"] = json!(definition);
+    // The cloned publication must not retain the template's unrelated translation.
+    native["draft"]["senses"][0]["equivalents"][0]["text"] = json!(definition);
     reviewed["meanings"]["pos"][0]["senses"][0]["definitions"][0]["content"]["text"] =
         json!(definition);
+    if reviewed.get("known_equivalents").is_some() {
+        reviewed["known_equivalents"] = json!([definition]);
+    }
     let ids: Vec<_> = (0..count)
         .map(|i| Uuid::from_u128(entry_base + i as u128))
         .collect();
