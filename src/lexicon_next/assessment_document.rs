@@ -1,4 +1,4 @@
-//! Versioned adaptation of a reviewed publication to the existing student reader.
+//! Versioned adaptation of a frozen publication to the existing student reader.
 //! Source, form, sense and definition IDs always belong to the published document.
 use super::{
     dialect_pairs::{NextDialectSense, NextDialectUsage},

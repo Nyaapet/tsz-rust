@@ -636,11 +636,12 @@ async fn assessment_rate_caps_new_work_but_replays_completed_attempts(pool: PgPo
 
 #[sqlx::test]
 async fn task_follow_along_requires_a_saved_evaluation_and_recovers_the_progress(pool: PgPool) {
-    let (mut state, learner, list, entries, keys) = equipped(&pool).await;
+    let (mut state, learner, list, _, keys) = equipped(&pool).await;
+    // The audio fixture inserts frozen publications directly, as an older deployment would.
+    tsz_rust::lexicon_next::backfill_learning_publications(&pool)
+        .await
+        .unwrap();
     state.learning_memory_enabled = true;
-    for entry in entries {
-        wordlists_support::next::review(&pool, entry, true).await;
-    }
     let plans = "/api/v1/me/learning-plans";
     let body = json!({"follow_along_mode":"only_v1","practice_mode":"mastery_v1",
         "task_type":"longterm","wordlist_ids":[list],"daily_question_count":null,"schedule":null});

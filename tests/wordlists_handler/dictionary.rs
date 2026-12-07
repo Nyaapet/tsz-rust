@@ -130,7 +130,7 @@ async fn dictionary_requires_login_and_reads_only_current_publications(pool: PgP
 #[sqlx::test]
 async fn dictionary_matches_published_surface_but_not_draft_or_old_publication(pool: PgPool) {
     let (state, auth) = setup_bound(&pool).await;
-    let id = wordlists_support::next::reviewed_entry_with_alias(
+    let id = wordlists_support::next::published_entry_with_alias(
         &pool,
         "centre",
         &["中心"],

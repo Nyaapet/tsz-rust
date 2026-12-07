@@ -512,7 +512,7 @@ async fn another_source_cannot_lend_unreviewed_contrasts_to_this_question(pool: 
     let (cricket, _, _) = lookup("cricket").await;
     let (tennis, tennis_sense, tennis_publication) = lookup("tennis").await;
     let (beetle, beetle_sense, beetle_publication) = lookup("beetle").await;
-    let helper = wordlists_support::next::reviewed_entry(&pool, "helper", &["辅助事物"]).await;
+    let helper = wordlists_support::next::published_entry(&pool, "helper", &["辅助事物"]).await;
     wordlists_support::next::republish(&pool, helper, |draft| {
         draft["senses"][0]["relations"] = json!([
             {"id":Uuid::now_v7(),"relation":"contrast","target_word_id":tennis,"target_sense_id":tennis_sense,"target_publication_id":tennis_publication,"score":"100"},
@@ -818,7 +818,7 @@ async fn structured_context_recalls_distractors_on_first_publication(pool: PgPoo
     structured_cricket_list(&pool, &f).await;
     sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator) SELECT dataset_id,'crickete','crickete',pos,senses,source_locator FROM dictionary.entry_contents WHERE source_key='cricket'")
         .execute(&pool).await.unwrap();
-    let entry = wordlists_support::next::reviewed_entry_with_draft(
+    let entry = wordlists_support::next::published_entry_with_draft(
         &pool, "crickete", &["板球", "蟋蟀"], None, |draft| {
             let structure = Uuid::now_v7();
             draft["grammar_structures"] = json!([{

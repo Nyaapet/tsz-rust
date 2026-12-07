@@ -133,7 +133,7 @@ async fn private_roundtrip_idempotency_revision_and_archive_boundary(pool: PgPoo
         .0,
         StatusCode::BAD_REQUEST
     );
-    wordlists_support::next::review(&pool, b, false).await;
+    wordlists_support::next::set_archived(&pool, b, true).await;
     let legacy_items = call(&state, &auth, "GET", &format!("{path}/items"), Value::Null).await;
     assert_eq!(legacy_items.0, StatusCode::OK);
     assert!(legacy_items.1["items"][0]["entry"].is_null());

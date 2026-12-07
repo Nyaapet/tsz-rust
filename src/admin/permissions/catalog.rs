@@ -143,8 +143,8 @@ pub const CATALOG: &[PermissionDefinition] = &[
     permission!(
         "words.review_assessment",
         "words",
-        "审核测评资格",
-        "审核或撤销当前词条发布版本作为学生测评题源的资格。",
+        "旧版测评接口兼容",
+        "供旧版后台兼容使用。词条题源资格随发布状态更新。",
         "action",
         ["words.access"],
         "high"

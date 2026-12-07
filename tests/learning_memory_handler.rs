@@ -646,7 +646,7 @@ async fn revoked_review_hides_snapshots_and_rejects_answers(pool: PgPool) {
             .fetch_one(&pool)
             .await
             .unwrap();
-    wordlists_support::next::review(&pool, entry, false).await;
+    wordlists_support::next::set_archived(&pool, entry, true).await;
     let path = format!("/api/v1/me/review-sessions/{}", s.1["id"].as_str().unwrap());
     let hidden = call(&state, &auth, "GET", &path, Value::Null).await;
     assert_eq!(hidden.0, 200);

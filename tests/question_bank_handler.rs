@@ -41,7 +41,7 @@ async fn fixture(pool: &PgPool) -> Fixture {
     .enumerate()
     {
         entries.push(
-            wordlists_support::next::reviewed_entry_with_alias(
+            wordlists_support::next::published_entry_with_alias(
                 pool,
                 label,
                 &[gloss],
@@ -218,7 +218,6 @@ async fn publish_form_recording(pool: &PgPool, f: &mut Fixture) -> (Uuid, Uuid) 
     .await;
     assert_eq!(preview["can_publish"], true, "{preview}");
     let publication = command(&f.state, actor, "POST", &format!("{path}/publications"), json!({"request_id":Uuid::now_v7(),"base_revision":base["base_revision"],"base_lifecycle_revision":base["base_lifecycle_revision"],"preview_token":preview["preview_token"]})).await;
-    wordlists_support::next::review(pool, f.entries[0], true).await;
     (
         Uuid::parse_str(publication["id"].as_str().unwrap()).unwrap(),
         asset,
@@ -439,7 +438,7 @@ async fn configured_mixed_practice_uses_tiered_choices_and_records_actual_skills
         .await
         .unwrap();
     sqlx::query("UPDATE dictionary.entry_contents SET senses=(SELECT jsonb_agg(s-'hypernyms') FROM jsonb_array_elements(senses)s)").execute(&pool).await.unwrap();
-    let spelling = wordlists_support::next::reviewed_entry(&pool, "teach", &["教；教授"]).await;
+    let spelling = wordlists_support::next::published_entry(&pool, "teach", &["教；教授"]).await;
     let target = f.entries[0];
     fixture_list(&mut f, &[target, spelling]).await;
     let mut input = json!({"question_type":"choice_zh_to_en","choice_policy":"mixed_tiered_v1","practice_mode":"mastery_v1","task_type":"longterm","wordlist_ids":[f.list],"daily_question_count":null,"schedule":null});
@@ -489,12 +488,7 @@ async fn configured_mixed_practice_uses_tiered_choices_and_records_actual_skills
         reused.1["task"]["id"], plan.1["task"]["id"],
         "Changing distractors must not reset the learning scope"
     );
-    sqlx::query("UPDATE lexicon_next.entries SET status='published' WHERE id=$1")
-        .bind(f.entries[1])
-        .execute(&pool)
-        .await
-        .unwrap();
-    wordlists_support::next::review(&pool, f.entries[1], true).await;
+    wordlists_support::next::set_archived(&pool, f.entries[1], false).await;
     let replay = call_with_capabilities(&f, "POST", "/api/v1/me/learning-plans", input, CAPS).await;
     assert_eq!(replay.0, 200, "{}", replay.1);
     assert_eq!(replay.1["task"]["id"], plan.1["task"]["id"]);
@@ -628,7 +622,7 @@ async fn strict_choice_keeps_semantic_priority_and_atomically_rejects_lost_optio
     let metadata: Value = sqlx::query_scalar("SELECT answer_snapshot->'choice' FROM learning_cycle_units WHERE cycle_id=(SELECT id FROM learning_cycles WHERE task_id=$1)")
         .bind(task).fetch_one(&pool).await.unwrap();
     assert!(metadata.get("supplemental_entries").is_none());
-    wordlists_support::next::review(&pool, f.entries[1], false).await;
+    wordlists_support::next::set_archived(&pool, f.entries[1], true).await;
     let r = strict_call(
         &f,
         "POST",
@@ -1171,7 +1165,7 @@ async fn empty_bank_generates_only_when_run_opens_and_restores_grading_snapshots
 async fn insufficient_distractors_fall_back_to_spelling_without_bank_fallback(pool: PgPool) {
     let f = fixture(&pool).await;
     for entry in &f.entries[2..] {
-        wordlists_support::next::review(&pool, *entry, false).await;
+        wordlists_support::next::set_archived(&pool, *entry, true).await;
     }
     let p = call(&f, "POST", "/api/v1/me/learning-plans/preview", preview(&f)).await;
     assert_eq!(p.0, 200);
@@ -1285,7 +1279,7 @@ async fn source_withdrawal_hides_unanswered_choice_and_blocks_answers(pool: PgPo
     let p = plan(&f).await;
     let run = open(&f, &p).await;
     let qs = questions(&f, &run).await;
-    wordlists_support::next::review(&pool, f.entries[1], false).await;
+    wordlists_support::next::set_archived(&pool, f.entries[1], true).await;
     let changed = questions(&f, &run).await;
     assert_eq!(changed["items"][0]["content_available"], false);
     assert_eq!(changed["items"][0]["prompt"], Value::Null);
@@ -1326,13 +1320,13 @@ async fn longterm_spelling_plan(f: &Fixture) -> Value {
 }
 
 #[sqlx::test]
-async fn longterm_spelling_rejects_revoked_next_source_before_open(pool: PgPool) {
+async fn longterm_spelling_rejects_archived_next_source_before_open(pool: PgPool) {
     let mut f = fixture(&pool).await;
     let entries = [f.entries[0], f.entries[1]];
     fixture_list(&mut f, &entries).await;
     let plan = longterm_spelling_plan(&f).await;
     assert_eq!(plan["current_cycle"]["total_count"], 2);
-    wordlists_support::next::review(&pool, entries[0], false).await;
+    wordlists_support::next::set_archived(&pool, entries[0], true).await;
     let task = plan["task"]["id"].as_str().unwrap();
     let (status, result) = call(
         &f,
@@ -1459,7 +1453,7 @@ async fn answered_choice_with_historical_distractor_obeys_current_visibility(poo
     let before = questions(&f, &run).await;
 
     let (replaced, legacy) = historical_distractor(&pool, question_id).await;
-    wordlists_support::next::review(&pool, replaced, false).await;
+    wordlists_support::next::set_archived(&pool, replaced, true).await;
     let historical = questions(&f, &run).await;
     assert_eq!(
         historical["items"][0]["content_available"], true,
@@ -1545,7 +1539,7 @@ async fn published_incoming_synonym_links_are_excluded_even_with_different_gloss
 async fn losing_distractors_before_open_falls_back_to_spelling(pool: PgPool) {
     let f = fixture(&pool).await;
     let p = plan(&f).await;
-    wordlists_support::next::review(&pool, f.entries[1], false).await;
+    wordlists_support::next::set_archived(&pool, f.entries[1], true).await;
     let run = open(&f, &p).await;
     let q = questions(&f, &run).await;
     assert_eq!(q["items"][0]["content_available"], true);
@@ -1657,7 +1651,7 @@ async fn longterm_source_loss_cannot_copy_deferred_empty_questions_into_a_run(po
     input["idempotency_key"] = json!(Uuid::now_v7());
     let p = call(&f, "POST", "/api/v1/me/learning-plans", input).await;
     assert_eq!(p.0, 200, "{}", p.1);
-    wordlists_support::next::review(&pool, f.entries[0], false).await;
+    wordlists_support::next::set_archived(&pool, f.entries[0], true).await;
     let path = format!(
         "/api/v1/me/learning-plans/{}/runs",
         p.1["task"]["id"].as_str().unwrap()
@@ -1671,8 +1665,8 @@ async fn longterm_source_loss_cannot_copy_deferred_empty_questions_into_a_run(po
             .unwrap(),
         0
     );
-    wordlists_support::next::review(&pool, f.entries[0], true).await;
-    // Approval has a new generation; a fresh plan can use the reinstated source.
+    wordlists_support::next::set_archived(&pool, f.entries[0], false).await;
+    // Restoration has a new generation; a fresh plan can use the restored source.
     assert_eq!(
         call(&f, "POST", &path, learning_tasks_support::start_body(None))
             .await
@@ -1894,7 +1888,7 @@ async fn semantic_relation_beats_spelling_only_neighbour_and_missing_evidence_do
     pool: PgPool,
 ) {
     let f = fixture(&pool).await;
-    wordlists_support::next::reviewed_entry(&pool, "airport", &["机场"]).await;
+    wordlists_support::next::published_entry(&pool, "airport", &["机场"]).await;
     sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator) SELECT id,'airport','airport','noun',$1,'owned-fixture' FROM dictionary.datasets WHERE status='active'").bind(json!([{"glosses":["aircraft landing facility"],"hypernyms":[{"word":"transport facility"}],"translations":[{"code":"zh","word":"机场"}]}])).execute(&pool).await.unwrap();
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
@@ -2078,7 +2072,7 @@ async fn adjective_pos_and_explicit_antonym_evidence_are_used_without_spelling_s
         ("calm", "平静的", "without strong agitation"),
         ("angry", "愤怒的", "feeling strong displeasure"),
     ] {
-        let id = wordlists_support::next::reviewed_entry(&pool, word, &[zh]).await;
+        let id = wordlists_support::next::published_entry(&pool, word, &[zh]).await;
         let sub:String=sqlx::query_scalar("SELECT s.code FROM catalog.sub_parts_of_speech s JOIN catalog.parts_of_speech p ON p.id=s.part_of_speech_id WHERE p.code='adjective' ORDER BY s.code LIMIT 1").fetch_one(&pool).await.unwrap();
         wordlists_support::next::republish(&pool, id, |d| {
             d["senses"][0]["part_of_speech"] = json!("adjective");
@@ -2744,7 +2738,7 @@ async fn preview_source_refresh(f: &Fixture, p: &Value) -> Value {
     r.1
 }
 async fn extra_fruit_fixture(pool: &PgPool) {
-    wordlists_support::next::reviewed_entry(pool, "peach", &["桃子"]).await;
+    wordlists_support::next::published_entry(pool, "peach", &["桃子"]).await;
     sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator) SELECT id,'peach','peach','noun',$1,'owned-fixture' FROM dictionary.datasets WHERE status='active'").bind(json!([{"glosses":["pink stone summer fruit"],"hypernyms":[{"word":"fruit"}],"translations":[{"code":"zh","word":"桃子"}]}])).execute(pool).await.unwrap();
 }
 #[sqlx::test]
@@ -3060,7 +3054,7 @@ async fn refreshing_legacy_mastery_choices_to_spelling_updates_capability_guard(
     sqlx::query("UPDATE learning_cycles SET generation_version='choice_algorithm_v1',grading_version='choice_id_v1' WHERE task_id=$1")
         .bind(Uuid::parse_str(p["task"]["id"].as_str().unwrap()).unwrap()).execute(&pool).await.unwrap();
     for entry in &f.entries[1..] {
-        wordlists_support::next::review(&pool, *entry, false).await;
+        wordlists_support::next::set_archived(&pool, *entry, true).await;
     }
     let preview = preview_source_refresh(&f, &p).await;
     assert_eq!(preview["source_refresh"]["refreshed_count"], 1);
@@ -3101,7 +3095,7 @@ async fn direct_practice_scope_is_stable_when_choice_availability_reorders_targe
     const CAPS: &str =
         "choice-v1,mastery-v1,wordlist-spelling-v1,strict-choice-v1,practice-config-v1";
     let f = fixture(&pool).await;
-    let cloud = wordlists_support::next::reviewed_entry(&pool, "cloud", &["云"]).await;
+    let cloud = wordlists_support::next::published_entry(&pool, "cloud", &["云"]).await;
     let list = call_with_capabilities(&f, "POST", "/api/v1/me/wordlists", json!({
         "idempotency_key":Uuid::now_v7(),"name":"先拼写后单选的词表",
         "items":[{"entry_id":cloud,"private_note":""},{"entry_id":f.entries[0],"private_note":""}]
@@ -3270,7 +3264,7 @@ async fn active_choice_practice_does_not_resume_an_unanswerable_legacy_batch(poo
     let old = begin_configured_practice(&f, input.clone(), ACTIVE_CHOICE_CAPS).await;
     let run = open_configured_practice(&f, &old).await;
     assert_eq!(run["target_count"], 1);
-    wordlists_support::next::review(&pool, f.entries[1], false).await;
+    wordlists_support::next::set_archived(&pool, f.entries[1], true).await;
     let path = format!(
         "/api/v1/me/learning-runs/{}/questions",
         run["id"].as_str().unwrap()
@@ -3428,7 +3422,7 @@ async fn mixed_open_fallback_records_eligible_spelling_memory_only(pool: PgPool)
     let choice_units: i64 = sqlx::query_scalar("SELECT count(*) FROM learning_cycle_units u JOIN learning_cycles c ON c.id=u.cycle_id WHERE c.task_id=$1 AND u.answer_snapshot ? 'choice'")
         .bind(task).fetch_one(&pool).await.unwrap();
     assert_eq!(choice_units, 1);
-    wordlists_support::next::review(&pool, f.entries[1], false).await;
+    wordlists_support::next::set_archived(&pool, f.entries[1], true).await;
     let opened = call_with_capabilities(
         &f,
         "POST",
@@ -3698,7 +3692,8 @@ async fn structured_cricket_list(pool: &PgPool, f: &Fixture) -> Value {
         sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator) VALUES($1,$2,$2,'noun',$3,'structured-practice-test')")
             .bind(dataset).bind(word).bind(json!(meanings)).execute(pool).await.unwrap();
     }
-    let cricket = wordlists_support::next::reviewed_entry(pool, "cricket", &["板球", "蟋蟀"]).await;
+    let cricket =
+        wordlists_support::next::published_entry(pool, "cricket", &["板球", "蟋蟀"]).await;
     wordlists_support::next::republish(pool,cricket,|draft| {
         let grammar=Uuid::now_v7();
         draft["grammar_structures"]=json!([{"id":grammar,"part_of_speech":"noun","sub_pos":draft["senses"][0]["sub_pos"],"variants":[{"id":Uuid::now_v7(),"locale":"en","content":{"version":2,"text":"cricket","annotations":[]}}]}]);
@@ -3709,8 +3704,8 @@ async fn structured_cricket_list(pool: &PgPool, f: &Fixture) -> Value {
             }
         }
     }).await;
-    wordlists_support::next::reviewed_entry(pool, "tennis", &["网球"]).await;
-    wordlists_support::next::reviewed_entry(pool, "beetle", &["甲虫"]).await;
+    wordlists_support::next::published_entry(pool, "tennis", &["网球"]).await;
+    wordlists_support::next::published_entry(pool, "beetle", &["甲虫"]).await;
     let (status, list) = call(
         f,
         "POST",
@@ -3928,7 +3923,7 @@ async fn structured_selection_is_graded_once_and_changes_the_next_due_skill(pool
                     .fetch_one(&pool)
                     .await
                     .unwrap();
-            wordlists_support::next::review(&pool, retired, false).await;
+            wordlists_support::next::set_archived(&pool, retired, true).await;
             let withdrawn = structured_request(&f, "GET", &get_path, Value::Null).await;
             assert_eq!(withdrawn["items"][0]["content_available"], false);
             assert_eq!(withdrawn["items"][0]["answered"], true);

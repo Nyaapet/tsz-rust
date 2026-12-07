@@ -380,7 +380,7 @@ async fn fixture(pool: &PgPool, count: usize) -> (AppState, AuthUser, Uuid) {
         } else {
             format!("orchard{index}")
         };
-        entries.push(crate::wordlists_support::next::reviewed_entry(pool, &headword, batch).await);
+        entries.push(crate::wordlists_support::next::published_entry(pool, &headword, batch).await);
     }
     let (status, created) = call(
         &state,
@@ -709,7 +709,7 @@ async fn covered_source_loss_does_not_block_other_answers_and_pending_loss_keeps
         .fetch_one(&pool)
         .await
         .unwrap();
-    crate::wordlists_support::next::review(&pool, entry, false).await;
+    crate::wordlists_support::next::set_archived(&pool, entry, true).await;
     let d = get(&state, &auth, &p).await;
     assert_eq!(d["current_cycle"]["total_count"], 4);
     assert_eq!(d["current_cycle"]["covered_count"], 1);
@@ -723,7 +723,7 @@ async fn covered_source_loss_does_not_block_other_answers_and_pending_loss_keeps
     let invisible = questions(&state, &auth, &r).await;
     assert_eq!(invisible["items"][0]["answered"], true);
     assert!(invisible["items"][0]["prompt"].is_null());
-    crate::wordlists_support::next::review(&pool, entry, true).await;
+    crate::wordlists_support::next::set_archived(&pool, entry, false).await;
     assert_eq!(
         get(&state, &auth, &p).await["current_cycle"]["blocked_count"],
         1
@@ -1109,7 +1109,7 @@ async fn blocked_source_can_shorten_a_future_daily_batch_without_completing_the_
     let (p, _) = create_plan(&state, &auth, list, Some(3)).await;
     let first = open(&state, &auth, &p).await;
     assert_eq!(first["target_count"], 3);
-    crate::wordlists_support::next::review(&timed, blocked_entry, false).await;
+    crate::wordlists_support::next::set_archived(&timed, blocked_entry, true).await;
     answer_n(&state, &auth, &first, 1).await;
     let d = get(&state, &auth, &p).await;
     assert_eq!(d["current_run"]["target_count"], 3);
