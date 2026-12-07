@@ -6,7 +6,8 @@ pub(super) async fn preview(
     input: &PreviewLearningPlan,
     allow_handwriting: bool,
 ) -> Result<Option<(LearningPlanPreview, Uuid)>, AppError> {
-    if !input.reuse_active {
+    if !input.reuse_active || input.follow_along_mode.is_some() || input.translation_mode.is_some()
+    {
         return Ok(None);
     }
 
@@ -23,6 +24,7 @@ pub(super) async fn preview(
          ) latest ON latest.state='active' AND latest.settings_snapshot=$4
          WHERE t.user_id=$1 AND t.state='active' AND t.direct_practice_key IS NOT NULL
            AND t.wordlist_ids=$2 AND t.generation_policy=$3 AND t.follow_along_mode IS NULL
+           AND t.translation_mode IS NULL
            AND (t.question_type='spelling_zh_to_en' OR ($5 AND t.question_type=$6))
          ORDER BY t.created_at DESC,t.id DESC FOR UPDATE OF t",
     )
