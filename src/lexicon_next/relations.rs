@@ -18,11 +18,16 @@ pub(super) fn validate(draft: &NextDraft, ids: &mut HashSet<Uuid>) -> Result<(),
         let mut targets = HashSet::new();
         for row in sense.relations.iter().flatten() {
             language::identity(ids, row.id)?;
-            if !matches!(row.relation.as_str(), "derivative" | "synonym" | "antonym")
-                || !crate::lexicon::validation::valid_percent(&row.score)
+            if !matches!(
+                row.relation.as_str(),
+                "derivative" | "synonym" | "antonym" | "contrast"
+            ) || !crate::lexicon::validation::valid_percent(&row.score)
                 || row.target_word_id.is_some() != row.target_sense_id.is_some()
             {
                 return Err(invalid("拓展词类型、分值或关联词义无效"));
+            }
+            if row.relation == "contrast" && row.target_word_id.is_none() {
+                return Err(invalid("多选对照项必须关联词条的具体词义"));
             }
             if let Some(word) = row.target_word_id {
                 if word.is_nil()
@@ -90,6 +95,7 @@ pub(super) async fn prepare(
     draft: &mut NextDraft,
     previous: &NextEntry,
     negotiated: bool,
+    contrasts: bool,
 ) -> Result<(), AppError> {
     if !negotiated {
         for sense in &mut draft.senses {
@@ -99,6 +105,25 @@ pub(super) async fn prepare(
                 .iter()
                 .find(|saved| saved.id == sense.id)
                 .and_then(|saved| saved.relations.clone());
+        }
+    } else if !contrasts {
+        for sense in &mut draft.senses {
+            let saved = previous.draft.senses.iter().find(|old| old.id == sense.id);
+            if sense.relations.is_none() {
+                sense.relations = saved.and_then(|old| old.relations.clone());
+                continue;
+            }
+            let old_contrasts = saved
+                .and_then(|old| old.relations.as_ref())
+                .into_iter()
+                .flatten()
+                .filter(|relation| relation.relation == "contrast");
+            for relation in old_contrasts {
+                sense
+                    .relations
+                    .get_or_insert_with(Vec::new)
+                    .push(relation.clone());
+            }
         }
     }
     ensure_not_referenced(
@@ -134,4 +159,20 @@ pub(super) async fn prepare(
         }
     }
     Ok(())
+}
+
+pub(super) fn has_contrasts(draft: &NextDraft) -> bool {
+    draft
+        .senses
+        .iter()
+        .flat_map(|sense| sense.relations.iter().flatten())
+        .any(|row| row.relation == "contrast")
+}
+
+pub(super) fn hide_contrasts(draft: &mut NextDraft) {
+    for sense in &mut draft.senses {
+        if let Some(rows) = &mut sense.relations {
+            rows.retain(|row| row.relation != "contrast");
+        }
+    }
 }

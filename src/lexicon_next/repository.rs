@@ -254,6 +254,7 @@ pub(super) async fn node(
 pub(super) struct SaveCapabilities {
     pub sentence_drafts: bool,
     pub relations: bool,
+    pub contrasts: bool,
     pub pairs: bool,
     pub grammar_audio: bool,
     pub grammar_form_links: bool,
@@ -354,7 +355,15 @@ pub async fn save(
     )?;
     super::components::prepare(&mut tx, draft, &previous).await?;
     let conn = &mut *tx;
-    super::relations::prepare(conn, id, draft, &previous, capabilities.relations).await?;
+    super::relations::prepare(
+        conn,
+        id,
+        draft,
+        &previous,
+        capabilities.relations,
+        capabilities.contrasts,
+    )
+    .await?;
     language::validate(&language, draft)?;
     let taxonomy_refs = super::equivalents::prepare(
         conn,

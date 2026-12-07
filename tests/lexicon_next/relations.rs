@@ -69,6 +69,111 @@ async fn request(
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 
+async fn contrast_request(
+    state: &AppState,
+    actor: Uuid,
+    method: &str,
+    path: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    super::request(
+        state,
+        actor,
+        method,
+        path,
+        &body,
+        &[
+            ("x-tsz-next-medium-ownership", "v1"),
+            ("x-tsz-next-relations", "v1"),
+            ("x-tsz-next-contrasts", "v1"),
+        ],
+    )
+    .await
+}
+
+#[sqlx::test]
+async fn curated_contrasts_are_hidden_and_preserved_for_older_editors(pool: PgPool) {
+    let actor = admin(&pool, EDIT).await;
+    let state = AppState::for_test(pool);
+    let target = entry(&state, actor, "zh-Hans").await;
+    let source = entry(&state, actor, "zh-Hans").await;
+    let (_, caps) = contrast_request(&state, actor, "GET", "/capabilities", Value::Null).await;
+    assert_eq!(caps["contrast_relations"], true);
+    let (_, legacy_caps) = request(
+        &state,
+        Some(actor),
+        "GET",
+        "/capabilities",
+        Value::Null,
+        true,
+    )
+    .await;
+    assert!(legacy_caps.get("contrast_relations").is_none());
+    let path = format!("/entries/{}", source["id"].as_str().unwrap());
+    let mut unbound = source["draft"].clone();
+    unbound["senses"][0]["relations"] = json!([{
+        "id":Uuid::now_v7(),"relation":"contrast","pending_target_headword":"water","score":"100"
+    }]);
+    assert_eq!(
+        contrast_request(
+            &state,
+            actor,
+            "PUT",
+            &path,
+            json!({"expected_revision":2,"draft":unbound})
+        )
+        .await
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let contrast = json!({"id":Uuid::now_v7(),"relation":"contrast",
+        "target_word_id":target["id"],"target_sense_id":target["draft"]["senses"][0]["id"],"score":"100"});
+    let mut draft = source["draft"].clone();
+    draft["senses"][0]["relations"] = json!([contrast]);
+    let body = json!({"expected_revision":2,"draft":draft});
+    assert_eq!(
+        request(&state, Some(actor), "PUT", &path, body.clone(), true)
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let (status, saved) = contrast_request(&state, actor, "PUT", &path, body).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["draft"]["senses"][0]["relations"], json!([contrast]));
+    let (_, legacy) = request(&state, Some(actor), "GET", &path, Value::Null, true).await;
+    assert_eq!(legacy["draft"]["senses"][0]["relations"], json!([]));
+    let mut legacy_draft = legacy["draft"].clone();
+    legacy_draft["headword"] = json!("job");
+    let (status, _) = request(
+        &state,
+        Some(actor),
+        "PUT",
+        &path,
+        json!({"expected_revision":3,"draft":legacy_draft}),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, reloaded) = contrast_request(&state, actor, "GET", &path, Value::Null).await;
+    assert_eq!(
+        reloaded["draft"]["senses"][0]["relations"],
+        json!([contrast])
+    );
+    let mut cleared = reloaded["draft"].clone();
+    cleared["senses"][0]["relations"] = json!([]);
+    let (status, _) = contrast_request(
+        &state,
+        actor,
+        "PUT",
+        &path,
+        json!({"expected_revision":4,"draft":cleared}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, final_read) = contrast_request(&state, actor, "GET", &path, Value::Null).await;
+    assert_eq!(final_read["draft"]["senses"][0]["relations"], json!([]));
+}
+
 async fn entry(state: &AppState, actor: Uuid, medium: &str) -> Value {
     let (status, created) = request(
         state,

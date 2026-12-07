@@ -9,6 +9,162 @@ fn strict_multi_select(list: Value) -> Value {
 }
 
 #[sqlx::test]
+async fn reviewed_contrasts_supply_wrong_options_for_every_correct_sense(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let list = structured_cricket_list(&pool, &f).await;
+    sqlx::query(
+        "UPDATE dictionary.entry_contents SET senses=(
+            SELECT jsonb_agg(sense - 'hypernyms' ORDER BY n)
+            FROM jsonb_array_elements(senses) WITH ORDINALITY AS rows(sense,n)
+        ) WHERE source_key IN ('cricket','tennis','beetle')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let pool_ref = &pool;
+    let lookup = |word: &'static str| async move {
+        sqlx::query_as::<_, (Uuid, Uuid)>(
+            "SELECT e.id,(p.snapshot#>>'{draft,senses,0,id}')::uuid
+             FROM lexicon_next.entries e
+             JOIN learning_source.current_publications c ON c.entry_id=e.id
+             JOIN lexicon_next.publications p ON p.id=c.publication_id
+             WHERE e.headword=$1",
+        )
+        .bind(word)
+        .fetch_one(pool_ref)
+        .await
+        .unwrap()
+    };
+    let (cricket, cricket_sense) = lookup("cricket").await;
+    let (tennis, tennis_sense) = lookup("tennis").await;
+    let (beetle, beetle_sense) = lookup("beetle").await;
+    let before = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        strict_multi_select(list.clone()),
+    )
+    .await;
+    assert_eq!(before["eligible_count"], 0, "{before}");
+    wordlists_support::next::republish(&pool, cricket, |draft| {
+        for sense in draft["senses"].as_array_mut().unwrap().iter_mut().take(1) {
+            sense["relations"] = json!([
+                {"id":Uuid::now_v7(),"relation":"contrast","target_word_id":tennis,"target_sense_id":tennis_sense,"score":"100"},
+                {"id":Uuid::now_v7(),"relation":"contrast","target_word_id":beetle,"target_sense_id":beetle_sense,"score":"100"}
+            ]);
+        }
+    })
+    .await;
+    let partial = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        strict_multi_select(list.clone()),
+    )
+    .await;
+    assert_eq!(partial["eligible_count"], 0, "{partial}");
+    wordlists_support::next::republish(&pool, cricket, |draft| {
+        draft["senses"][1]["relations"] = json!([
+            {"id":Uuid::now_v7(),"relation":"contrast","target_word_id":tennis,"target_sense_id":tennis_sense,"score":"100"},
+            {"id":Uuid::now_v7(),"relation":"contrast","target_word_id":beetle,"target_sense_id":beetle_sense,"score":"100"}
+        ]);
+    })
+    .await;
+    let mut input = strict_multi_select(list.clone());
+    let preview = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        input.clone(),
+    )
+    .await;
+    assert_eq!(preview["eligible_count"], 2, "{preview}");
+    input["name"] = json!("人工审核多选");
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    input["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    let plan = structured_request(&f, "POST", "/api/v1/me/learning-plans", input).await;
+    let run = structured_request(
+        &f,
+        "POST",
+        &format!(
+            "/api/v1/me/learning-plans/{}/runs",
+            plan["task"]["id"].as_str().unwrap()
+        ),
+        learning_tasks_support::start_body(None),
+    )
+    .await;
+    let q = structured_request(
+        &f,
+        "GET",
+        &format!(
+            "/api/v1/me/learning-runs/{}/questions",
+            run["id"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await;
+    let qid: Uuid = serde_json::from_value(q["items"][0]["id"].clone()).unwrap();
+    let options: Value = sqlx::query_scalar(
+        "SELECT answer_snapshot#>'{multi_select,options}' FROM learning_questions WHERE id=$1",
+    )
+    .bind(qid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let actual: std::collections::HashSet<_> = options
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| {
+            (
+                o["definition"].as_str().unwrap(),
+                o["correct"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            ("板球", true),
+            ("蟋蟀", true),
+            ("网球", false),
+            ("甲虫", false)
+        ]
+        .into_iter()
+        .collect()
+    );
+    wordlists_support::next::republish(&pool, tennis, |draft| {
+        draft["senses"][0]["relations"] = json!([{
+            "id":Uuid::now_v7(),"relation":"synonym","target_word_id":cricket,
+            "target_sense_id":cricket_sense,"score":"100"
+        }]);
+    })
+    .await;
+    let no_longer_safe = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        strict_multi_select(list),
+    )
+    .await;
+    assert_eq!(no_longer_safe["eligible_count"], 0, "{no_longer_safe}");
+    let reopened = structured_request(
+        &f,
+        "GET",
+        &format!(
+            "/api/v1/me/learning-runs/{}/questions",
+            run["id"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        reopened["items"][0]["content_available"], false,
+        "{reopened}"
+    );
+}
+
+#[sqlx::test]
 async fn structured_context_sense_uses_the_highlighted_form_as_a_correct_option(pool: PgPool) {
     let f = fixture(&pool).await;
     let list = structured_cricket_list(&pool, &f).await;

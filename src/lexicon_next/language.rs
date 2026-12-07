@@ -29,6 +29,7 @@ pub fn capabilities() -> NextCapabilities {
         creation_snapshot: None,
         sentence_drafts: None,
         relations: None,
+        contrast_relations: None,
         dialect_pairs: None,
         sentence_details: None,
         definition_details: None,

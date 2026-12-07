@@ -278,7 +278,7 @@ fn wrong_quality(
             .find(|s| s.id == a.source.sense_id)
             .is_some_and(|s| {
                 s.relations.iter().any(|r| {
-                    r.relation == "antonym"
+                    matches!(r.relation.as_str(), "antonym" | "contrast")
                         && r.bound_target() == Some((c.source.entry_id, c.source.sense_id))
                 })
             });
