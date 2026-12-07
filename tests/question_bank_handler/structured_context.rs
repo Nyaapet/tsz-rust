@@ -40,6 +40,99 @@ async fn partial_contrast_review_cannot_use_contextual_fallback(pool: PgPool) {
         &f,
         "POST",
         "/api/v1/me/learning-plans/preview",
+        strict_multi_select(list.clone()),
+    )
+    .await;
+    assert_eq!(preview["eligible_count"], 0, "{preview}");
+    // Contrast relations on a different, unbound sense must not make either
+    // of the two senses in this structure eligible via semantic fallback.
+    wordlists_support::next::republish(&pool, cricket, |draft| {
+        let mut other = draft["senses"][0].clone();
+        other["id"] = json!(Uuid::now_v7());
+        for definition in other["definitions"].as_array_mut().unwrap() {
+            definition["id"] = json!(Uuid::now_v7());
+            definition
+                .as_object_mut()
+                .unwrap()
+                .remove("grammar_structure_id");
+            definition["grammar_unbound"] = json!(true);
+        }
+        for equivalent in other["equivalents"].as_array_mut().unwrap() {
+            equivalent["id"] = json!(Uuid::now_v7());
+        }
+        for relation in other["relations"].as_array_mut().unwrap() {
+            relation["id"] = json!(Uuid::now_v7());
+        }
+        draft["senses"][0]["relations"] = json!([]);
+        draft["senses"].as_array_mut().unwrap().push(other);
+    })
+    .await;
+    let other_sense = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        strict_multi_select(list),
+    )
+    .await;
+    assert_eq!(other_sense["eligible_count"], 0, "{other_sense}");
+}
+
+#[sqlx::test]
+async fn another_sense_of_a_contrast_target_cannot_use_semantic_fallback(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let list = structured_cricket_list(&pool, &f).await;
+    let lookup = |word: &'static str| {
+        let pool = &pool;
+        async move {
+            sqlx::query_as::<_, (Uuid, Uuid, Uuid)>(
+                "SELECT e.id,(p.snapshot#>>'{draft,senses,0,id}')::uuid,p.id
+                 FROM lexicon_next.entries e JOIN learning_source.current_publications c ON c.entry_id=e.id
+                 JOIN lexicon_next.publications p ON p.id=c.publication_id WHERE e.headword=$1",
+            ).bind(word).fetch_one(pool).await.unwrap()
+        }
+    };
+    let (cricket, _, _) = lookup("cricket").await;
+    let (tennis, _, _) = lookup("tennis").await;
+    let (beetle, beetle_sense, beetle_publication) = lookup("beetle").await;
+    wordlists_support::next::republish(&pool, tennis, |draft| {
+        let mut other = draft["senses"][0].clone();
+        other["id"] = json!(Uuid::now_v7());
+        for definition in other["definitions"].as_array_mut().unwrap() {
+            definition["id"] = json!(Uuid::now_v7());
+            definition["text"] = if definition["locale"] == "zh-Hans" {
+                json!("球拍训练")
+            } else {
+                json!("racket training")
+            };
+        }
+        for equivalent in other["equivalents"].as_array_mut().unwrap() {
+            equivalent["id"] = json!(Uuid::now_v7());
+            equivalent["text"] = json!("球拍训练");
+        }
+        draft["senses"][0]["level"] = json!("C2");
+        for definition in draft["senses"][0]["definitions"].as_array_mut().unwrap() {
+            definition["level"] = json!("C2");
+        }
+        draft["senses"].as_array_mut().unwrap().push(other);
+    })
+    .await;
+    sqlx::query("UPDATE dictionary.entry_contents SET senses=senses || $1::jsonb WHERE source_key='tennis'")
+        .bind(json!([{"glosses":["racket training"],"hypernyms":[{"word":"sport"}],"translations":[{"code":"zh","word":"球拍训练"}]}]))
+        .execute(&pool).await.unwrap();
+    let (_, tennis_sense, tennis_publication) = lookup("tennis").await;
+    wordlists_support::next::republish(&pool, cricket, |draft| {
+        draft["senses"][0]["relations"] = json!([
+            {"id":Uuid::now_v7(),"relation":"contrast","target_word_id":tennis,"target_sense_id":tennis_sense,"target_publication_id":tennis_publication,"score":"100"},
+            {"id":Uuid::now_v7(),"relation":"contrast","target_word_id":beetle,"target_sense_id":beetle_sense,"target_publication_id":beetle_publication,"score":"100"}
+        ]);
+        draft["senses"][1]["relations"] = json!([
+            {"id":Uuid::now_v7(),"relation":"contrast","target_word_id":beetle,"target_sense_id":beetle_sense,"target_publication_id":beetle_publication,"score":"100"}
+        ]);
+    }).await;
+    let preview = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
         strict_multi_select(list),
     )
     .await;
@@ -88,6 +181,7 @@ async fn reviewed_contrasts_supply_wrong_options_for_every_correct_sense(pool: P
         for sense in draft["senses"].as_array_mut().unwrap().iter_mut().take(1) {
             sense["relations"] = json!([
                 {"id":Uuid::now_v7(),"relation":"contrast","target_word_id":tennis,"target_sense_id":tennis_sense,"target_publication_id":tennis_publication,"score":"100"},
+                {"id":Uuid::now_v7(),"relation":"antonym","target_word_id":tennis,"target_sense_id":tennis_sense,"score":"100"},
                 {"id":Uuid::now_v7(),"relation":"contrast","target_word_id":beetle,"target_sense_id":beetle_sense,"target_publication_id":beetle_publication,"score":"100"}
             ]);
         }
@@ -104,6 +198,7 @@ async fn reviewed_contrasts_supply_wrong_options_for_every_correct_sense(pool: P
     wordlists_support::next::republish(&pool, cricket, |draft| {
         draft["senses"][1]["relations"] = json!([
             {"id":Uuid::now_v7(),"relation":"contrast","target_word_id":tennis,"target_sense_id":tennis_sense,"target_publication_id":tennis_publication,"score":"100"},
+            {"id":Uuid::now_v7(),"relation":"antonym","target_word_id":tennis,"target_sense_id":tennis_sense,"score":"100"},
             {"id":Uuid::now_v7(),"relation":"contrast","target_word_id":beetle,"target_sense_id":beetle_sense,"target_publication_id":beetle_publication,"score":"100"}
         ]);
     })

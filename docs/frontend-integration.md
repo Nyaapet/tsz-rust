@@ -97,7 +97,7 @@ Rust API 前缀为 `/api/v1`，`PORT` 默认 `8383`。Web 与 Admin 的本地代
 
 需要在同一计划练习跟读时，客户端还需声明 `mixed-follow-along-v1`，并在服务端公布对应能力后提交 `follow_along_mode: "mixed_v1"`。原形拼写或多选的 `question_type` 以及原有 `choice_policy` 随计划一并提交。答题时按当前题目的 `follow_along`、`multi_select`、`meaning_choice` 或拼写题面选择提交格式。跟读提交空字符串 `answer` 和可选的 `follow_along_attempt_id`，省略评测 ID 表示跳过。
 
-后台编辑器声明 `x-tsz-next-contrasts: v1` 并读取 `contrast_relations` 后，可将已发布词条的具体词义标为多选对照项。对照项须提交审核时的 `target_publication_id`；目标重新发布后需重新选择和审核，否则源词发布检查会阻止沿用旧审核，新题也不使用新的目标版本。题目仅在每个正确义项都已审核该对照项时使用它作为错项。旧编辑器不接收对照项，保存其他字段时服务端保留已存对照项。新版本回退到不识别该类型的旧 Rust 后，含对照项的词条暂不可保存。
+后台编辑器声明 `x-tsz-next-contrasts: v1` 并读取 `contrast_relations` 后，可将已发布词条的具体词义标为多选对照项。对照项须提交审核时的 `target_publication_id`；目标重新发布后需重新选择和审核，否则源词发布检查会阻止沿用旧审核，新题也不使用新的目标版本。题目仅在每个正确义项都已审核该对照项时使用它作为错项。旧编辑器不接收对照项，保存其他字段时服务端保留已存对照项。写入该数据格式后，旧 Rust 无法读取含版本字段的草稿和发布快照，可能影响词典列表，不能回退到不识别该格式的旧二进制。格式边界迁移走 `forward_only`，迁移之后发布失败不得自动切回旧版。
 
 客户端声明 `translation-v1`、服务端配置判定模型后，能力接口公布 `translation_zh_to_en`。预览与创建通过 `translation_mode` 选择独立或混合翻译练习，预览同时返回 `translation_count`。题面的 `translation` 字段提供当前步骤。翻译题使用 `POST /api/v1/me/learning-runs/{id}/questions/{question_id}/translation` 提交首答、改写、重试或查看参考句，每个动作带独立幂等键。轮次用 `translation_summary` 提供独立用词、提示后用词、跳过和未判定计数。
 

@@ -94,7 +94,13 @@ async fn contrast_request(
 #[sqlx::test]
 async fn curated_contrasts_are_hidden_and_preserved_for_older_editors(pool: PgPool) {
     let actor = admin(&pool, EDIT).await;
-    let state = AppState::for_test(pool);
+    let state = AppState::for_test(pool.clone());
+    sqlx::raw_sql(include_str!(
+        "../../migrations/20261207090000_contrast_review_format.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
     let target = entry(&state, actor, "zh-Hans").await;
     let source = entry(&state, actor, "zh-Hans").await;
     let (_, caps) = contrast_request(&state, actor, "GET", "/capabilities", Value::Null).await;
@@ -141,6 +147,15 @@ async fn curated_contrasts_are_hidden_and_preserved_for_older_editors(pool: PgPo
     let (status, saved) = contrast_request(&state, actor, "PUT", &path, body).await;
     assert_eq!(status, StatusCode::OK, "{saved}");
     assert_eq!(saved["draft"]["senses"][0]["relations"], json!([contrast]));
+    assert!(
+        sqlx::raw_sql(include_str!(
+            "../../migrations/20261207090000_contrast_review_format.down.sql"
+        ))
+        .execute(&pool)
+        .await
+        .is_err(),
+        "old binaries cannot read persisted contrast review versions"
+    );
     let (_, legacy) = request(&state, Some(actor), "GET", &path, Value::Null, true).await;
     assert_eq!(legacy["draft"]["senses"][0]["relations"], json!([]));
     let mut legacy_draft = legacy["draft"].clone();

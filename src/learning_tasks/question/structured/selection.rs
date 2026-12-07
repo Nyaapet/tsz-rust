@@ -263,22 +263,37 @@ fn wrong_quality(
     c: &QuestionCandidate,
 ) -> Option<u16> {
     let c_ev = &catalog.distractor_semantics.evidence[&c.accepted_spellings];
+    let contrasts = || {
+        m.content
+            .meanings
+            .pos
+            .iter()
+            .flat_map(|pos| &pos.senses)
+            .flat_map(|sense| &sense.relations)
+            .filter(|row| {
+                row.relation == "contrast" && row.target_word_id == Some(c.source.entry_id)
+            })
+    };
+    let has_contrast = contrasts().next().is_some();
+    if has_contrast
+        && (!contrasts().any(|row| row.target_sense_id == Some(c.source.sense_id))
+            || catalog.contrast_publications.get(&(
+                m.publication,
+                c.source.entry_id,
+                c.source.sense_id,
+            )) != Some(&c.source.publication_id))
+    {
+        return None;
+    }
     let mut best = 0;
     let mut all_curated = true;
     let mut all_aligned = true;
-    let mut has_contrast = false;
     for a in positive {
         if conflicts(a, c) || catalog.equivalent_labels(a, c) || catalog.synonyms(a, c) {
             return None;
         }
         let a_ev = &catalog.positive_semantics.evidence[&a.accepted_spellings];
         let sense = m.meanings.senses.iter().find(|s| s.id == a.source.sense_id);
-        has_contrast |= sense.is_some_and(|s| {
-            s.relations.iter().any(|r| {
-                r.relation == "contrast"
-                    && r.bound_target() == Some((c.source.entry_id, c.source.sense_id))
-            })
-        });
         let curated = sense.is_some_and(|s| {
             s.relations.iter().any(|r| {
                 r.bound_target() == Some((c.source.entry_id, c.source.sense_id))
