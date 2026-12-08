@@ -6462,7 +6462,12 @@ async fn next_sentence_search_by_referencing_entry_filters_before_pagination(poo
     let state = AppState::for_test(pool.clone());
     let word = Uuid::now_v7();
     let phrase = Uuid::now_v7();
-    for (id, kind, headword) in [(word, "word", "centre"), (phrase, "phrase", "centre stage")] {
+    let greek_headword = Uuid::now_v7();
+    for (id, kind, headword) in [
+        (word, "word", "centre"),
+        (phrase, "phrase", "centre stage"),
+        (greek_headword, "word", "EΣ"),
+    ] {
         sqlx::query("INSERT INTO lexicon_next.entries(id,target_language,medium_locale,kind,headword,owner_id,revision) VALUES($1,'en','zh-Hans',$2,$3,$4,1)")
             .bind(id).bind(kind).bind(headword).bind(owner).execute(&pool).await.unwrap();
     }
@@ -6484,11 +6489,13 @@ async fn next_sentence_search_by_referencing_entry_filters_before_pagination(poo
     let second = Uuid::now_v7();
     let phrase_only = Uuid::now_v7();
     let without_reference = Uuid::now_v7();
+    let greek_linked = Uuid::now_v7();
     for (id, text, entries) in [
         (first, "The building is quiet.", vec![word, word, phrase]),
         (second, "The library is busy.", vec![word]),
         (phrase_only, "She waited at the back.", vec![phrase]),
         (without_reference, "The center is open.", vec![]),
+        (greek_linked, "A separate example.", vec![greek_headword]),
     ] {
         let (status, body) = sentence_client(
             &state,
@@ -6536,6 +6543,18 @@ async fn next_sentence_search_by_referencing_entry_filters_before_pagination(poo
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["pagination"]["total"], 1);
     assert_eq!(body["items"][0]["id"], json!(first));
+
+    let (status, body) = sentence_client(
+        &state,
+        owner,
+        "GET",
+        &format!("{path}&referencing_entry=E%CE%A3"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pagination"]["total"], 1);
+    assert_eq!(body["items"][0]["id"], json!(greek_linked));
 
     assert_eq!(
         sentence_client(

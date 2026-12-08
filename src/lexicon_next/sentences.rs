@@ -4,7 +4,7 @@ use crate::{
     admin::{AdminAuth, permissions},
     api::{ApiJson, ApiPath, ApiQuery},
     error::{AppError, ErrorCode},
-    lexicon::normalization::normalize_headword,
+    lexicon::normalization::MAX_HEADWORD_CODEPOINTS,
     state::AppState,
     test_resources,
 };
@@ -866,18 +866,18 @@ fn filter(
                     SELECT 1 FROM lexicon_next.sentence_references r
                     JOIN lexicon_next.entries entry ON entry.id = r.entry_id
                     WHERE r.sentence_id = s.id AND entry.target_language = s.target_language
-                      AND (lexicon_next.headword_key(entry.headword) COLLATE "und-x-icu" = lower("#,
+                      AND (lexicon_next.headword_key(entry.headword) COLLATE "und-x-icu" = lexicon_next.headword_key("#,
             )
             .push_bind(headword)
             .push(
-                r#" COLLATE "und-x-icu") OR EXISTS (
+                r#") COLLATE "und-x-icu" OR EXISTS (
                     SELECT 1 FROM lexicon_next.nodes node
                     JOIN lexicon_next.forms form ON form.id = node.id
                     WHERE node.entry_id = entry.id
-                      AND lexicon_next.headword_key(form.text) COLLATE "und-x-icu" = lower("#,
+                      AND lexicon_next.headword_key(form.text) COLLATE "und-x-icu" = lexicon_next.headword_key("#,
             )
             .push_bind(headword)
-            .push(r#" COLLATE "und-x-icu"))))"#);
+            .push(r#") COLLATE "und-x-icu")))"#);
     }
 }
 
@@ -925,7 +925,8 @@ pub async fn list_by_referencing_entry(
         page,
         page_size,
     } = query;
-    let headword = normalize_headword(referencing_entry.trim()).map_err(|_| {
+    let headword = referencing_entry.trim();
+    language::text(headword, MAX_HEADWORD_CODEPOINTS).map_err(|_| {
         AppError::validation(
             ErrorCode::InvalidQuery,
             "referencing_entry",
@@ -941,7 +942,7 @@ pub async fn list_by_referencing_entry(
         page,
         page_size,
     };
-    list_with_filter(&state.pool, selection, Some(&headword.key)).await
+    list_with_filter(&state.pool, selection, Some(headword)).await
 }
 
 async fn list_with_filter(
