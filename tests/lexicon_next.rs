@@ -6456,6 +6456,72 @@ async fn next_sentence_library_paginates_both_dialects_without_duplicates(pool: 
 }
 
 #[sqlx::test]
+async fn sentence_referencing_entries_are_distinct_and_require_both_permissions(pool: PgPool) {
+    let owner = admin(&pool, SENTENCE_EDIT).await;
+    let sentences_only = admin(&pool, &["sentences.access"]).await;
+    let words_only = admin(&pool, &["words.access"]).await;
+    let state = AppState::for_test(pool.clone());
+    let sentence = Uuid::now_v7();
+    let unrelated = Uuid::now_v7();
+    let (status, created) = sentence_client(
+        &state, owner, "POST", "/sentences",
+        json!({"id":sentence,"target_language":"en","target_locale":"en-US","medium_locale":"zh-Hans","variant":sentence_variant("en-US","zh-Hans","We made small talk.")}),
+    ).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+
+    let word = Uuid::now_v7();
+    let phrase = Uuid::now_v7();
+    for (entry, kind, headword, medium, senses) in [
+        (word, "word", "talk", "zh-Hans", 2),
+        (phrase, "phrase", "small talk", "zh-Hant", 1),
+    ] {
+        sqlx::query("INSERT INTO lexicon_next.entries(id,target_language,medium_locale,kind,headword,owner_id,revision) VALUES($1,'en',$2,$3,$4,$5,1)")
+            .bind(entry).bind(medium).bind(kind).bind(headword).bind(owner).execute(&pool).await.unwrap();
+        for _ in 0..senses {
+            let sense = Uuid::now_v7();
+            sqlx::query("INSERT INTO lexicon_next.nodes(id,entry_id,kind) VALUES($1,$2,'sense')")
+                .bind(sense)
+                .bind(entry)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO lexicon_next.sentence_references(entry_id,sense_id,sentence_id,position) VALUES($1,$2,$3,0)")
+                .bind(entry).bind(sense).bind(sentence).execute(&pool).await.unwrap();
+        }
+    }
+
+    let path = format!("/sentence-referencing-entries?sentence_ids={sentence},{unrelated}");
+    assert_eq!(
+        sentence_client(&state, sentences_only, "GET", &path, Value::Null)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        sentence_client(&state, words_only, "GET", &path, Value::Null)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, response) = sentence_client(&state, owner, "GET", &path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert_eq!(
+        response["items"],
+        json!([
+            {"sentence_id":sentence,"entry_id":phrase,"headword":"small talk","kind":"phrase","medium_locale":"zh-Hant"},
+            {"sentence_id":sentence,"entry_id":word,"headword":"talk","kind":"word","medium_locale":"zh-Hans"}
+        ])
+    );
+    let invalid = "/sentence-referencing-entries?sentence_ids=invalid";
+    assert_eq!(
+        sentence_client(&state, owner, "GET", invalid, Value::Null)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[sqlx::test]
 async fn next_sentence_references_preserve_old_clients_and_reject_foreign_ids(pool: PgPool) {
     let actor = admin(&pool, SENTENCE_EDIT).await;
     let state = AppState::for_test(pool.clone());

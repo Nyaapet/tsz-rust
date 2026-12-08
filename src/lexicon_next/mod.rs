@@ -30,6 +30,7 @@ mod save_timing;
 mod sentence_details;
 mod sentence_drafts;
 pub mod sentence_model;
+pub mod sentence_referencing_entries;
 pub mod sentences;
 pub mod test_fixtures;
 pub(crate) mod test_purge;
@@ -104,6 +105,10 @@ pub fn router() -> Router<AppState> {
         .route("/equivalent-catalog", get(equivalent_catalog))
         .route("/sentences", get(sentences::list).post(sentences::create))
         .route("/sentences/{id}", get(sentences::read).put(sentences::save))
+        .route(
+            "/sentence-referencing-entries",
+            get(sentence_referencing_entries::read),
+        )
         .route("/detections", axum::routing::post(detect))
         .route("/entry-matches", axum::routing::post(match_entries))
         .route("/entries", get(list).post(create).layer(vary.clone()))
