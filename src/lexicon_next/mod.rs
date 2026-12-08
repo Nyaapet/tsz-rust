@@ -106,6 +106,10 @@ pub fn router() -> Router<AppState> {
         .route("/sentences", get(sentences::list).post(sentences::create))
         .route("/sentences/{id}", get(sentences::read).put(sentences::save))
         .route(
+            "/sentences/by-referencing-entry",
+            get(sentences::list_by_referencing_entry),
+        )
+        .route(
             "/sentence-referencing-entries",
             get(sentence_referencing_entries::read),
         )

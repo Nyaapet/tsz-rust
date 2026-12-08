@@ -213,6 +213,22 @@ pub struct NextSentenceQuery {
     pub page_size: Option<i32>,
 }
 
+#[derive(Deserialize, IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+pub struct NextSentenceReferencingEntryQuery {
+    pub target_language: String,
+    /// en-US, en-GB, or all.
+    pub target_locale: String,
+    pub medium_locale: String,
+    /// Exact normalized headword or saved spelling of a newer referencing entry.
+    pub referencing_entry: String,
+    pub keyword: Option<String>,
+    pub level: Option<String>,
+    pub page: Option<i32>,
+    pub page_size: Option<i32>,
+}
+
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NextSentenceListItem {

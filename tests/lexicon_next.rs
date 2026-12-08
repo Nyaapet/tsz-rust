@@ -6456,6 +6456,102 @@ async fn next_sentence_library_paginates_both_dialects_without_duplicates(pool: 
 }
 
 #[sqlx::test]
+async fn next_sentence_search_by_referencing_entry_filters_before_pagination(pool: PgPool) {
+    let owner = admin(&pool, SENTENCE_EDIT).await;
+    let sentence_reader = admin(&pool, &["sentences.access"]).await;
+    let state = AppState::for_test(pool.clone());
+    let word = Uuid::now_v7();
+    let phrase = Uuid::now_v7();
+    for (id, kind, headword) in [(word, "word", "centre"), (phrase, "phrase", "centre stage")] {
+        sqlx::query("INSERT INTO lexicon_next.entries(id,target_language,medium_locale,kind,headword,owner_id,revision) VALUES($1,'en','zh-Hans',$2,$3,$4,1)")
+            .bind(id).bind(kind).bind(headword).bind(owner).execute(&pool).await.unwrap();
+    }
+    let form = Uuid::now_v7();
+    sqlx::query("INSERT INTO lexicon_next.nodes(id,entry_id,kind) VALUES($1,$2,'form')")
+        .bind(form)
+        .bind(word)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO lexicon_next.forms(id,locale,text,sort_order) VALUES($1,'en-US','center',0)",
+    )
+    .bind(form)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let first = Uuid::now_v7();
+    let second = Uuid::now_v7();
+    let phrase_only = Uuid::now_v7();
+    let without_reference = Uuid::now_v7();
+    for (id, text, entries) in [
+        (first, "The building is quiet.", vec![word, word, phrase]),
+        (second, "The library is busy.", vec![word]),
+        (phrase_only, "She waited at the back.", vec![phrase]),
+        (without_reference, "The center is open.", vec![]),
+    ] {
+        let (status, body) = sentence_client(
+            &state,
+            owner,
+            "POST",
+            "/sentences",
+            json!({"id":id,"target_language":"en","target_locale":"en-US","medium_locale":"zh-Hans",
+                "variant":sentence_variant("en-US","zh-Hans",text)}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        for entry in entries {
+            let sense = Uuid::now_v7();
+            sqlx::query("INSERT INTO lexicon_next.nodes(id,entry_id,kind) VALUES($1,$2,'sense')")
+                .bind(sense)
+                .bind(entry)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO lexicon_next.sentence_references(entry_id,sense_id,sentence_id,position) VALUES($1,$2,$3,0)")
+                .bind(entry).bind(sense).bind(id).execute(&pool).await.unwrap();
+        }
+    }
+    let path = "/sentences/by-referencing-entry?target_language=en&target_locale=all&medium_locale=zh-Hans";
+    let (status, body) = sentence_client(
+        &state,
+        owner,
+        "GET",
+        &format!("{path}&referencing_entry=%20CENTER%20&page_size=1"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pagination"]["total"], 2);
+    assert_eq!(body["items"].as_array().unwrap().len(), 1);
+
+    let (status, body) = sentence_client(
+        &state,
+        owner,
+        "GET",
+        &format!("{path}&referencing_entry=centre%20%20stage&keyword=quiet"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pagination"]["total"], 1);
+    assert_eq!(body["items"][0]["id"], json!(first));
+
+    assert_eq!(
+        sentence_client(
+            &state,
+            sentence_reader,
+            "GET",
+            &format!("{path}&referencing_entry=centre"),
+            Value::Null,
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[sqlx::test]
 async fn sentence_referencing_entries_are_distinct_and_require_both_permissions(pool: PgPool) {
     let owner = admin(&pool, SENTENCE_EDIT).await;
     let sentences_only = admin(&pool, &["sentences.access"]).await;
