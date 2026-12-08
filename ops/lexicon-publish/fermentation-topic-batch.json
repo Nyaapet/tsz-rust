@@ -1,0 +1,168 @@
+{
+  "version": 1,
+  "topic": "fermentation-and-food-processing",
+  "entries": [
+    {
+      "word": "beer",
+      "pos": "noun",
+      "sub_pos": "N-UNCOUNT",
+      "level": "C2",
+      "english_definition": "An alcoholic drink brewed mainly from grain and usually flavoured with hops.",
+      "chinese_definition": "主要以谷物酿造的酒精饮料，常用啤酒花调味。",
+      "chinese_label": "啤酒",
+      "ipa": {
+        "uk": "bɪə",
+        "us": "bɪɚ"
+      },
+      "references": [
+        "https://www.fao.org/4/i1003e/i1003e00.pdf#page=28"
+      ],
+      "wordnet": "07886849-n",
+      "kaikki_group": "alcoholic drink made of malt",
+      "kaikki_gloss_sha256": "a5b29808b86db0304d17f9642150c39a9d367a932a166738a39397a64e418e59",
+      "kaikki_sha256": "bc96d6fb54db712600dbbf0bb05ab34da461baa9805d684190b593d089f0ec9f"
+    },
+    {
+      "word": "yeast",
+      "pos": "noun",
+      "sub_pos": "N-UNCOUNT",
+      "level": "C2",
+      "english_definition": "A single-celled fungus, some species of which are used in baking and brewing.",
+      "chinese_definition": "一类单细胞真菌，其中一些种类用于面包制作和酿造。",
+      "chinese_label": "酵母",
+      "ipa": {
+        "uk": "jiːst",
+        "us": "jist"
+      },
+      "references": [
+        "https://www.fao.org/4/a1549e/a1549e01.pdf#page=80"
+      ],
+      "wordnet": "13025647-n",
+      "kaikki_group": "fungus",
+      "kaikki_gloss_sha256": "2cfc7a901e4c940785ba7b108f0f5ff712c11327708fc59b1954e70930145c99",
+      "kaikki_sha256": "64dd0d08cac29618d8b744c709945b91bdd35ff95b881bebf57f789f50517d93"
+    },
+    {
+      "word": "enzyme",
+      "pos": "noun",
+      "sub_pos": "N-COUNT",
+      "level": "C2",
+      "english_definition": "A protein that speeds up a biochemical reaction without being consumed by it.",
+      "chinese_definition": "能加快生物化学反应、且不会在反应中被消耗的一类蛋白质。",
+      "chinese_label": "酶",
+      "ipa": {
+        "uk": "ˈɛn.zaɪm",
+        "us": "ˈɛn.zaɪm"
+      },
+      "references": [
+        "https://goldbook.iupac.org/terms/view/E02159"
+      ],
+      "wordnet": "14732946-n",
+      "kaikki_group": "catalytic protein",
+      "kaikki_gloss_sha256": "3502a18dd67ef7ea72bbc126f91400dee34f677f9a46f6ad2c81ea1853573a84",
+      "kaikki_sha256": "53ec0119a99f650cd887cd943bdad158bc18e02d16695b56624ec80dfec8bbb8"
+    },
+    {
+      "word": "ethanol",
+      "pos": "noun",
+      "sub_pos": "N-UNCOUNT",
+      "level": "C2",
+      "english_definition": "The alcohol with the formula C2H6O that is present in alcoholic drinks.",
+      "chinese_definition": "分子式为 C₂H₆O 的醇，是酒类饮料中所含的酒精。",
+      "chinese_label": "乙醇",
+      "ipa": {
+        "uk": "ˈɛθ.ə.nɒl",
+        "us": "ˈɛθ.ə.nɑl"
+      },
+      "references": [
+        "https://pubchem.ncbi.nlm.nih.gov/compound/702"
+      ],
+      "wordnet": "14709265-n",
+      "kaikki_group": "simple aliphatic alcohol: CH3-CH2-OH",
+      "kaikki_gloss_sha256": "2574636dc9917feee34acc8252475be0e7a5fd29f243fea2733d19107a8c4395",
+      "kaikki_sha256": "ea08e844f74e6be99067055a73c75958c575194bef804f5ab6d239e297733f78"
+    },
+    {
+      "word": "glucose",
+      "pos": "noun",
+      "sub_pos": "N-UNCOUNT",
+      "level": "C2",
+      "english_definition": "A simple sugar with the formula C6H12O6 that cells can use for energy.",
+      "chinese_definition": "分子式为 C₆H₁₂O₆ 的一种单糖，细胞可用它获得能量。",
+      "chinese_label": "葡萄糖",
+      "ipa": {
+        "uk": "ˈɡluː.kəʊz",
+        "us": "ˈɡlu.koʊz"
+      },
+      "references": [
+        "https://pubchem.ncbi.nlm.nih.gov/compound/5793"
+      ],
+      "wordnet": "14884120-n",
+      "kaikki_group": "simple monosaccharide sugar",
+      "kaikki_gloss_sha256": "f1465065f3d3a33bc296235d480c9f21522994f464dd3a44f6c7ed4d40bab17c",
+      "kaikki_sha256": "5b7e0994e8aa11611e57a4dd8258db18ef7242e4813a6f36942d53e8e99dfefc"
+    },
+    {
+      "word": "glycolysis",
+      "pos": "noun",
+      "sub_pos": "N-UNCOUNT",
+      "level": "C2",
+      "english_definition": "A series of reactions in which cells break down glucose to form pyruvate and produce ATP.",
+      "chinese_definition": "细胞将葡萄糖分解为丙酮酸并产生 ATP 的一系列反应。",
+      "chinese_label": "糖酵解",
+      "ipa": {
+        "uk": "ɡlaɪˈkɒlɪsɪs",
+        "us": "ɡlaɪˈkɑləsɪs"
+      },
+      "references": [
+        "https://amigo.geneontology.org/amigo/term/GO:0006096",
+        "https://www.collinsdictionary.com/dictionary/english/glycolysis"
+      ],
+      "wordnet": "13488606-n",
+      "kaikki_group": "cellular degradation of glucose",
+      "kaikki_gloss_sha256": "60dba6d26923916f929980c9fc827cb030021d23921f8cba14f57b2e9915a8a8",
+      "kaikki_sha256": "980ef86481f2e27b9a378e5f43eaf4445ff0667e0597b26d14a285384169243b"
+    },
+    {
+      "word": "distillation",
+      "pos": "noun",
+      "sub_pos": "N-UNCOUNT",
+      "level": "C2",
+      "english_definition": "Purifying a liquid by boiling it and condensing the vapour, sometimes repeating the steps.",
+      "chinese_definition": "通过加热汽化和冷凝来提纯液体，必要时重复这个过程。",
+      "chinese_label": "蒸馏",
+      "ipa": {
+        "uk": "dɪstɪˈleɪʃən",
+        "us": "ˌdɪstɪˈleɪʃən"
+      },
+      "references": [
+        "https://edu.rsc.org/cpd/evaporation-filtration-and-crystallisation-teaching-practical-science/3009017.article"
+      ],
+      "wordnet": "13468306-n",
+      "kaikki_group": "separation of a substance",
+      "kaikki_gloss_sha256": "d023511e99f9810bedc1ddc6e24eb0bf963cabdbc41d6150fef3ef8d171aeedd",
+      "kaikki_sha256": "fe9a567195d67ac9dad188279a7d487a715f7da723344901816ddc31658ad0a2"
+    },
+    {
+      "word": "filtration",
+      "pos": "noun",
+      "sub_pos": "N-UNCOUNT",
+      "level": "C2",
+      "english_definition": "Passing a liquid through a filter to remove suspended solid particles.",
+      "chinese_definition": "使液体通过过滤介质，去除悬浮固体颗粒的过程。",
+      "chinese_label": "过滤",
+      "ipa": {
+        "uk": "fɪlˈtreɪʃən",
+        "us": "fɪlˈtreɪʃən"
+      },
+      "references": [
+        "https://edu.rsc.org/cpd/evaporation-filtration-and-crystallisation-teaching-practical-science/3009017.article",
+        "https://dictionary.cambridge.org/pronunciation/english/filtration"
+      ],
+      "wordnet": "13480667-n",
+      "kaikki_group": "filtering",
+      "kaikki_gloss_sha256": "0e9723d7b20ed0b35c6f05472b890c6d2792d3d604e5f32eef2f187b72127140",
+      "kaikki_sha256": "19fb279cd985eb3428b2b866bd82e239412d75728b80cbe441e7d286649eec30"
+    }
+  ]
+}

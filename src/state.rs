@@ -19,6 +19,7 @@ pub struct AppState {
     pub interface_languages: crate::i18n::InterfaceLanguages,
     pub opencode: Option<Arc<crate::admin::opencode::OpenCodeConfig>>,
     pub vocabulary_agent: Option<Arc<crate::question_bank::worker::AgentConfig>>,
+    pub multiselect_review_enabled: bool,
     pub pool: PgPool,
     pub token_manager: Arc<TokenManager>,
     pub admin_token_manager: Arc<TokenManager>,
@@ -159,6 +160,7 @@ impl AppState {
             follow_along_speech: None,
             smart_lexicon_v3_flags: SmartLexiconV3Flags::all_disabled(),
             vocabulary_agent: None,
+            multiselect_review_enabled: false,
             opencode: None,
         }
     }

@@ -56,7 +56,6 @@ pub async fn command(
         "sentence-drafts",
         "equivalents",
         "relations",
-        "contrasts",
         "publications",
         "levels",
         "grammar-form-links",
@@ -97,9 +96,20 @@ pub async fn published_entry_with_draft(
     edit: impl FnOnce(&mut Value),
 ) -> Uuid {
     let state = AppState::for_test(pool.clone());
+    published_entry_in(&state, label, glosses, alias, edit).await
+}
+
+pub async fn published_entry_in(
+    state: &AppState,
+    label: &str,
+    glosses: &[&str],
+    alias: Option<&str>,
+    edit: impl FnOnce(&mut Value),
+) -> Uuid {
+    let pool = &state.pool;
     let actor = super::admin(pool).await;
     let entry = command(
-        &state,
+        state,
         actor,
         "POST",
         "/entries",
@@ -132,7 +142,7 @@ pub async fn published_entry_with_draft(
     let mut draft = json!({"schema_version":1,"headword":label,"forms":[],"form_editor":editor,"grammar_structures":[],"sense_groups":[{"id":group,"name_zh":"语义","name_en":"meaning"}],"senses":senses});
     edit(&mut draft);
     let saved = command(
-        &state,
+        state,
         actor,
         "PUT",
         &path,
@@ -140,7 +150,7 @@ pub async fn published_entry_with_draft(
     )
     .await;
     let preview = command(
-        &state,
+        state,
         actor,
         "POST",
         &format!("{path}/publication-preview"),
@@ -148,7 +158,7 @@ pub async fn published_entry_with_draft(
     )
     .await;
     assert_eq!(preview["can_publish"], true, "{preview}");
-    command(&state,actor,"POST",&format!("{path}/publications"),json!({"request_id":Uuid::now_v7(),"base_revision":saved["revision"],"base_lifecycle_revision":1,"preview_token":preview["preview_token"]})).await;
+    command(state,actor,"POST",&format!("{path}/publications"),json!({"request_id":Uuid::now_v7(),"base_revision":saved["revision"],"base_lifecycle_revision":1,"preview_token":preview["preview_token"]})).await;
     id
 }
 

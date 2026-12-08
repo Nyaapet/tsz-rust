@@ -1,0 +1,28 @@
+{
+  "dictionary_release": {
+    "contents_version": "enwiktionary-2026-07-06",
+    "parser_version": "senses-only-v1"
+  },
+  "readings": [
+    {
+      "word": "seed",
+      "pos": "verb",
+      "synset": "00658913-v",
+      "label": "定为种子选手",
+      "source": "https://github.com/cu-clear/semlink/blob/2636bf5a4ae9c93b669a1184a8aaae9ca21552d3/instances/pb-vn2.json",
+      "published_en": "683f808b579cd1ad1b9e79fbafd94d27642eaf343859442cadb422db7b78f9be",
+      "wordnet_gloss": "4984c813003d94e220f9a7d8834fd984cb8dda8c866a8654870ee4d6f1aecad7",
+      "kaikki_gloss": "646616ccc2a34d3dbc2ff2ab5c0ca3d9468b36fa2fb6196a69c6804344d2546c",
+      "roleset": "seed.03",
+      "propbank_sha256": "653f14d315d462cf2e63724779f8a1a77bb841728c85aa70a9c43b5abc9365b1",
+      "crosswalk": {
+        "class": "classify-29.10",
+        "version": "verbnet3.3",
+        "sense_key": "seed%2:31:00",
+        "verbnet_sha256": "ab68e2b15a3b0e9fbc9bd9c83a54bc554e90736f33db9ae6ab01e06d7345263f",
+        "semlink_sha256": "1ae033ddfcac53cda5955d45a8e0dd95e554e38ced943e14e94b89e3bd9a2b08",
+        "index_sha256": "68b3a468cddfd8e92134b9b0624339a02a1b837159243c297c5f138a3d618392"
+      }
+    }
+  ]
+}

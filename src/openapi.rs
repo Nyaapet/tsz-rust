@@ -682,7 +682,6 @@ use utoipa::{
             crate::lexicon::dto::DraftMeaningsStepContentV3,
             crate::lexicon::dto::WordSentenceWritableV3,
             crate::lexicon::dto::WordRelationWritableV3,
-            crate::lexicon_next::model::NextWordRelation,
             crate::lexicon::dto::WordSenseWritableV3,
             crate::lexicon::dto::WordPosMeaningsWritableV3,
             crate::lexicon::dto::DraftMeaningsStepContentWritableV3,
@@ -991,23 +990,9 @@ impl Modify for SmartLexiconV3SchemaAddon {
                 ),
             ],
         );
-        let next_relation = build_relation_union(
-            "NextWordRelation",
-            vec![
-                (
-                    vec!["target_word_id", "target_sense_id", "target_publication_id"],
-                    vec!["target_word_id", "target_sense_id"],
-                ),
-                (
-                    vec!["pending_target_headword", "pending_target_gloss"],
-                    vec!["pending_target_headword"],
-                ),
-            ],
-        );
         for (name, schema) in [
             ("WordRelationV3", relation_response),
             ("WordRelationWritableV3", relation_writable),
-            ("NextWordRelation", next_relation),
         ] {
             components.schemas.insert(
                 name.to_owned(),
@@ -2606,33 +2591,6 @@ mod tests {
         let writable_relations = schemas["WordRelationWritableV3"]["oneOf"]
             .as_array()
             .expect("relation request must be a strict union");
-        assert!(
-            writable_relations
-                .iter()
-                .all(|branch| branch["properties"]["target_publication_id"].is_null()),
-            "legacy V3 request must not accept Next contrast metadata"
-        );
-        let next_relations = schemas["NextWordRelation"]["oneOf"]
-            .as_array()
-            .expect("Next relations must have their own strict contract");
-        assert!(
-            next_relations
-                .iter()
-                .any(|branch| branch["properties"]["target_publication_id"]["format"] == "uuid"),
-            "reviewed contrast version must be allowed in the Next relation contract"
-        );
-        let versioned = serde_json::json!({
-            "id":uuid::Uuid::now_v7(),"relation":"contrast","score":"100",
-            "target_word_id":uuid::Uuid::now_v7(),"target_sense_id":uuid::Uuid::now_v7(),
-            "target_publication_id":uuid::Uuid::now_v7()
-        });
-        assert!(
-            serde_json::from_value::<crate::lexicon_next::model::NextWordRelation>(
-                versioned.clone()
-            )
-            .is_ok()
-        );
-        assert!(serde_json::from_value::<crate::lexicon::dto::WordRelationV3>(versioned).is_err());
         for field in ["target_headword", "target_gloss"] {
             assert!(
                 writable_relations

@@ -3724,7 +3724,7 @@ async fn publish_test_read_aloud_demo(pool: &PgPool, entry: Uuid) {
     .await;
 }
 
-const STRUCTURED_CAPS: &str = "choice-v1,choice-en-to-zh-v1,mastery-v1,wordlist-spelling-v1,strict-choice-v1,practice-config-v1,multi-select-v1";
+const STRUCTURED_CAPS: &str = "choice-v1,choice-en-to-zh-v1,mastery-v1,wordlist-spelling-v1,strict-choice-v1,practice-config-v1,multi-select-v1,multiselect-diagnostics-v1";
 
 async fn structured_request(f: &Fixture, method: &str, path: &str, body: Value) -> Value {
     let (status, value) = call_with_capabilities(f, method, path, body, STRUCTURED_CAPS).await;
@@ -3732,7 +3732,7 @@ async fn structured_request(f: &Fixture, method: &str, path: &str, body: Value) 
     value
 }
 
-// Each distractor has its own reviewed meaning and a different, attested contrast with cricket.
+// The sport readings help recall the headwords. Only the shirt and plant readings are published as options.
 async fn structured_cricket_list(pool: &PgPool, f: &Fixture) -> Value {
     let dataset: i64 =
         sqlx::query_scalar("SELECT id FROM dictionary.datasets WHERE status='active'")
@@ -3743,22 +3743,51 @@ async fn structured_cricket_list(pool: &PgPool, f: &Fixture) -> Value {
         (
             "cricket",
             vec![
-                ("板球", "outdoor team bat and ball game", "sport"),
+                (
+                    "板球",
+                    "outdoor team bat and ball game",
+                    "competitive sport",
+                ),
                 ("蟋蟀", "jumping chirping six-legged animal", "insect"),
             ],
         ),
         (
-            "tennis",
-            vec![("网球", "racket game played across a net", "sport")],
+            "polo",
+            vec![
+                (
+                    "马球衫",
+                    "collared short sleeve shirt",
+                    "manufactured object",
+                ),
+                (
+                    "马球",
+                    "equestrian match played with long mallets",
+                    "competitive sport",
+                ),
+            ],
         ),
         (
-            "beetle",
-            vec![("甲虫", "hard winged small animal", "insect")],
+            "squash",
+            vec![
+                (
+                    "西葫芦植株",
+                    "courgette cultivated for its edible produce",
+                    "flowering plant",
+                ),
+                (
+                    "壁球",
+                    "indoor racquet match on a walled court",
+                    "competitive sport",
+                ),
+            ],
         ),
     ] {
-        let meanings: Vec<_> = senses.iter().map(|(zh,en,parent)| json!({
-            "glosses":[en],"hypernyms":[{"word":parent}],"translations":[{"code":"zh","word":zh}]
-        })).collect();
+        let meanings: Vec<_> = senses.iter().map(|(zh,en,parent)| {
+            let topic = if matches!(*parent, "flowering plant" | "insect") { "field-ecology" } else { "ball-games" };
+            json!({
+                "glosses":[en],"hypernyms":[{"word":parent}],"translations":[{"code":"zh","word":zh}],"topics":[topic]
+            })
+        }).collect();
         sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator) VALUES($1,$2,$2,'noun',$3,'structured-practice-test')")
             .bind(dataset).bind(word).bind(json!(meanings)).execute(pool).await.unwrap();
     }
@@ -3774,8 +3803,8 @@ async fn structured_cricket_list(pool: &PgPool, f: &Fixture) -> Value {
             }
         }
     }).await;
-    wordlists_support::next::published_entry(pool, "tennis", &["网球"]).await;
-    wordlists_support::next::published_entry(pool, "beetle", &["甲虫"]).await;
+    wordlists_support::next::published_entry(pool, "polo", &["马球衫"]).await;
+    wordlists_support::next::published_entry(pool, "squash", &["西葫芦植株"]).await;
     let (status, list) = call(
         f,
         "POST",
@@ -3924,9 +3953,15 @@ async fn structured_selection_is_graded_once_and_changes_the_next_due_skill(pool
         let question = &before["items"][0];
         assert_eq!(question["multi_select"]["text"], "cricket");
         assert!(question["feedback"].is_null());
-        let mut selected: Vec<_> = question["multi_select"]["options"]
-            .as_array()
-            .unwrap()
+        let options = question["multi_select"]["options"].as_array().unwrap();
+        assert_eq!(
+            options
+                .iter()
+                .map(|option| option["definition"].as_str().unwrap())
+                .collect::<std::collections::BTreeSet<_>>(),
+            std::collections::BTreeSet::from(["板球", "蟋蟀", "马球衫", "西葫芦植株"])
+        );
+        let mut selected: Vec<_> = options
             .iter()
             .filter(|o| matches!(o["definition"].as_str(), Some("板球" | "蟋蟀")))
             .map(|o| o["option_id"].clone())
@@ -3989,7 +4024,7 @@ async fn structured_selection_is_graded_once_and_changes_the_next_due_skill(pool
             // A stale distractor must invalidate the issued multi-select, but not prevent a
             // fresh, permitted spelling attempt for the other uncovered sense in this plan.
             let retired: Uuid =
-                sqlx::query_scalar("SELECT id FROM lexicon_next.entries WHERE headword='tennis'")
+                sqlx::query_scalar("SELECT id FROM lexicon_next.entries WHERE headword='polo'")
                     .fetch_one(&pool)
                     .await
                     .unwrap();

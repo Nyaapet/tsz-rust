@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "categories": [
+    {
+      "id": "fao-ar742e:crop-cultural-methods",
+      "source": {
+        "file": "fao.pdf",
+        "url": "https://www.fao.org/4/ar742e/ar742e.pdf#page=49",
+        "sha256": "e4bc62e69e88a2c542371d18a1645ee90a6cf00fab62485d89114d4be74907dd",
+        "page": 49,
+        "section": {
+          "start": "Cultural methods",
+          "end": "Sowing density"
+        }
+      },
+      "members": [
+        {
+          "word": "seed",
+          "pos": "verb",
+          "synset": "01500873-v",
+          "term": "sowing",
+          "gloss_sha256": "5413770e0cb4759374f4997f9ce5a257cd4b66c02dbfd1548a1e1d423e9a3bc6"
+        },
+        {
+          "word": "irrigate",
+          "pos": "verb",
+          "synset": "00228236-v",
+          "term": "irrigation",
+          "gloss_sha256": "d7474e7fb01c72b1304a4372c691a5124b79908ddf5cbfbea11f3c5e92c134d3"
+        }
+      ]
+    },
+    {
+      "id": "wjec-gcse-food-nutrition:knife-techniques",
+      "source": {
+        "file": "wjec.pdf",
+        "url": "https://www.wjec.co.uk/media/kz4d5q2l/wjec-gcse-food-and-nutrition-specification.pdf#page=32",
+        "sha256": "716dcf145a7ad62071d5d98b0d403428cc71b37e29eabd3d7b02327da9a36213",
+        "page": 32,
+        "section": {
+          "start": "• bâton",
+          "end": "• basting"
+        }
+      },
+      "members": [
+        {
+          "word": "seed",
+          "pos": "verb",
+          "synset": "00179718-v",
+          "term": "deseeding",
+          "gloss_sha256": "f303b85668728bab9016a69e67586aa4532f517632a63fed998d4ab8eef457b0"
+        },
+        {
+          "word": "dice",
+          "pos": "verb",
+          "synset": "01256867-v",
+          "term": "dicing",
+          "gloss_sha256": "986ee7b8fd61dbdfe431bceefacaeaf40fd84f10fa5ec11edaa399b6ac667791"
+        },
+        {
+          "word": "mince",
+          "pos": "verb",
+          "synset": "01560583-v",
+          "term": "mincing",
+          "gloss_sha256": "fb1490fee25db8240ae691866a914821397952a40eb4eff049f01d0b6b2e9ab7"
+        }
+      ]
+    }
+  ]
+}

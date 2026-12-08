@@ -9,6 +9,14 @@ const DOWN: &str = include_str!("../migrations/20261006000000_coins.down.sql");
 async fn empty_roundtrip_and_constraints(pool: PgPool) {
     let mut tx = pool.begin().await.unwrap();
     sqlx::raw_sql(concat!(
+        include_str!("../migrations/20261208104500_multiselect_topic_recall.down.sql"),
+        "\n",
+        include_str!("../migrations/20261208103000_multiselect_evidence.down.sql"),
+        "\n",
+        include_str!("../migrations/20261207112000_multiselect_review_jobs.down.sql"),
+        "\n",
+        include_str!("../migrations/20261207110000_remove_multiselect_contrasts.down.sql"),
+        "\n",
         include_str!("../migrations/20261206150500_structured_gloss_recall.down.sql"),
         "\n",
         include_str!("../migrations/20261203090000_lexicon_next_consumers.down.sql"),

@@ -121,7 +121,16 @@ async fn pool_for_policy(
         super::plans::mixed_questions::pool(tx, &access, &context, question_type, policy, extra)
             .await?
     } else {
-        candidates_for_sources(tx, &access, &context, question_type, wordlist, policy).await?
+        candidates_for_sources(
+            tx,
+            &access,
+            &context,
+            question_type,
+            wordlist,
+            policy,
+            extra.prepare_multiselect_review,
+        )
+        .await?
     };
     if candidates.candidates.len() > 2000 {
         return Err(invalid("候选超过 2000 题，请拆分任务"));
@@ -135,6 +144,7 @@ pub(super) async fn candidates_for_sources(
     question_type: Option<&str>,
     wordlist: bool,
     policy: Option<&str>,
+    prepare_multiselect_review: bool,
 ) -> Result<CandidatePool, AppError> {
     let entries: HashSet<_> = access.ordered.iter().map(|(_, e)| e).collect();
     let unavailable_entries = entries
@@ -158,8 +168,16 @@ pub(super) async fn candidates_for_sources(
                 custom.push(candidate);
             }
         }
-        let mut result =
-            structured::build_pool(tx, &sources, context, &custom, spelling, multiple).await?;
+        let mut result = structured::build_pool(
+            tx,
+            &sources,
+            context,
+            &custom,
+            spelling,
+            multiple,
+            prepare_multiselect_review,
+        )
+        .await?;
         if multiple && choice::multi_allows_single(policy) {
             let singles = choice::build_pool(tx, &sources, context, true, true).await?;
             result.practice_supply.extend(singles.practice_supply);
@@ -279,6 +297,8 @@ pub(super) fn strict_choice_preview(
             match pool.choice_failures.get(&c.unit_key).map(String::as_str) {
                 Some("missing_structure") => Reason::MissingStructure,
                 Some("insufficient_correct_options") => Reason::InsufficientCorrectOptions,
+                Some("overlapping_correct_options") => Reason::OverlappingCorrectOptions,
+                Some("preparing_distractors") => Reason::PreparingDistractors,
                 Some("evidence_incomplete") => Reason::EvidenceIncomplete,
                 Some("target_unaligned") => Reason::TargetUnaligned,
                 Some("insufficient_distractors") => Reason::InsufficientDistractors,

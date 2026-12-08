@@ -11,11 +11,13 @@ pub(super) struct Catalogue {
     pub rows: Vec<QuestionCandidate>,
     pub positives: HashMap<(QuestionSource, String), QuestionCandidate>,
     pub local: HashSet<Uuid>,
+    pub reviews: HashMap<Vec<u8>, (review::Outcome, bool)>,
+    pub contrast: contrast::Contrast,
+    pub evidence_revision: Vec<u8>,
     pub positive_semantics: CandidateSemantics,
     pub distractor_semantics: CandidateSemantics,
-    pub contrast_publications: HashMap<(Uuid, Uuid, Uuid), Uuid>,
-    pub contrast_entries: HashSet<Uuid>,
     equivalents: HashMap<(Uuid, Uuid), Vec<String>>,
+    thematic_recall: HashMap<Vec<QuestionSource>, Vec<QuestionCandidate>>,
     synonyms: HashMap<Uuid, (HashSet<Uuid>, HashSet<String>)>,
     spelling: Vec<Rival>,
     sub_pos_names: HashMap<String, String>,
@@ -133,6 +135,16 @@ impl Catalogue {
         ctx: &LearningContext,
         multi: bool,
     ) -> Result<Self, AppError> {
+        let contrast = if multi {
+            contrast::Contrast::open(tx).await?
+        } else {
+            contrast::Contrast::default()
+        };
+        let evidence_revision = if multi {
+            review::evidence_revision(tx, contrast.revision()).await?
+        } else {
+            Vec::new()
+        };
         let local: HashSet<Uuid> = materials.keys().map(|k| k.0).collect();
         let mut ids: BTreeSet<Uuid> = local.iter().copied().collect();
         let mut glosses = BTreeSet::new();
@@ -152,31 +164,6 @@ impl Catalogue {
             .values()
             .map(|m| m.publication)
             .collect::<BTreeSet<_>>();
-        let contrast_entries: HashSet<_> = materials
-            .values()
-            .flat_map(|material| &material.sense.relations)
-            .filter(|row| row.relation == "contrast")
-            .filter_map(|row| row.target_word_id)
-            .collect();
-        let has_contrasts = multi && !contrast_entries.is_empty();
-        let contrast_versions: Vec<(Uuid, Uuid, Uuid, Uuid)> = if has_contrasts {
-            sqlx::query_as(
-            "SELECT p.id, (t->>'entry_id')::uuid, (t->>'sense_id')::uuid, (t->>'publication_id')::uuid
-             FROM lexicon_next.publications p
-             CROSS JOIN LATERAL jsonb_array_elements(COALESCE(p.snapshot->'relation_targets', '[]'::jsonb)) t
-             WHERE p.id=ANY($1)",
-        )
-        .bind(publications.iter().copied().collect::<Vec<_>>())
-        .fetch_all(&mut **tx)
-        .await
-            .map_err(AppError::internal)?
-        } else {
-            Vec::new()
-        };
-        let contrast_publications = contrast_versions
-            .into_iter()
-            .map(|(source, entry, sense, version)| ((source, entry, sense), version))
-            .collect();
         let mut equivalents =
             source::sense_equivalents(tx, &publications.iter().copied().collect::<Vec<_>>())
                 .await?;
@@ -343,15 +330,29 @@ impl Catalogue {
                 .and_then(|code| sub_pos_names.get(code))
                 .cloned();
         }
+        let reviews = if multi {
+            review::cached(
+                tx,
+                &publications.iter().copied().collect::<Vec<_>>(),
+                &ctx.english_variant,
+                &ctx.cefr_level,
+                &evidence_revision,
+            )
+            .await?
+        } else {
+            HashMap::new()
+        };
         Ok(Self {
+            reviews,
+            contrast,
+            evidence_revision,
             rows,
             positives,
             local,
             spelling,
             sub_pos_names,
             equivalents,
-            contrast_publications,
-            contrast_entries,
+            thematic_recall: HashMap::new(),
             positive_semantics,
             distractor_semantics: CandidateSemantics::default(),
             synonyms: HashMap::new(),
@@ -409,6 +410,177 @@ impl Catalogue {
         )
     }
 
+    pub(super) async fn thematic_candidates(
+        &mut self,
+        tx: &mut Tx<'_>,
+        positives: &[QuestionCandidate],
+        level: &str,
+    ) -> Result<Vec<QuestionCandidate>, AppError> {
+        let mut canonical: Vec<_> = positives.iter().collect();
+        canonical.sort_unstable_by_key(|row| {
+            (
+                row.source.sense_id,
+                row.source.definition_id,
+                row.source.form_id,
+            )
+        });
+        let sources: Vec<_> = canonical.iter().map(|row| row.source.clone()).collect();
+        if let Some(cached) = self.thematic_recall.get(&sources) {
+            return Ok(cached.clone());
+        }
+        let groups: Vec<_> = canonical
+            .iter()
+            .map(|row| {
+                let definition: String = row.definition.chars().take(120).collect();
+                std::iter::once((String::new(), definition))
+                    .chain(
+                        self.terms(row)
+                            .iter()
+                            .take(7)
+                            .map(|term| (String::new(), term.clone())),
+                    )
+                    .collect()
+            })
+            .collect();
+        let first = &positives[0];
+        let mut rows = review_evidence::recall_candidates(
+            tx,
+            &first.answer_profile,
+            level,
+            &first.part_of_speech,
+            first.source.entry_id,
+            &groups,
+        )
+        .await?;
+        let mut seen: HashSet<_> = rows.iter().map(|row| row.source.clone()).collect();
+        rows.extend(
+            self.formal_topic_candidates(tx, &canonical, level)
+                .await?
+                .into_iter()
+                .filter(|row| seen.insert(row.source.clone())),
+        );
+        let publications: Vec<_> = rows
+            .iter()
+            .map(|row| row.source.publication_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        self.equivalents
+            .extend(source::sense_equivalents(tx, &publications).await?);
+        self.thematic_recall.insert(sources, rows.clone());
+        Ok(rows)
+    }
+
+    async fn formal_topic_candidates(
+        &mut self,
+        tx: &mut Tx<'_>,
+        positives: &[&QuestionCandidate],
+        level: &str,
+    ) -> Result<Vec<QuestionCandidate>, AppError> {
+        let target = positives[0];
+        let topics: BTreeSet<_> = positives
+            .iter()
+            .filter_map(|row| {
+                self.contrast.align(
+                    row,
+                    &self.positive_semantics.evidence[&row.accepted_spellings],
+                    self.terms(row),
+                )
+            })
+            .flat_map(|reading| {
+                reading
+                    .recall_topics()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        if topics.is_empty() {
+            return Ok(Vec::new());
+        }
+        let indexed_topics: Vec<_> = topics.iter().collect();
+        let preferred: Vec<_> = topics.iter().filter(|key| key.starts_with("wn:")).collect();
+        let known: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|row| row.part_of_speech == target.part_of_speech)
+            .map(|row| row.source.entry_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let ids: Vec<Uuid> = sqlx::query_scalar(include_str!("topic_recall.sql"))
+            .bind(&target.part_of_speech)
+            .bind(indexed_topics)
+            .bind(preferred)
+            .bind(&target.answer_profile)
+            .bind(level)
+            .bind(target.source.entry_id)
+            .bind(known)
+            .bind((review_evidence::CANDIDATE_LIMIT * 2) as i64)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(AppError::internal)?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut rows = source::candidates(tx, &ids, level, &target.answer_profile).await?;
+        rows.retain(|row| row.part_of_speech == target.part_of_speech);
+        let publications: Vec<_> = rows
+            .iter()
+            .map(|row| row.source.publication_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        self.equivalents
+            .extend(source::sense_equivalents(tx, &publications).await?);
+        self.prepare_evidence(tx, &rows, false).await?;
+        self.contrast.prepare(tx, &rows).await?;
+        rows.retain(|row| {
+            self.contrast
+                .align(
+                    row,
+                    &self.distractor_semantics.evidence[&row.accepted_spellings],
+                    self.terms(row),
+                )
+                .is_some_and(|reading| reading.recall_topics().any(|key| topics.contains(key)))
+        });
+        let rank: HashMap<_, _> = ids.into_iter().enumerate().map(|(i, id)| (id, i)).collect();
+        rows.sort_by(|a, b| {
+            (rank[&a.source.entry_id], &a.candidate_ref)
+                .cmp(&(rank[&b.source.entry_id], &b.candidate_ref))
+        });
+        rows.truncate(review_evidence::CANDIDATE_LIMIT);
+        Ok(rows)
+    }
+
+    pub(super) async fn reviewed_candidates(
+        &mut self,
+        tx: &mut Tx<'_>,
+        approved: &HashSet<QuestionSource>,
+        level: &str,
+        profile: &str,
+    ) -> Result<Vec<QuestionCandidate>, AppError> {
+        let ids: Vec<_> = approved
+            .iter()
+            .map(|row| row.entry_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let rows: Vec<_> = source::candidates(tx, &ids, level, profile)
+            .await?
+            .into_iter()
+            .filter(|row| approved.contains(&row.source))
+            .collect();
+        let publications: Vec<_> = rows
+            .iter()
+            .map(|row| row.source.publication_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        self.equivalents
+            .extend(source::sense_equivalents(tx, &publications).await?);
+        Ok(rows)
+    }
+
     pub(super) async fn prepare_evidence(
         &mut self,
         tx: &mut Tx<'_>,
@@ -425,7 +597,7 @@ impl Catalogue {
                 let evidence = if positive {
                     Evidence::load_for_structure(tx, &r.accepted_spellings).await?
                 } else {
-                    Evidence::load(tx, &r.accepted_spellings).await?
+                    Evidence::load_structured_distractor(tx, &r.accepted_spellings).await?
                 };
                 semantics
                     .evidence
@@ -463,17 +635,6 @@ impl Catalogue {
         }) || b_terms
             .iter()
             .any(|term| meanings_overlap(term, &a.definition))
-    }
-
-    pub(super) fn same_dictionary_sense(
-        &self,
-        a: &QuestionCandidate,
-        b: &QuestionCandidate,
-    ) -> bool {
-        let aligned = |r: &QuestionCandidate| {
-            self.positive_semantics.evidence[&r.accepted_spellings].explicit_sense(r, self.terms(r))
-        };
-        aligned(a).is_some_and(|id| aligned(b) == Some(id))
     }
 
     pub(super) fn synonyms(&self, a: &QuestionCandidate, b: &QuestionCandidate) -> bool {

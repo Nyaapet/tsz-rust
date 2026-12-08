@@ -70,6 +70,10 @@ pub(crate) async fn run(
     };
     tracing::info!(port, event = "deployment_workers_started");
     crate::learning_memory::retention::run_worker(state.pool.clone(), &mut workers);
+    crate::learning_tasks::question::structured::run_multiselect_review_worker(
+        state.clone(),
+        &mut workers,
+    );
     crate::account_deletion::worker::run_worker(state.pool.clone(), &mut workers);
     crate::avatar::cleanup::run_worker(state.clone(), &mut workers);
     crate::teacher_certification::cleanup::run_worker(state.clone(), &mut workers);

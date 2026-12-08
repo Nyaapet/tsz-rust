@@ -53,6 +53,52 @@ fn require_translation(
     Ok(())
 }
 
+fn has_capability(headers: &HeaderMap, capability: &str) -> bool {
+    headers
+        .get("x-tsz-learning-capabilities")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.split(',').any(|item| item.trim() == capability))
+}
+
+fn preview_for_client(
+    mut preview: LearningPlanPreview,
+    headers: &HeaderMap,
+) -> LearningPlanPreview {
+    if !has_capability(headers, "multiselect-diagnostics-v1") {
+        for item in preview
+            .choice
+            .iter_mut()
+            .flat_map(|c| &mut c.unavailable_items)
+        {
+            item.reason = match item.reason {
+                ChoiceUnavailableReason::OverlappingCorrectOptions => {
+                    ChoiceUnavailableReason::InsufficientCorrectOptions
+                }
+                ChoiceUnavailableReason::PreparingDistractors => {
+                    ChoiceUnavailableReason::InsufficientDistractors
+                }
+                ref reason => reason.clone(),
+            };
+        }
+        for row in preview.practice_readiness.iter_mut().flatten() {
+            for reason in &mut row.reasons {
+                *reason = match *reason {
+                    PracticeReadinessReason::OverlappingCorrectOptions => {
+                        PracticeReadinessReason::InsufficientCorrectOptions
+                    }
+                    PracticeReadinessReason::PreparingDistractors => {
+                        PracticeReadinessReason::InsufficientDistractors
+                    }
+                    other => other,
+                };
+            }
+            row.reasons.sort_unstable();
+            row.reasons.dedup();
+        }
+    }
+    preview
+}
+
 fn reuse_handwriting(headers: &HeaderMap) -> bool {
     super::super::handwriting::supported(headers)
         && headers
@@ -100,23 +146,18 @@ pub async fn preview(
     )?;
     super::super::mastery::require(&headers, input.practice_mode.as_deref())?;
     super::super::handwriting::require_service(&state, input.question_type.as_deref())?;
-    Ok(Json(
+    Ok(Json(preview_for_client(
         super::preview_with_handwriting(
             &state.pool,
             &auth,
             input,
             reuse_handwriting(&headers),
-            headers
-                .get("x-tsz-learning-capabilities")
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(|value| {
-                    value
-                        .split(',')
-                        .any(|item| item.trim() == "practice-readiness-v1")
-                }),
+            has_capability(&headers, "practice-readiness-v1"),
+            state.multiselect_review_enabled && state.vocabulary_agent.is_some(),
         )
         .await?,
-    ))
+        &headers,
+    )))
 }
 #[utoipa::path(post,path="/api/v1/me/learning-plans",tag="learning_plans",security(("bearer_auth"=[])),request_body=CreateLearningPlan,responses((status=200,description="学习计划",body=LearningPlan),(status=400,description="参数无效"),(status=401,description="会话失效"),(status=403,description="需要学生资格"),(status=404,description="资源不存在"),(status=409,description="版本、来源、预览或请求键冲突"),(status=422,description="JSON不符合契约"),(status=503,description="跟读评测暂不可用")))]
 pub async fn create(
@@ -250,11 +291,19 @@ pub async fn cycle_preview(
     State(state): State<AppState>,
     auth: AuthUser,
     ApiPath(id): ApiPath<Uuid>,
+    headers: HeaderMap,
     ApiJson(input): ApiJson<PreviewLearningCycle>,
 ) -> Result<Json<LearningCyclePreview>, AppError> {
-    Ok(Json(
-        super::cycle_preview(&state.pool, &auth, id, input).await?,
-    ))
+    let mut cycle = super::cycle_preview(
+        &state.pool,
+        &auth,
+        id,
+        input,
+        state.multiselect_review_enabled && state.vocabulary_agent.is_some(),
+    )
+    .await?;
+    cycle.preview = preview_for_client(cycle.preview, &headers);
+    Ok(Json(cycle))
 }
 #[utoipa::path(post,path="/api/v1/me/learning-plans/{id}/cycles",tag="learning_plans",security(("bearer_auth"=[])),params(("id"=Uuid,Path)),request_body=CreateLearningCycle,responses((status=200,description="学习计划",body=LearningCycle),(status=400,description="参数无效"),(status=401,description="会话失效"),(status=403,description="需要学生资格"),(status=404,description="资源不存在"),(status=409,description="版本、来源、预览或请求键冲突"),(status=422,description="JSON不符合契约")))]
 pub async fn cycle_create(

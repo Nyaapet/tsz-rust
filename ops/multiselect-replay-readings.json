@@ -1,0 +1,39 @@
+{
+  "dictionary_release": {
+    "contents_version": "enwiktionary-2026-07-06",
+    "parser_version": "senses-only-v1"
+  },
+  "readings": [
+    {
+      "word": "fermentation",
+      "pos": "noun",
+      "synset": "13979503-n",
+      "label": "骚动",
+      "source": "https://en-word.net/view/lemma/fermentation",
+      "published_en": "c25f9d80e6fc682688a89fc2a93638fd960366b10eaeb3fa8e9a600502f27061",
+      "wordnet_gloss": "86b67178b42a2cbafb46c8a36be34f8f8814ef72ebb1020d475dda5004cb3bff",
+      "kaikki_gloss": "5480e7d4475207f37416e4d757da6dbb42132b29c7b77c1cc351486a4ce0322c"
+    },
+    {
+      "word": "seed",
+      "pos": "verb",
+      "synset": "00179718-v",
+      "label": "去籽",
+      "source": "https://github.com/propbank/propbank-frames/blob/4087fa9ab5c40907c34ff91a56acc2cab1670145/frames/seed.xml",
+      "published_en": "fcc1a764026d91d3d1f735435706f7eeacff654302f9a43ca17a3e64d950f6e7",
+      "wordnet_gloss": "f303b85668728bab9016a69e67586aa4532f517632a63fed998d4ab8eef457b0",
+      "roleset": "seed.04",
+      "propbank_sha256": "653f14d315d462cf2e63724779f8a1a77bb841728c85aa70a9c43b5abc9365b1"
+    },
+    {
+      "word": "seed",
+      "pos": "verb",
+      "synset": "01500873-v",
+      "label": "播种",
+      "source": "https://dictionary.cambridge.org/dictionary/english/seed?topic=origins-and-sources",
+      "published_en": "097f88bb404d29d7b505b7721eff5b09aeb771b5998d04edcf17416a76cb0d11",
+      "wordnet_gloss": "5413770e0cb4759374f4997f9ce5a257cd4b66c02dbfd1548a1e1d423e9a3bc6",
+      "kaikki_gloss": "40968d64bd2737d586f61bd9ab981c4877e177e9c6e5c2f391f1c8e031ca2ab2"
+    }
+  ]
+}
