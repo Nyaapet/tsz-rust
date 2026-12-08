@@ -6462,10 +6462,12 @@ async fn next_sentence_search_by_referencing_entry_filters_before_pagination(poo
     let state = AppState::for_test(pool.clone());
     let word = Uuid::now_v7();
     let phrase = Uuid::now_v7();
+    let homonym = Uuid::now_v7();
     let greek_headword = Uuid::now_v7();
     for (id, kind, headword) in [
         (word, "word", "centre"),
         (phrase, "phrase", "centre stage"),
+        (homonym, "phrase", "centre stage"),
         (greek_headword, "word", "EΣ"),
     ] {
         sqlx::query("INSERT INTO lexicon_next.entries(id,target_language,medium_locale,kind,headword,owner_id,revision) VALUES($1,'en','zh-Hans',$2,$3,$4,1)")
@@ -6488,13 +6490,19 @@ async fn next_sentence_search_by_referencing_entry_filters_before_pagination(poo
     let first = Uuid::now_v7();
     let second = Uuid::now_v7();
     let phrase_only = Uuid::now_v7();
+    let homonym_only = Uuid::now_v7();
     let without_reference = Uuid::now_v7();
     let greek_linked = Uuid::now_v7();
     for (id, text, entries) in [
         (first, "The building is quiet.", vec![word, word, phrase]),
         (second, "The library is busy.", vec![word]),
         (phrase_only, "She waited at the back.", vec![phrase]),
-        (without_reference, "The center is open.", vec![]),
+        (homonym_only, "The centre stage is quiet.", vec![homonym]),
+        (
+            without_reference,
+            "The center is open, but centre stage is quiet.",
+            vec![],
+        ),
         (greek_linked, "A separate example.", vec![greek_headword]),
     ] {
         let (status, body) = sentence_client(
@@ -6519,7 +6527,9 @@ async fn next_sentence_search_by_referencing_entry_filters_before_pagination(poo
                 .bind(entry).bind(sense).bind(id).execute(&pool).await.unwrap();
         }
     }
-    let path = "/sentences/by-referencing-entry?target_language=en&target_locale=all&medium_locale=zh-Hans";
+    let scope = "target_language=en&target_locale=all&medium_locale=zh-Hans";
+    let path = format!("/sentences/by-referencing-entry?{scope}");
+    let by_id = |entry_id| format!("/sentences/by-referencing-entry/{entry_id}?{scope}");
     let (status, body) = sentence_client(
         &state,
         owner,
@@ -6541,8 +6551,7 @@ async fn next_sentence_search_by_referencing_entry_filters_before_pagination(poo
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["pagination"]["total"], 1);
-    assert_eq!(body["items"][0]["id"], json!(first));
+    assert_eq!(body["pagination"]["total"], 2);
 
     let (status, body) = sentence_client(
         &state,
@@ -6556,16 +6565,61 @@ async fn next_sentence_search_by_referencing_entry_filters_before_pagination(poo
     assert_eq!(body["pagination"]["total"], 1);
     assert_eq!(body["items"][0]["id"], json!(greek_linked));
 
+    for (selector, keyword, expected) in [
+        (phrase, "quiet", Some(first)),
+        (homonym, "quiet", Some(homonym_only)),
+        (Uuid::now_v7(), "quiet", None),
+    ] {
+        let (status, body) = sentence_client(
+            &state,
+            owner,
+            "GET",
+            &format!("{}&keyword={keyword}&page=1&page_size=1", by_id(selector)),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["pagination"]["total"], usize::from(expected.is_some()));
+        let ids: Vec<_> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].clone())
+            .collect();
+        assert_eq!(
+            ids,
+            expected.into_iter().map(|id| json!(id)).collect::<Vec<_>>()
+        );
+    }
+    let (status, body) = sentence_client(
+        &state,
+        owner,
+        "GET",
+        &format!("{}&page=2&page_size=1", by_id(phrase)),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pagination"]["total"], 2);
+    assert_eq!(body["items"][0]["id"], json!(first));
+
     assert_eq!(
         sentence_client(
             &state,
-            sentence_reader,
+            owner,
             "GET",
-            &format!("{path}&referencing_entry=centre"),
+            &format!("/sentences/by-referencing-entry/invalid?{scope}"),
             Value::Null,
         )
         .await
         .0,
+        StatusCode::BAD_REQUEST,
+    );
+
+    assert_eq!(
+        sentence_client(&state, sentence_reader, "GET", &by_id(phrase), Value::Null,)
+            .await
+            .0,
         StatusCode::FORBIDDEN
     );
 }
