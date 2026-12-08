@@ -101,6 +101,10 @@ Rust API 前缀为 `/api/v1`，`PORT` 默认 `8383`。Web 与 Admin 的本地代
 
 多选错项后台准备使用 Rust 的 `MULTISELECT_REVIEW_ENABLED` 和 Agent 的 `TSZ_AGENT_MULTISELECT_REVIEW_ENABLED`。Rust 启用前应先核对 Vocabulary Agent 的服务鉴权和两个多选审核路由。准备时仅发送已发布词义、相关例句和临时编号。审核回执按结构、发布版本、来源版本和档位校验，有效回执只补充候选。Rust 对各来源的候选统一要求具体词义对齐，以及与题干全部已知词义互斥的词典类别证据。独立正项或可靠错项不足时跳过。词条重发或归档恢复后，旧回执失效，仍缺候选时由预览重新排队。新计划和更新来源的预览在排队、审核或等待重试期间提示稍后重新预览。迁移 `20261207112000` 创建可重建的缓存与任务表，回退删除该表。
 
+词义证据迁移创建空投影表。发布按审批范围核对生产使用的 WordNet/COW、SUMO、公开主题来源和实际词典发布版本。准备经验证的 TSV 与同一份 manifest 后，由获准操作人员使用部署候选的脚本，在指定数据库所在主机设置受限的 loopback `DATABASE_URL`，运行 `python3 -B ops/build-multiselect-evidence.py --load-projection <evidence.tsv> --manifest <manifest.json>`。脚本核验摘要，在同一事务中替换数据与证据版本。加载后读回版本与条数，并验收代表性已发布词义和不适用时的缺题。测试专用词表、候选发布和仅存在于回放副本的读法绑定需留在隔离环境。正式版本的词义绑定需在目标词库独立核对。空投影时，组题只能使用既有的有限词典类别证据，依赖正式投影的结构会跳过。
+
+同一审核键的一批任务至多尝试三次。失败耗尽后进入一天冷却。冷却及租约结束后，仍缺候选的下一次有效预览可恢复一次，后台进程不会循环续批。恢复后再次耗尽时保持跳过，词义证据或发布版本更新后可按新键重新准备。
+
 客户端声明 `translation-v1`、服务端配置判定模型后，能力接口公布 `translation_zh_to_en`。预览与创建通过 `translation_mode` 选择独立或混合翻译练习，预览同时返回 `translation_count`。题面的 `translation` 字段提供当前步骤。翻译题使用 `POST /api/v1/me/learning-runs/{id}/questions/{question_id}/translation` 提交首答、改写、重试或查看参考句，每个动作带独立幂等键。轮次用 `translation_summary` 提供独立用词、提示后用词、跳过和未判定计数。
 
 旧客户端沿用原有任务。候选 Web 对旧 API 隐藏翻译选项，因此可先迁移并切换 Rust，再切换 Web。生成翻译数据后，保留能读取翻译快照的服务版本和数据库迁移。可停用模型配置关闭新任务入口，已有题仍可通过规则判定或查看参考句继续。配置与验收见前端主记录 `docs/features/practice-translation/design.md`。

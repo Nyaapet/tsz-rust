@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Project versioned PWN/COW and explicit SUMO disjointness into a local TSV."""
 import argparse
+import base64
 import csv
 import getpass
 import hashlib
@@ -8,7 +9,6 @@ import itertools
 import json
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import unicodedata
@@ -252,19 +252,31 @@ def load_local(output, manifest):
         or parsed.path.count("/") != 1 or len(parsed.path) == 1 or parsed.query or parsed.fragment
     ):
         raise ValueError("load requires an explicit loopback DATABASE_URL without query overrides")
-    body = json.dumps(manifest, sort_keys=True, separators=(",", ":"))
-    revision = hashlib.sha256(body.encode()).hexdigest()
+    if manifest.get("projection") != "pwn30-cow14-sumo-v6":
+        raise ValueError("unsupported evidence projection")
+    body = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+    revision = hashlib.sha256(body).hexdigest()
+    encoded_manifest = base64.b64encode(body).decode("ascii")
     with tempfile.TemporaryFile("w+b") as script, output.open("rb") as source:
         script.write(f"""
 BEGIN;
 INSERT INTO dictionary.multiselect_evidence_release(revision,manifest)
-VALUES ('{revision}','{body.replace(chr(39), chr(39)*2)}')
+VALUES ('{revision}',convert_from(decode('{encoded_manifest}','base64'),'UTF8')::jsonb)
 ON CONFLICT (singleton) DO UPDATE SET revision=EXCLUDED.revision, manifest=EXCLUDED.manifest;
 DELETE FROM dictionary.multiselect_evidence_senses;
 COPY dictionary.multiselect_evidence_senses(spelling,pos,synset,evidence)
 FROM STDIN WITH (FORMAT csv, DELIMITER E'\\t');
 """.encode())
-        shutil.copyfileobj(source, script)
+        checksum = hashlib.sha256()
+        last_line = b""
+        for line in source:
+            if line.rstrip(b"\r\n") == b"\\.":
+                raise ValueError("unexpected COPY terminator in evidence rows")
+            checksum.update(line)
+            script.write(line)
+            last_line = line
+        if not last_line.endswith(b"\n") or checksum.hexdigest() != manifest.get("rows_sha256"):
+            raise ValueError("evidence rows do not match the manifest")
         script.write(b"\\.\nCOMMIT;\n")
         script.seek(0)
         environment = {key: value for key, value in os.environ.items()
@@ -282,15 +294,26 @@ FROM STDIN WITH (FORMAT csv, DELIMITER E'\\t');
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--wordnet", type=Path, required=True, help="Princeton WordNet 3.0 dict/")
-    parser.add_argument("--omw", type=Path, required=True, help="OMW 1.4 zip containing COW")
-    parser.add_argument("--sumo", type=Path, required=True, help="pinned SUMO checkout")
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--wordnet", type=Path, help="Princeton WordNet 3.0 dict/")
+    parser.add_argument("--omw", type=Path, help="OMW 1.4 zip containing COW")
+    parser.add_argument("--sumo", type=Path, help="pinned SUMO checkout")
+    parser.add_argument("--output", type=Path)
     parser.add_argument("--load-local", action="store_true", help="load into an explicit local DATABASE_URL")
+    parser.add_argument("--load-projection", type=Path, help="load an existing TSV into the explicit loopback database")
+    parser.add_argument("--manifest", type=Path, help="manifest for --load-projection")
     args = parser.parse_args()
-    manifest = build(args.wordnet, args.omw, args.sumo, args.output)
-    if args.load_local:
-        load_local(args.output, manifest)
+    build_inputs = (args.wordnet, args.omw, args.sumo, args.output)
+    if args.load_projection:
+        if not args.manifest or args.load_local or any(build_inputs):
+            parser.error("--load-projection requires --manifest and no build options")
+        manifest = json.loads(args.manifest.read_text())
+        load_local(args.load_projection, manifest)
+    else:
+        if args.manifest or not all(build_inputs):
+            parser.error("provide the four build options or use --load-projection with --manifest")
+        manifest = build(*build_inputs)
+        if args.load_local:
+            load_local(args.output, manifest)
     print(json.dumps(manifest, sort_keys=True))
 
 

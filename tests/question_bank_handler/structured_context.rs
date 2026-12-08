@@ -945,6 +945,27 @@ async fn multiselect_queue_recovers_without_retrying_withdrawn_sources(pool: PgP
     .execute(&pool)
     .await
     .unwrap();
+    let recovered = structured_request(&f, "POST", endpoint, input.clone()).await;
+    assert_eq!(
+        recovered["choice"]["unavailable_items"][0]["reason"],
+        "preparing_distractors"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i16>(
+            "SELECT attempts FROM learning_source.multiselect_review_jobs"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        0
+    );
+    sqlx::query(
+        "UPDATE learning_source.multiselect_review_jobs
+         SET attempts=3, available_at=clock_timestamp()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let exhausted = structured_request(&f, "POST", endpoint, input.clone()).await;
     assert_eq!(
         exhausted["choice"]["unavailable_items"][0]["reason"],

@@ -5,6 +5,7 @@ CREATE TABLE learning_source.multiselect_review_jobs (
     result jsonb,
     pending boolean NOT NULL DEFAULT true,
     attempts smallint NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 3),
+    recovered_after_cooldown boolean NOT NULL DEFAULT false,
     available_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     lease_token uuid,
     leased_until timestamptz,

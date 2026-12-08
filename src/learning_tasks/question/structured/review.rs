@@ -200,21 +200,29 @@ pub(super) async fn enqueue(
 ) -> Result<bool, AppError> {
     let context = &preparation.context;
     let refresh = preparation.refresh.as_ref();
-    // A fixed frame has one bounded review. Only a completed result that lost
-    // a source can refresh in place. Compare before pruning concurrent results.
+    // A preview may recover an exhausted job once after cooldown. The worker
+    // never requeues it on its own. Compare completed results before refreshing.
     let affected = sqlx::query(
         "INSERT INTO learning_source.multiselect_review_jobs(cache_key,publication_id,context)
          VALUES($1,$2,$3)
          ON CONFLICT(cache_key) DO UPDATE
          SET pending=true, attempts=0, available_at=clock_timestamp(), lease_token=NULL, leased_until=NULL,
-             result=$5
-         WHERE NOT multiselect_review_jobs.pending AND multiselect_review_jobs.result=$4",
+             recovered_after_cooldown=multiselect_review_jobs.recovered_after_cooldown
+                 OR multiselect_review_jobs.pending,
+             result=CASE WHEN multiselect_review_jobs.pending THEN multiselect_review_jobs.result ELSE $5 END
+         WHERE (NOT multiselect_review_jobs.pending AND multiselect_review_jobs.result=$4)
+            OR (multiselect_review_jobs.pending AND multiselect_review_jobs.attempts=$6
+                AND NOT multiselect_review_jobs.recovered_after_cooldown
+                AND multiselect_review_jobs.available_at<=statement_timestamp()
+                AND (multiselect_review_jobs.leased_until IS NULL
+                    OR multiselect_review_jobs.leased_until<=statement_timestamp()))",
     )
     .bind(key)
     .bind(context.publication_id)
     .bind(Json(context))
     .bind(refresh.map(|(prior, _)| Json(prior)))
     .bind(refresh.map(|(_, next)| Json(next)))
+    .bind(MAX_ATTEMPTS)
     .execute(&mut **tx)
     .await
     .map_err(AppError::internal)?;
