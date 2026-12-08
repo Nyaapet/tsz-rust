@@ -95,7 +95,7 @@ fn valid_source_segments(text: &str, associations: &[NextSentenceAnnotation]) ->
 }
 
 const LEVELS: &[&str] = &["A1", "A2", "B1", "B2", "C1", "C2"];
-const SELECT: &str = "SELECT s.id,s.target_language,s.owner_id,s.revision,s.updated_at,s.document,(SELECT count(*) FROM lexicon_next.sentence_references r WHERE r.sentence_id=s.id) AS reference_count FROM lexicon_next.sentences s";
+const COLUMNS: &str = "s.id,s.target_language,s.owner_id,s.revision,s.updated_at,s.document,(SELECT count(*) FROM lexicon_next.sentence_references r WHERE r.sentence_id=s.id) AS reference_count";
 
 pub(super) fn decode(row: sqlx::postgres::PgRow) -> Result<NextSentence, AppError> {
     Ok(NextSentence {
@@ -281,8 +281,11 @@ async fn validate_target(
 
 async fn get(pool: &PgPool, id: Uuid) -> Result<NextSentence, AppError> {
     let mut tx = super::repository::read_snapshot(pool).await?;
-    let mut query = QueryBuilder::<Postgres>::new(SELECT);
-    query.push(" WHERE s.id=").push_bind(id);
+    let mut query = QueryBuilder::<Postgres>::new("SELECT ");
+    query
+        .push(COLUMNS)
+        .push(" FROM lexicon_next.sentences s WHERE s.id=")
+        .push_bind(id);
     let row = query
         .build()
         .fetch_optional(&mut *tx)
@@ -814,7 +817,14 @@ pub async fn save(
 }
 
 fn filter(query: &mut QueryBuilder<Postgres>, selection: &NextSentenceQuery) {
-    query.push(" WHERE s.target_language=").push_bind(&selection.target_language).push(" AND EXISTS(SELECT 1 FROM jsonb_array_elements(s.document->'variants') variant WHERE variant->>'locale'=").push_bind(&selection.target_locale);
+    query.push(" FROM lexicon_next.sentences s CROSS JOIN LATERAL (SELECT variant->>'locale' AS locale FROM jsonb_array_elements(s.document->'variants') variant WHERE ");
+    if selection.target_locale == "all" {
+        query.push("variant->>'locale' IN ('en-US', 'en-GB')");
+    } else {
+        query
+            .push("variant->>'locale'=")
+            .push_bind(&selection.target_locale);
+    }
     if let Some(level) = &selection.level {
         query.push(" AND variant->>'level'=").push_bind(level);
     }
@@ -831,9 +841,19 @@ fn filter(query: &mut QueryBuilder<Postgres>, selection: &NextSentenceQuery) {
                 .replace('%', "\\%")
                 .replace('_', "\\_")
         );
-        query.push(" AND (variant->'content'->>'text' ILIKE ").push_bind(pattern.clone()).push(" OR EXISTS(SELECT 1 FROM jsonb_array_elements(variant->'translations') translation WHERE translation->>'locale'=").push_bind(&selection.medium_locale).push(" AND translation->'content'->>'text' ILIKE ").push_bind(pattern).push("))");
+        query
+            .push(" AND (variant->'content'->>'text' ILIKE ")
+            .push_bind(pattern.clone());
+        if let Ok(id) = Uuid::parse_str(keyword.trim()) {
+            query.push(" OR s.id=").push_bind(id);
+        }
+        query.push(" OR EXISTS(SELECT 1 FROM jsonb_array_elements(variant->'translations') translation WHERE translation->>'locale'=").push_bind(&selection.medium_locale).push(" AND translation->'content'->>'text' ILIKE ").push_bind(pattern).push("))");
     }
-    query.push(")");
+    query
+        .push(
+            " ORDER BY (variant->>'locale'='en-US') DESC LIMIT 1) matched WHERE s.target_language=",
+        )
+        .push_bind(&selection.target_language);
 }
 
 #[utoipa::path(get,path="/api/v1/admin/lexicon-next/sentences",tag="admin-lexicon-next",security(("bearer_auth"=[])),params(NextSentenceQuery),responses((status=200,body=NextSentenceList),(status=401),(status=403),(status=422)))]
@@ -846,7 +866,9 @@ pub async fn list(
         .await?
         .require("sentences.access")?;
     language::require_language(&query.target_language)?;
-    target(&query.target_locale)?;
+    if query.target_locale != "all" {
+        target(&query.target_locale)?;
+    }
     language::require_medium(&query.medium_locale)?;
     let page = query.page.unwrap_or(1);
     let size = query.page_size.unwrap_or(20);
@@ -868,14 +890,16 @@ pub async fn list(
         .execute(&mut *tx)
         .await
         .map_err(AppError::internal)?;
-    let mut count = QueryBuilder::new("SELECT count(*) FROM lexicon_next.sentences s");
+    let mut count = QueryBuilder::new("SELECT count(*)");
     filter(&mut count, &query);
     let total: i64 = count
         .build_query_scalar()
         .fetch_one(&mut *tx)
         .await
         .map_err(AppError::internal)?;
-    let mut rows = QueryBuilder::new(SELECT);
+    let mut rows = QueryBuilder::new("SELECT ");
+    rows.push(COLUMNS)
+        .push(",matched.locale AS selected_locale");
     filter(&mut rows, &query);
     rows.push(" ORDER BY s.updated_at DESC,s.id DESC LIMIT ")
         .push_bind(size)
@@ -888,12 +912,13 @@ pub async fn list(
         .await
         .map_err(AppError::internal)?
     {
+        let locale: String = row.get("selected_locale");
         let sentence = decode(row)?;
         let variant = sentence
             .draft
             .variants
             .into_iter()
-            .find(|v| v.locale == query.target_locale)
+            .find(|v| v.locale == locale)
             .ok_or_else(language::invalid)?;
         items.push(NextSentenceListItem {
             id: sentence.id,

@@ -6393,6 +6393,69 @@ async fn next_sentences_scope_revision_permissions_and_idempotence(pool: PgPool)
     );
 }
 #[sqlx::test]
+async fn next_sentence_library_paginates_both_dialects_without_duplicates(pool: PgPool) {
+    let owner = admin(&pool, SENTENCE_EDIT).await;
+    let reader = admin(&pool, &["sentences.access"]).await;
+    let state = AppState::for_test(pool);
+    let uk_only = Uuid::now_v7();
+    let both = Uuid::now_v7();
+    let us_only = Uuid::now_v7();
+    for (id, locale, text) in [
+        (uk_only, "en-GB", "The theatre is busy."),
+        (both, "en-GB", "The centre is busy."),
+        (us_only, "en-US", "The theater is busy."),
+    ] {
+        let input = json!({
+            "id": id, "target_language": "en", "target_locale": locale, "medium_locale": "zh-Hans",
+            "variant": sentence_variant(locale, "zh-Hans", text)
+        });
+        let (status, body) = sentence_client(&state, owner, "POST", "/sentences", input).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let (status, body) = sentence_client(
+        &state,
+        owner,
+        "PUT",
+        &format!("/sentences/{both}"),
+        json!({"expected_revision":1,"target_locale":"en-US","medium_locale":"zh-Hans",
+            "variant":sentence_variant("en-US","zh-Hans","The center is busy.")}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let list = "/sentences?target_language=en&target_locale=all&medium_locale=zh-Hans";
+    let mut ids = Vec::new();
+    for page in 1..=2 {
+        let path = format!("{list}&page={page}&page_size=2");
+        let (status, body) = sentence_client(&state, reader, "GET", &path, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["pagination"]["total"], 3);
+        ids.extend(
+            body["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["id"].clone()),
+        );
+    }
+    assert_eq!(ids, vec![json!(both), json!(us_only), json!(uk_only)]);
+
+    let (status, body) = sentence_client(
+        &state,
+        reader,
+        "GET",
+        &format!("{list}&keyword=centre"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pagination"]["total"], 1);
+    assert_eq!(body["items"][0]["id"], json!(both));
+    assert_eq!(body["items"][0]["locale"], "en-GB");
+    assert_eq!(body["items"][0]["content"]["text"], "The centre is busy.");
+}
+
+#[sqlx::test]
 async fn next_sentence_references_preserve_old_clients_and_reject_foreign_ids(pool: PgPool) {
     let actor = admin(&pool, SENTENCE_EDIT).await;
     let state = AppState::for_test(pool.clone());
