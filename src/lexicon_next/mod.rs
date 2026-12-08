@@ -110,6 +110,10 @@ pub fn router() -> Router<AppState> {
             get(sentences::list_by_referencing_entry),
         )
         .route(
+            "/sentences/by-referencing-entry/{entry_id}",
+            get(sentences::list_by_referencing_entry_id),
+        )
+        .route(
             "/sentence-referencing-entries",
             get(sentence_referencing_entries::read),
         )
