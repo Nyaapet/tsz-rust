@@ -13,6 +13,7 @@ use crate::{
 const MAX_SENTENCES: usize = 100;
 
 #[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 #[serde(deny_unknown_fields)]
 pub struct ReferencingEntriesQuery {
     /// Comma-separated IDs of one to 100 newer lexicon sentences.
