@@ -1170,7 +1170,13 @@ async fn published_audio_survives_draft_removal_and_reclamation(pool: PgPool) {
 #[sqlx::test]
 async fn publication_migration_round_trip_preserves_existing_drafts(pool: PgPool) {
     sqlx::raw_sql(concat!(
+        include_str!("../../migrations/20261208104500_multiselect_topic_recall.down.sql"),
+        "\n",
+        include_str!("../../migrations/20261208103000_multiselect_evidence.down.sql"),
+        "\n",
         include_str!("../../migrations/20261207112000_multiselect_review_jobs.down.sql"),
+        "\n",
+        include_str!("../../migrations/20261207110000_remove_multiselect_contrasts.down.sql"),
         "\n",
         include_str!("../../migrations/20261206150500_structured_gloss_recall.down.sql"),
         "\n",
@@ -1205,7 +1211,13 @@ async fn publication_migration_round_trip_preserves_existing_drafts(pool: PgPool
         "\n",
         include_str!("../../migrations/20261206150500_structured_gloss_recall.up.sql"),
         "\n",
+        include_str!("../../migrations/20261207110000_remove_multiselect_contrasts.up.sql"),
+        "\n",
         include_str!("../../migrations/20261207112000_multiselect_review_jobs.up.sql"),
+        "\n",
+        include_str!("../../migrations/20261208103000_multiselect_evidence.up.sql"),
+        "\n",
+        include_str!("../../migrations/20261208104500_multiselect_topic_recall.up.sql"),
     ))
     .execute(&pool)
     .await
