@@ -179,6 +179,11 @@ pub const ROUTE_POLICIES: &[(&str, &str, RoutePolicy)] = &[
     ),
     (
         "GET",
+        "/lexicon-next/sentences/by-referencing-entry/{entry_id}",
+        RoutePolicy::All(&["sentences.access", "words.access"]),
+    ),
+    (
+        "GET",
         "/lexicon-next/sentence-referencing-entries",
         RoutePolicy::All(&["sentences.access", "words.access"]),
     ),

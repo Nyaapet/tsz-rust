@@ -817,10 +817,16 @@ pub async fn save(
         .into_response())
 }
 
+#[derive(Clone, Copy)]
+enum ReferencingEntry<'a> {
+    Headword(&'a str),
+    Id(Uuid),
+}
+
 fn filter(
     query: &mut QueryBuilder<Postgres>,
     selection: &NextSentenceQuery,
-    referencing_headword: Option<&str>,
+    referencing_entry: Option<ReferencingEntry<'_>>,
 ) {
     query.push(" FROM lexicon_next.sentences s CROSS JOIN LATERAL (SELECT variant->>'locale' AS locale FROM jsonb_array_elements(s.document->'variants') variant WHERE ");
     if selection.target_locale == "all" {
@@ -859,25 +865,35 @@ fn filter(
             " ORDER BY (variant->>'locale'='en-US') DESC LIMIT 1) matched WHERE s.target_language=",
         )
         .push_bind(&selection.target_language);
-    if let Some(headword) = referencing_headword {
-        query
-            .push(
-                r#" AND EXISTS (
-                    SELECT 1 FROM lexicon_next.sentence_references r
-                    JOIN lexicon_next.entries entry ON entry.id = r.entry_id
-                    WHERE r.sentence_id = s.id AND entry.target_language = s.target_language
-                      AND (lexicon_next.headword_key(entry.headword) COLLATE "und-x-icu" = lexicon_next.headword_key("#,
-            )
-            .push_bind(headword)
-            .push(
-                r#") COLLATE "und-x-icu" OR EXISTS (
-                    SELECT 1 FROM lexicon_next.nodes node
-                    JOIN lexicon_next.forms form ON form.id = node.id
-                    WHERE node.entry_id = entry.id
-                      AND lexicon_next.headword_key(form.text) COLLATE "und-x-icu" = lexicon_next.headword_key("#,
-            )
-            .push_bind(headword)
-            .push(r#") COLLATE "und-x-icu")))"#);
+    if let Some(entry) = referencing_entry {
+        query.push(
+            " AND EXISTS (
+                SELECT 1 FROM lexicon_next.sentence_references r
+                JOIN lexicon_next.entries entry ON entry.id = r.entry_id
+                WHERE r.sentence_id = s.id AND entry.target_language = s.target_language",
+        );
+        match entry {
+            ReferencingEntry::Id(id) => {
+                query.push(" AND r.entry_id = ").push_bind(id);
+            }
+            ReferencingEntry::Headword(headword) => {
+                query
+                    .push(
+                        r#" AND (lexicon_next.headword_key(entry.headword) COLLATE "und-x-icu" = lexicon_next.headword_key("#,
+                    )
+                    .push_bind(headword)
+                    .push(
+                        r#") COLLATE "und-x-icu" OR EXISTS (
+                            SELECT 1 FROM lexicon_next.nodes node
+                            JOIN lexicon_next.forms form ON form.id = node.id
+                            WHERE node.entry_id = entry.id
+                              AND lexicon_next.headword_key(form.text) COLLATE "und-x-icu" = lexicon_next.headword_key("#,
+                    )
+                    .push_bind(headword)
+                    .push(r#") COLLATE "und-x-icu"))"#);
+            }
+        }
+        query.push(")");
     }
 }
 
@@ -942,13 +958,53 @@ pub async fn list_by_referencing_entry(
         page,
         page_size,
     };
-    list_with_filter(&state.pool, selection, Some(headword)).await
+    list_with_filter(
+        &state.pool,
+        selection,
+        Some(ReferencingEntry::Headword(headword)),
+    )
+    .await
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/admin/lexicon-next/sentences/by-referencing-entry/{entry_id}",
+    tag = "admin-lexicon-next",
+    security(("bearer_auth" = [])),
+    params(
+        ("entry_id" = Uuid, Path, description = "Exact ID of the newer entry whose senses reference the sentences."),
+        ("target_language" = String, Query),
+        ("target_locale" = String, Query, description = "en-US, en-GB, or all. All returns one row per sentence and prefers en-US when both variants match."),
+        ("medium_locale" = String, Query),
+        ("keyword" = Option<String>, Query, description = "Matches an exact sentence ID, original text or a translation in medium_locale."),
+        ("level" = Option<String>, Query),
+        ("page" = Option<i32>, Query),
+        ("page_size" = Option<i32>, Query)
+    ),
+    responses(
+        (status = 200, body = NextSentenceList),
+        (status = 400),
+        (status = 401),
+        (status = 403),
+        (status = 422)
+    )
+)]
+pub async fn list_by_referencing_entry_id(
+    State(state): State<AppState>,
+    auth: AdminAuth,
+    ApiPath(entry_id): ApiPath<Uuid>,
+    ApiQuery(query): ApiQuery<NextSentenceQuery>,
+) -> Result<Json<NextSentenceList>, AppError> {
+    let access = permissions::load(&state, &auth).await?;
+    access.require("sentences.access")?;
+    access.require("words.access")?;
+    list_with_filter(&state.pool, query, Some(ReferencingEntry::Id(entry_id))).await
 }
 
 async fn list_with_filter(
     pool: &PgPool,
     query: NextSentenceQuery,
-    referencing_headword: Option<&str>,
+    referencing_entry: Option<ReferencingEntry<'_>>,
 ) -> Result<Json<NextSentenceList>, AppError> {
     language::require_language(&query.target_language)?;
     if query.target_locale != "all" {
@@ -976,7 +1032,7 @@ async fn list_with_filter(
         .await
         .map_err(AppError::internal)?;
     let mut count = QueryBuilder::new("SELECT count(*)");
-    filter(&mut count, &query, referencing_headword);
+    filter(&mut count, &query, referencing_entry);
     let total: i64 = count
         .build_query_scalar()
         .fetch_one(&mut *tx)
@@ -985,7 +1041,7 @@ async fn list_with_filter(
     let mut rows = QueryBuilder::new("SELECT ");
     rows.push(COLUMNS)
         .push(",matched.locale AS selected_locale");
-    filter(&mut rows, &query, referencing_headword);
+    filter(&mut rows, &query, referencing_entry);
     rows.push(" ORDER BY s.updated_at DESC,s.id DESC LIMIT ")
         .push_bind(size)
         .push(" OFFSET ")

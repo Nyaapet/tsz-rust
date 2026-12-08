@@ -333,6 +333,7 @@ use utoipa::{
         crate::lexicon_next::view,
         crate::lexicon_next::sentences::list,
         crate::lexicon_next::sentences::list_by_referencing_entry,
+        crate::lexicon_next::sentences::list_by_referencing_entry_id,
         crate::lexicon_next::sentence_referencing_entries::read,
         crate::lexicon_next::sentences::read,
         crate::lexicon_next::sentences::create,
