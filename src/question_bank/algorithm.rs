@@ -373,11 +373,11 @@ impl Pool {
                         continue;
                     }
                     // Alignment/completeness remains mandatory even when semantic relatedness is optional.
-                    if evidence.choice_context(c, candidate_equivalents).is_none() {
+                    let Some(candidate_context) = evidence.choice_context(c, candidate_equivalents)
+                    else {
                         continue;
-                    }
-                    let quality = match evidence.quality(&context, target, c, candidate_equivalents)
-                    {
+                    };
+                    let quality = match context.quality(target, &candidate_context, c) {
                         Some(quality) => quality,
                         None if supplementary => 0,
                         None => continue,

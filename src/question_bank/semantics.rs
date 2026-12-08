@@ -446,16 +446,6 @@ impl Evidence {
         }
         false
     }
-    pub fn quality(
-        &self,
-        context: &Context,
-        target: &QuestionCandidate,
-        candidate: &QuestionCandidate,
-        equivalents: &[String],
-    ) -> Option<u16> {
-        let c = self.choice_context(candidate, equivalents)?;
-        context.quality(target, &c, candidate)
-    }
 }
 impl Context {
     fn include(&mut self, meaning: &Meaning) {
@@ -567,9 +557,11 @@ mod evidence_tests {
             json!([{"parents":["transport facility"],"glosses":["aircraft landing facility"],"translations":["机场"]}]),
         );
         let ctx = a.context(&apple).unwrap();
-        assert!(b.quality(&ctx, &apple, &orange, &[]).is_some());
+        let orange_context = b.choice_context(&orange, &[]).unwrap();
+        assert!(ctx.quality(&apple, &orange_context, &orange).is_some());
         assert!(!a.conflicts(&b, &apple, &orange));
-        assert!(c.quality(&ctx, &apple, &airport, &[]).is_none());
+        let airport_context = c.choice_context(&airport, &[]).unwrap();
+        assert!(ctx.quality(&apple, &airport_context, &airport).is_none());
     }
     #[test]
     fn synonyms_alt_forms_and_hidden_second_senses_are_rejected() {
