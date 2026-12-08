@@ -203,8 +203,10 @@ pub struct SaveNextSentence {
 #[serde(deny_unknown_fields)]
 pub struct NextSentenceQuery {
     pub target_language: String,
+    /// en-US, en-GB, or all. All returns one row per sentence and prefers en-US when both variants match.
     pub target_locale: String,
     pub medium_locale: String,
+    /// Matches an exact sentence ID, original text or a translation in medium_locale.
     pub keyword: Option<String>,
     pub level: Option<String>,
     pub page: Option<i32>,
