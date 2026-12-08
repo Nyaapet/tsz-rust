@@ -44,19 +44,6 @@ fn decode(
     }
     let mut snapshot: NextPublicationSnapshot =
         serde_json::from_value(snapshot).map_err(AppError::internal)?;
-    if !super::supports_contrasts(headers) {
-        super::relations::hide_contrasts(&mut snapshot.draft);
-        let visible: std::collections::HashSet<_> = snapshot
-            .draft
-            .senses
-            .iter()
-            .flat_map(|sense| sense.relations.iter().flatten())
-            .filter_map(|row| row.target_word_id.zip(row.target_sense_id))
-            .collect();
-        snapshot
-            .relation_targets
-            .retain(|target| visible.contains(&(target.entry_id, target.sense_id)));
-    }
     if !super::supports_components(headers) {
         super::components::strip(&mut snapshot.draft);
     }
@@ -139,7 +126,7 @@ fn for_reader(
     publication
 }
 
-#[utoipa::path(get, path="/api/v1/admin/lexicon-next/entries/{id}/publication", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("X-TSZ-Reading-Spelling-Speech"=Option<String>,Header,description="v1 exposes per-reading spelling audio settings"),("x-tsz-next-published-sentence-texts"=Option<String>,Header,description="v1 returns frozen plain text and translations for word readers without sentences.access. Full sentence resources always require sentences.access."),("x-tsz-next-component-usages"=Option<String>,Header,description="v1 includes phrase component word links by sense."),("x-tsz-next-form-questions"=Option<String>,Header,description="v1 exposes concrete form question eligibility"),("x-tsz-next-contrasts"=Option<String>,Header,description="v1 includes reviewed multi-select contrast relations"),("id"=Uuid, Path),("x-tsz-next-dialect-pairs"=Option<String>, Header, description="v1: only reciprocal currently published peers are navigable")), responses((status=200, body=NextPublicationState), (status=401), (status=403), (status=404)))]
+#[utoipa::path(get, path="/api/v1/admin/lexicon-next/entries/{id}/publication", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("X-TSZ-Reading-Spelling-Speech"=Option<String>,Header,description="v1 exposes per-reading spelling audio settings"),("x-tsz-next-published-sentence-texts"=Option<String>,Header,description="v1 returns frozen plain text and translations for word readers without sentences.access. Full sentence resources always require sentences.access."),("x-tsz-next-component-usages"=Option<String>,Header,description="v1 includes phrase component word links by sense."),("x-tsz-next-form-questions"=Option<String>,Header,description="v1 exposes concrete form question eligibility"),("id"=Uuid, Path),("x-tsz-next-dialect-pairs"=Option<String>, Header, description="v1: only reciprocal currently published peers are navigable")), responses((status=200, body=NextPublicationState), (status=401), (status=403), (status=404)))]
 pub async fn read(
     State(state): State<AppState>,
     auth: AdminAuth,
@@ -525,7 +512,7 @@ async fn prepare_relation_targets(
                     .entry(target)
                     .or_default()
                     .push((slots.len(), sense_id));
-                slots.push((relation.id, relation.target_publication_id, None));
+                slots.push((relation.id, None));
             } else {
                 warnings.push(issue(
                     relation.id,
@@ -589,7 +576,7 @@ async fn prepare_relation_targets(
                 })
                 .cloned()
                 .unwrap_or_default();
-            slots[index].2 = Some(NextPublicationRelation {
+            slots[index].1 = Some(NextPublicationRelation {
                 entry_id: target,
                 sense_id: sense.id,
                 publication_id,
@@ -600,17 +587,9 @@ async fn prepare_relation_targets(
         }
     }
     let mut targets = Vec::with_capacity(slots.len());
-    for (relation_id, reviewed_publication, resolved) in slots {
+    for (relation_id, resolved) in slots {
         if let Some(resolved) = resolved {
-            if reviewed_publication.is_some_and(|id| id != resolved.publication_id) {
-                issues.push(issue(
-                    relation_id,
-                    "relations",
-                    "对照词义已更新，请重新选择并审核",
-                ));
-            } else {
-                targets.push(resolved);
-            }
+            targets.push(resolved);
         } else {
             issues.push(issue(
                 relation_id,
@@ -907,7 +886,7 @@ pub async fn preview(
     }
 }
 
-#[utoipa::path(post, path="/api/v1/admin/lexicon-next/entries/{id}/publications", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("X-TSZ-Reading-Spelling-Speech"=Option<String>,Header,description="v1 exposes per-reading spelling audio settings"),("x-tsz-next-published-sentence-texts"=Option<String>,Header,description="v1 includes frozen sentence texts on a restricted response, including idempotent replay."),("X-TSZ-Test-Run"=Option<String>, Header, description="专用测试管理员的独占批次"),("x-tsz-next-component-usages"=Option<String>,Header,description="v1 includes phrase component word links by sense."),("x-tsz-next-form-questions"=Option<String>,Header,description="v1 exposes concrete form question eligibility"),("x-tsz-next-contrasts"=Option<String>,Header,description="v1 includes reviewed multi-select contrast relations"),("id"=Uuid, Path)), request_body=NextPublishInput, responses((status=200, body=NextPublication), (status=401), (status=403), (status=404), (status=409), (status=422)))]
+#[utoipa::path(post, path="/api/v1/admin/lexicon-next/entries/{id}/publications", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("X-TSZ-Reading-Spelling-Speech"=Option<String>,Header,description="v1 exposes per-reading spelling audio settings"),("x-tsz-next-published-sentence-texts"=Option<String>,Header,description="v1 includes frozen sentence texts on a restricted response, including idempotent replay."),("X-TSZ-Test-Run"=Option<String>, Header, description="专用测试管理员的独占批次"),("x-tsz-next-component-usages"=Option<String>,Header,description="v1 includes phrase component word links by sense."),("x-tsz-next-form-questions"=Option<String>,Header,description="v1 exposes concrete form question eligibility"),("id"=Uuid, Path)), request_body=NextPublishInput, responses((status=200, body=NextPublication), (status=401), (status=403), (status=404), (status=409), (status=422)))]
 pub async fn publish(
     State(state): State<AppState>,
     auth: AdminAuth,
@@ -995,6 +974,23 @@ pub async fn publish(
         .map_err(AppError::internal)?;
     }
     super::learning_publication::project_current(&mut tx, id).await?;
+    if state.multiselect_review_enabled
+        && state.vocabulary_agent.is_some()
+        && (2..=8).contains(&prepared.snapshot.draft.senses.len())
+        && prepared
+            .snapshot
+            .draft
+            .grammar_structures
+            .as_ref()
+            .is_some_and(|rows| (1..=4).contains(&rows.len()))
+    {
+        crate::learning_tasks::question::structured::schedule_multiselect_preparation(
+            &mut tx,
+            id,
+            publication,
+        )
+        .await?;
+    }
     // The immutable snapshot owns the successful bindings after this commit.
     sqlx::query("DELETE FROM lexicon_next.form_audio_preparations WHERE entry_id=$1")
         .bind(id)

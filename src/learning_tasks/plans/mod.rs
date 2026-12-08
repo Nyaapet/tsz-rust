@@ -20,6 +20,14 @@ pub use runs::start;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+const MULTISELECT_PREPARING: &str = "多选题正在准备，请稍后重新预览";
+
+fn multiselect_preparing(pool: &CandidatePool) -> bool {
+    pool.choice_failures
+        .values()
+        .any(|reason| reason == "preparing_distractors")
+}
+
 #[derive(sqlx::FromRow)]
 struct PlanMeta {
     generation_policy: String,
@@ -60,6 +68,7 @@ async fn meta(tx: &mut Tx<'_>, id: Uuid) -> Result<PlanMeta, AppError> {
 impl PlanMeta {
     fn extra_questions(&self) -> ExtraQuestions {
         ExtraQuestions {
+            prepare_multiselect_review: false,
             follow_along: self
                 .follow_along_mode
                 .as_deref()
@@ -126,9 +135,16 @@ async fn replacement_options(
     }
     let settings =
         serde_json::from_value(cycle.settings_snapshot.clone()).map_err(AppError::internal)?;
-    let pool =
-        service::candidates_for_sources(tx, access, &settings, Some(MULTI_SELECT), true, policy)
-            .await?;
+    let pool = service::candidates_for_sources(
+        tx,
+        access,
+        &settings,
+        Some(MULTI_SELECT),
+        true,
+        policy,
+        false,
+    )
+    .await?;
     for candidate in pool.candidates {
         if let (Some(entry), Some(pos), Some(sense)) =
             (candidate.entry_id, candidate.pos_id, candidate.sense_id)
@@ -318,6 +334,7 @@ async fn preview_in(
     input: &PreviewLearningPlan,
     earliest: Option<NaiveDate>,
     include_readiness: bool,
+    prepare_multiselect_review: bool,
 ) -> Result<(LearningPlanPreview, Vec<Candidate>), AppError> {
     validate(input)?;
     let (pool, entry_count, settings) = service::pool_for_plan(
@@ -327,6 +344,7 @@ async fn preview_in(
         input.question_type.as_deref(),
         input.choice_policy.as_deref(),
         ExtraQuestions {
+            prepare_multiselect_review,
             follow_along: input.follow_along_mode,
             translation: input.translation_mode,
         },
@@ -378,7 +396,10 @@ async fn preview_in(
         reasons.push("这份词表暂无可练的中英例句".into());
     } else if count == 0 {
         reasons.push(
-            if input.question_type.as_deref() == Some(crate::question_bank::learning::MULTI_SELECT)
+            if prepare_multiselect_review && multiselect_preparing(&pool) {
+                MULTISELECT_PREPARING
+            } else if input.question_type.as_deref()
+                == Some(crate::question_bank::learning::MULTI_SELECT)
             {
                 "所选内容暂不可出所选题型，请查看不可用原因"
             } else if crate::question_bank::learning::is_strict(input.choice_policy.as_deref())
@@ -451,7 +472,7 @@ pub async fn preview(
     auth: &AuthUser,
     input: PreviewLearningPlan,
 ) -> Result<LearningPlanPreview, AppError> {
-    preview_with_handwriting(pool, auth, input, false, false).await
+    preview_with_handwriting(pool, auth, input, false, false, false).await
 }
 
 async fn preview_with_handwriting(
@@ -460,6 +481,7 @@ async fn preview_with_handwriting(
     input: PreviewLearningPlan,
     allow_handwriting: bool,
     include_readiness: bool,
+    prepare_multiselect_review: bool,
 ) -> Result<LearningPlanPreview, AppError> {
     validate(&input)?;
     let mut tx = begin(pool, auth, &input.wordlist_ids).await?;
@@ -468,9 +490,16 @@ async fn preview_with_handwriting(
     {
         prior
     } else {
-        preview_in(&mut tx, auth, &input, None, include_readiness)
-            .await?
-            .0
+        preview_in(
+            &mut tx,
+            auth,
+            &input,
+            None,
+            include_readiness,
+            prepare_multiselect_review,
+        )
+        .await?
+        .0
     };
     tx.commit().await.map_err(AppError::internal)?;
     Ok(p)
@@ -579,7 +608,7 @@ pub async fn create(
         tx.commit().await.map_err(AppError::internal)?;
         return detail(pool, auth, id).await;
     }
-    let (p, candidates) = preview_in(&mut tx, auth, &configuration, None, false).await?;
+    let (p, candidates) = preview_in(&mut tx, auth, &configuration, None, false, false).await?;
     if p.preview_fingerprint != input.preview_fingerprint {
         return Err(conflict("题量、来源或学习设置已变化，请重新核对预览后创建"));
     }
@@ -765,9 +794,10 @@ async fn cycle_preview_in(
     t: &LearningTask,
     m: &PlanMeta,
     input: &PreviewLearningCycle,
+    prepare_multiselect_review: bool,
 ) -> Result<(LearningCyclePreview, Vec<Candidate>, CycleRow), AppError> {
     if input.operation == CycleOperation::RefreshSources {
-        return source_refresh::preview_in(tx, auth, t, m, input).await;
+        return source_refresh::preview_in(tx, auth, t, m, input, prepare_multiselect_review).await;
     }
     if m.generation_policy != "coverage_v1" {
         return Err(conflict("此模式不支持整轮重建；掌握任务请重新确认来源"));
@@ -824,7 +854,15 @@ async fn cycle_preview_in(
         daily_question_count: t.daily_question_count,
         schedule: schedule(m),
     };
-    let (p, cs) = preview_in(tx, auth, &req, Some(earliest), false).await?;
+    let (p, cs) = preview_in(
+        tx,
+        auth,
+        &req,
+        Some(earliest),
+        false,
+        prepare_multiselect_review,
+    )
+    .await?;
     if p.business_day != day {
         return Err(conflict("学习日已变化，请重新核对新轮计划"));
     }
@@ -841,17 +879,19 @@ async fn cycle_preview_in(
         c,
     ))
 }
-pub async fn cycle_preview(
+async fn cycle_preview(
     pool: &PgPool,
     auth: &AuthUser,
     id: Uuid,
     input: PreviewLearningCycle,
+    prepare_multiselect_review: bool,
 ) -> Result<LearningCyclePreview, AppError> {
     let lists = task_lists(pool, auth, id).await?;
     let mut tx = begin(pool, auth, &lists).await?;
     let t = task(&mut tx, auth, id).await?;
     let m = meta(&mut tx, id).await?;
-    let (p, _, _) = cycle_preview_in(&mut tx, auth, &t, &m, &input).await?;
+    let (p, _, _) =
+        cycle_preview_in(&mut tx, auth, &t, &m, &input, prepare_multiselect_review).await?;
     tx.commit().await.map_err(AppError::internal)?;
     Ok(p)
 }
@@ -895,7 +935,7 @@ pub async fn cycle_create(
         after_cycle_id: input.after_cycle_id,
         expected_revision: input.expected_revision,
     };
-    let (p, candidates, c) = cycle_preview_in(&mut tx, auth, &t, &m, &req).await?;
+    let (p, candidates, c) = cycle_preview_in(&mut tx, auth, &t, &m, &req, false).await?;
     if p.preview.preview_fingerprint != input.preview_fingerprint {
         return Err(conflict("新轮内容或开始日期已变化，请重新核对"));
     }

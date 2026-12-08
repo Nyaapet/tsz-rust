@@ -1,7 +1,7 @@
 //! Evidence extracted from the locally imported dictionary, never model inference.
 use super::dto::QuestionCandidate;
 use crate::{error::AppError, learning_tasks::repository::Tx, platform::text::key_v1};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 use std::collections::{HashMap, HashSet};
 
@@ -20,8 +20,10 @@ pub struct Meaning {
     coordinates: Vec<String>,
     antonyms: Vec<String>,
     translations: Vec<String>,
+    #[serde(skip)]
+    topics: HashSet<String>,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) struct DictionarySenseId {
     dataset_id: i64,
     source_key: String,
@@ -34,6 +36,13 @@ struct Record {
     pos: String,
     normalized_term: String,
     meanings: Option<Json<Vec<Meaning>>>,
+    sense_topics: Option<Json<Vec<SenseTopics>>>,
+}
+
+#[derive(Deserialize)]
+struct SenseTopics {
+    glosses: HashSet<String>,
+    topics: HashSet<String>,
 }
 #[derive(Default, Clone)]
 pub struct Evidence {
@@ -49,7 +58,49 @@ pub struct Evidence {
 pub struct Context {
     pub domains: HashSet<String>,
     pub related: HashSet<String>,
+    topics: HashSet<String>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum NounKind {
+    Animal,
+    Plant,
+    ManufacturedObject,
+    CompetitiveActivity,
+}
+
+impl Meaning {
+    fn historical(&self) -> bool {
+        self.tags
+            .iter()
+            .any(|tag| matches!(tag.as_str(), "obsolete" | "archaic"))
+    }
+
+    fn current_lexical_sense(&self) -> bool {
+        !self.historical()
+            && !self
+                .tags
+                .iter()
+                .any(|tag| matches!(tag.as_str(), "form-of" | "alt-of"))
+    }
+
+    fn noun_kind(&self) -> Option<NounKind> {
+        // Only direct hypernyms with an unambiguous ontological reading are
+        // usable here. General topics and coordinate terms are recall signals.
+        let mut kinds = self.parents.iter().filter_map(|parent| {
+            Some(match key_v1(parent).as_str() {
+                "insect" => NounKind::Animal,
+                "flowering plant" | "vascular plant" => NounKind::Plant,
+                "manufactured object" => NounKind::ManufacturedObject,
+                "competitive sport" => NounKind::CompetitiveActivity,
+                _ => return None,
+            })
+        });
+        let first = kinds.next()?;
+        kinds.all(|kind| kind == first).then_some(first)
+    }
+}
+
 fn supported_default() -> bool {
     true
 }
@@ -228,26 +279,35 @@ impl Evidence {
         }
     }
     pub async fn load(tx: &mut Tx<'_>, spellings: &[String]) -> Result<Self, AppError> {
-        Self::load_evidence(tx, spellings, false).await
+        Self::load_evidence(tx, spellings, false, false).await
     }
 
     pub(crate) async fn load_for_structure(
         tx: &mut Tx<'_>,
         spellings: &[String],
     ) -> Result<Self, AppError> {
-        Self::load_evidence(tx, spellings, true).await
+        Self::load_evidence(tx, spellings, true, true).await
+    }
+
+    pub(crate) async fn load_structured_distractor(
+        tx: &mut Tx<'_>,
+        spellings: &[String],
+    ) -> Result<Self, AppError> {
+        Self::load_evidence(tx, spellings, false, true).await
     }
 
     async fn load_evidence(
         tx: &mut Tx<'_>,
         spellings: &[String],
         allow_unindexed: bool,
+        include_topics: bool,
     ) -> Result<Self, AppError> {
         // A missing/oversized projection invalidates the whole spelling: never ignore an unknown sense.
         let keys: Vec<_> = spellings.iter().map(|s| key_v1(s)).collect();
         let records: Vec<Record> = sqlx::query_as(include_str!("evidence.sql"))
             .bind(&keys)
             .bind(allow_unindexed)
+            .bind(include_topics)
             .fetch_all(&mut **tx)
             .await
             .map_err(AppError::internal)?;
@@ -271,6 +331,17 @@ impl Evidence {
                         source_key: r.source_key.clone(),
                         index,
                     });
+                    if let Some(Json(raw)) = &r.sense_topics {
+                        // Bind to a unique dictionary gloss, including when the legacy
+                        // cache was produced without topical fields.
+                        let glosses = words(&sense.glosses);
+                        let mut matching = raw.iter().filter(|m| m.glosses == glosses);
+                        if let Some(only) = matching.next()
+                            && matching.next().is_none()
+                        {
+                            sense.topics.clone_from(&only.topics);
+                        }
+                    }
                     senses.push((r.pos.clone(), sense));
                 }
             }
@@ -317,12 +388,7 @@ impl Evidence {
         pos: &'b str,
     ) -> impl Iterator<Item = &'a Meaning> + use<'a, 'b> {
         self.senses.iter().filter_map(move |(part_of_speech, m)| {
-            (part_of_speech == pos
-                && !m
-                    .tags
-                    .iter()
-                    .any(|t| matches!(t.as_str(), "form-of" | "alt-of" | "obsolete" | "archaic")))
-            .then_some(m)
+            (part_of_speech == pos && m.current_lexical_sense()).then_some(m)
         })
     }
 
@@ -352,6 +418,97 @@ impl Evidence {
         let mut matched = self.translation_matches(target, equivalents);
         let id = matched.next()?.id.as_ref()?;
         matched.next().is_none().then_some(id)
+    }
+
+    pub(crate) fn aligned_labels(
+        &self,
+        target: &QuestionCandidate,
+        equivalents: &[String],
+    ) -> Option<(&[String], &[String])> {
+        if !self.complete {
+            return None;
+        }
+        let mut matches = self.translation_matches(target, equivalents);
+        let meaning = matches.next()?;
+        matches
+            .next()
+            .is_none()
+            .then_some((&meaning.translations, &meaning.glosses))
+    }
+
+    pub(crate) fn complete_labels(
+        &self,
+        pos: &str,
+    ) -> Option<impl Iterator<Item = (&[String], &[String])>> {
+        // An unparsed redirect may hide another reading of this form.
+        if !self.complete
+            || self
+                .senses
+                .iter()
+                .any(|(_, m)| !m.historical() && !m.current_lexical_sense())
+        {
+            return None;
+        }
+        Some(
+            self.usable_senses(pos)
+                .map(|m| (m.translations.as_slice(), m.glosses.as_slice())),
+        )
+    }
+
+    pub(crate) fn overlaps_positive(
+        &self,
+        a: &QuestionCandidate,
+        a_terms: &[String],
+        b: &QuestionCandidate,
+        b_terms: &[String],
+    ) -> bool {
+        let a_matches: Vec<_> = self.translation_matches(a, a_terms).collect();
+        let b_matches: Vec<_> = self.translation_matches(b, b_terms).collect();
+        match (a_matches.as_slice(), b_matches.as_slice()) {
+            ([first], [second]) => {
+                first.id == second.id
+                    || first
+                        .parents
+                        .iter()
+                        .chain(&second.parents)
+                        .any(|parent| key_v1(parent) == key_v1(&a.spelling))
+            }
+            ([only], ambiguous) | (ambiguous, [only]) => {
+                ambiguous.iter().any(|sense| sense.id == only.id)
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn aligned_noun_kind(
+        &self,
+        target: &QuestionCandidate,
+        equivalents: &[String],
+    ) -> Option<NounKind> {
+        if !self.complete || target.part_of_speech != "noun" {
+            return None;
+        }
+        let mut matches = self.translation_matches(target, equivalents);
+        let kind = matches.next()?.noun_kind()?;
+        matches.next().is_none().then_some(kind)
+    }
+
+    /// A structure may admit readings absent from its displayed positives.
+    /// Stop at current redirects or readings we cannot classify.
+    pub(crate) fn noun_inventory(&self) -> Option<HashSet<NounKind>> {
+        if !self.complete {
+            return None;
+        }
+        self.senses
+            .iter()
+            .filter(|(_, sense)| !sense.historical())
+            .map(|(pos, sense)| {
+                (pos == "noun" && sense.current_lexical_sense())
+                    .then(|| sense.noun_kind())
+                    .flatten()
+            })
+            .collect::<Option<HashSet<_>>>()
+            .filter(|kinds| !kinds.is_empty())
     }
 
     /// Only approved translations tied to this exact sense can disambiguate its dictionary
@@ -458,6 +615,28 @@ impl Context {
         );
         self.related.extend(words(&meaning.antonyms));
         self.related.extend(words(&meaning.coordinates));
+        self.topics.extend(
+            meaning
+                .topics
+                .iter()
+                .filter(|topic| {
+                    informative_domain(topic)
+                        && !matches!(
+                            topic.as_str(),
+                            "natural-sciences"
+                                | "physical-sciences"
+                                | "human-sciences"
+                                | "arts"
+                                | "entertainment"
+                        )
+                })
+                .cloned(),
+        );
+    }
+
+    pub(crate) fn topic_quality(&self, other: &Self) -> u16 {
+        let shared = self.topics.intersection(&other.topics).take(3).count() as u16;
+        if shared == 0 { 0 } else { 40 + 5 * shared }
     }
 
     pub(crate) fn quality(

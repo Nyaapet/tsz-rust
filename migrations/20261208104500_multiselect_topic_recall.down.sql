@@ -1,0 +1,1 @@
+DROP INDEX dictionary.multiselect_evidence_topic_keys;

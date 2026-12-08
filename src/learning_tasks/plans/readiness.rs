@@ -35,6 +35,8 @@ impl TypeSupply {
                 Some(match failure.as_str() {
                     "missing_structure" => Reason::MissingStructure,
                     "insufficient_correct_options" => Reason::InsufficientCorrectOptions,
+                    "overlapping_correct_options" => Reason::OverlappingCorrectOptions,
+                    "preparing_distractors" => Reason::PreparingDistractors,
                     "evidence_incomplete" => Reason::EvidenceIncomplete,
                     "target_unaligned" => Reason::TargetUnaligned,
                     "insufficient_distractors" => Reason::InsufficientDistractors,
@@ -93,6 +95,7 @@ pub(super) fn preview(
             .or_default() += 1;
     }
     let extra = ExtraQuestions {
+        prepare_multiselect_review: false,
         follow_along: input.follow_along_mode,
         translation: input.translation_mode,
     };

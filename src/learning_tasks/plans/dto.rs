@@ -62,6 +62,7 @@ impl TranslationMode {
 
 #[derive(Clone, Copy, Default)]
 pub(in crate::learning_tasks) struct ExtraQuestions {
+    pub prepare_multiselect_review: bool,
     pub follow_along: Option<FollowAlongMode>,
     pub translation: Option<TranslationMode>,
 }
@@ -150,6 +151,8 @@ pub enum ChoiceUnavailableReason {
     TargetIneligible,
     MissingStructure,
     InsufficientCorrectOptions,
+    OverlappingCorrectOptions,
+    PreparingDistractors,
     EvidenceIncomplete,
     TargetUnaligned,
     InsufficientDistractors,
@@ -193,6 +196,8 @@ pub enum PracticeReadinessReason {
     NoEligibleSource,
     MissingStructure,
     InsufficientCorrectOptions,
+    OverlappingCorrectOptions,
+    PreparingDistractors,
     EvidenceIncomplete,
     TargetUnaligned,
     InsufficientDistractors,

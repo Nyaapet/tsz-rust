@@ -164,12 +164,12 @@ async fn structured_coverage_replaces_the_active_batch_after_a_distractor_is_wit
     );
     let run = structured_request(&f, "POST", &path, learning_tasks_support::start_body(None)).await;
     let old_id = run["id"].as_str().unwrap();
-    let tennis: Uuid =
-        sqlx::query_scalar("SELECT id FROM lexicon_next.entries WHERE headword='tennis'")
+    let polo: Uuid =
+        sqlx::query_scalar("SELECT id FROM lexicon_next.entries WHERE headword='polo'")
             .fetch_one(&pool)
             .await
             .unwrap();
-    wordlists_support::next::set_archived(&pool, tennis, true).await;
+    wordlists_support::next::set_archived(&pool, polo, true).await;
     let withdrawn = structured_request(
         &f,
         "GET",

@@ -1,6 +1,15 @@
 //! Frozen questions grounded in a reviewed form, sense and (for recognition) grammar structure.
 mod catalogue;
+mod contrast;
+mod review;
+mod review_evidence;
 mod selection;
+
+pub(crate) use review::run_worker as run_multiselect_review_worker;
+pub(crate) use review::schedule as schedule_multiselect_preparation;
+pub use review::{
+    prepare_once as prepare_published_multiselect_once, run_once as run_multiselect_review_once,
+};
 
 use super::*;
 use crate::{
@@ -9,7 +18,7 @@ use crate::{
     question_bank::{dto::QuestionSource, semantics::meanings_overlap},
 };
 use rand::seq::SliceRandom;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct MultiSelectOption {
@@ -27,6 +36,24 @@ pub struct MultiSelectSnapshot {
     pub highlight_start: usize,
     pub highlight_end: usize,
     pub options: Vec<MultiSelectOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) evidence: Option<MultiSelectEvidence>,
+}
+
+/// Internal proof references for the frozen publication options. Option IDs are
+/// shuffled at materialization, so evidence is keyed by published definition ID.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct MultiSelectEvidence {
+    catalog_revision: Vec<u8>,
+    formal_revision: Option<String>,
+    target_readings: BTreeSet<String>,
+    options: BTreeMap<Uuid, OptionEvidence>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct OptionEvidence {
+    dictionary_sense: crate::question_bank::semantics::DictionarySenseId,
+    synset: Option<String>,
 }
 
 impl MultiSelectSnapshot {
@@ -83,6 +110,12 @@ impl MultiSelectSnapshot {
     }
 }
 
+fn visible_correct_options(
+    positive: &[crate::question_bank::dto::QuestionCandidate],
+) -> &[crate::question_bank::dto::QuestionCandidate] {
+    &positive[..positive.len().min(3)]
+}
+
 pub(in crate::learning_tasks) fn within_level(value: &str, limit: &str) -> bool {
     rank(value).zip(rank(limit)).is_some_and(|(v, l)| v <= l)
 }
@@ -115,6 +148,7 @@ struct Clue {
 struct Material<'a> {
     entry: Uuid,
     publication: Uuid,
+    archive_generation: i64,
     content: &'a PublishedContentV3,
     pos: &'a crate::lexicon::dto::WordPosFormsV3,
     meanings: &'a crate::lexicon::dto::WordPosMeaningsV3,
@@ -141,21 +175,10 @@ impl Material<'_> {
     }
 }
 
-pub async fn build_pool(
-    tx: &mut Tx<'_>,
-    sources: &[LearningSource],
+fn load_materials<'a>(
+    sources: &'a [LearningSource],
     ctx: &LearningContext,
-    custom: &[Candidate],
-    include_spelling: bool,
-    include_multi_select: bool,
-) -> Result<CandidatePool, AppError> {
-    crate::question_bank::source::validate_context(&ctx.cefr_level, &ctx.english_variant)?;
-    let mut base = build_with_policy(sources, ctx, false, true)?;
-    let dialect = if ctx.english_variant == "BrE" {
-        Dialect::Uk
-    } else {
-        Dialect::Us
-    };
+) -> HashMap<(Uuid, Uuid, Uuid), Material<'a>> {
     let mut materials = HashMap::new();
     for source in sources {
         for pos in &source.content.forms.pos {
@@ -190,6 +213,7 @@ pub async fn build_pool(
                     Material {
                         entry: source.entry_id,
                         publication: source.publication_id,
+                        archive_generation: source.archive_generation,
                         content: &source.content,
                         pos,
                         meanings,
@@ -200,6 +224,141 @@ pub async fn build_pool(
             }
         }
     }
+    materials
+}
+
+/// A disposable result for criterion-preserving contextual-choice replays.
+pub struct ContextualSingleReplayRow {
+    pub prompt: String,
+    pub reason: Option<&'static str>,
+    pub choice: Option<crate::question_bank::learning::ChoiceSnapshot>,
+    pub target_synset: Option<String>,
+    pub candidates: Vec<ContextualSingleCandidateAudit>,
+}
+
+#[derive(Serialize)]
+pub struct ContextualSingleCandidateAudit {
+    pub spelling: String,
+    pub definition: String,
+    pub synset: Option<String>,
+    pub outcome: &'static str,
+}
+
+impl ContextualSingleReplayRow {
+    pub fn grade_round_trip(&self) -> Result<Option<Vec<bool>>, AppError> {
+        use crate::question_bank::learning::{grade, shuffle_answer};
+        let Some(choice) = self.choice.clone() else {
+            return Ok(None);
+        };
+        let mut snapshot = AnswerSnapshot {
+            translation: None,
+            translation_variants: Vec::new(),
+            follow_along: None,
+            custom_word: None,
+            wordlist_fallback: false,
+            choice: Some(choice),
+            multi_select: None,
+            multi_select_variants: Vec::new(),
+            form_spelling: false,
+            spelling_phonetic: None,
+            answers: Vec::new(),
+            keys: Vec::new(),
+            normalization_version: ANSWER_NORMALIZATION_VERSION,
+        };
+        shuffle_answer(&mut snapshot, None);
+        let encoded = serde_json::to_vec(&snapshot).map_err(AppError::internal)?;
+        let reread: AnswerSnapshot =
+            serde_json::from_slice(&encoded).map_err(AppError::internal)?;
+        let frozen = reread
+            .choice
+            .as_ref()
+            .expect("the local snapshot includes the choice");
+        let mut options = frozen
+            .options
+            .iter()
+            .map(|option| grade(&reread, &option.option_id).map(|(_, right)| right))
+            .collect::<Result<Vec<_>, _>>()?;
+        options.sort_unstable();
+        Ok(Some(options))
+    }
+}
+
+/// The replay uses normal source access and the same distractor engine as structured practice.
+/// It does not create a task or run and only evaluates the requested current structures.
+pub async fn replay_contextual_single(
+    tx: &mut Tx<'_>,
+    auth: &crate::auth::extract::AuthUser,
+    wordlists: &[Uuid],
+    structures: &[(Uuid, Uuid)],
+) -> Result<Vec<ContextualSingleReplayRow>, AppError> {
+    use crate::learning_tasks::repository;
+    if structures.len() > 30 || {
+        let mut seen = HashSet::new();
+        structures.iter().any(|pair| !seen.insert(*pair))
+    } {
+        return Err(repository::invalid("请选择不超过 30 个不同的例句结构"));
+    }
+    let ctx = repository::learner(tx, auth).await?;
+    let access = repository::sources(tx, auth, wordlists).await?;
+    if access.lists.len() != wordlists.len() {
+        return Err(repository::unavailable());
+    }
+    let sources = access.learning_sources(&ctx.english_variant)?;
+    let materials = load_materials(&sources, &ctx);
+    let dialect = if ctx.english_variant == "BrE" {
+        Dialect::Uk
+    } else {
+        Dialect::Us
+    };
+    let mut catalog = catalogue::Catalogue::load(tx, &materials, &[], &ctx, true).await?;
+    let mut rows = Vec::new();
+    for (entry, structure) in structures {
+        let matching: Vec<_> = materials
+            .values()
+            .filter(|m| {
+                m.entry == *entry && m.clues.iter().any(|cl| cl.structure == Some(*structure))
+            })
+            .collect();
+        if let [material] = matching.as_slice() {
+            rows.push(
+                selection::contextual_single(tx, &mut catalog, material, *structure, dialect, &ctx)
+                    .await?,
+            );
+        } else {
+            rows.push(ContextualSingleReplayRow {
+                prompt: String::new(),
+                reason: Some("expected_one_correct_meaning"),
+                choice: None,
+                target_synset: None,
+                candidates: Vec::new(),
+            });
+        }
+    }
+    if review::evidence_revision(tx, catalog.contrast.revision()).await?
+        != catalog.evidence_revision
+    {
+        return Err(repository::conflict("词典来源已变化，请重新预览"));
+    }
+    Ok(rows)
+}
+
+pub async fn build_pool(
+    tx: &mut Tx<'_>,
+    sources: &[LearningSource],
+    ctx: &LearningContext,
+    custom: &[Candidate],
+    include_spelling: bool,
+    include_multi_select: bool,
+    prepare_multiselect_review: bool,
+) -> Result<CandidatePool, AppError> {
+    crate::question_bank::source::validate_context(&ctx.cefr_level, &ctx.english_variant)?;
+    let mut base = build_with_policy(sources, ctx, false, true)?;
+    let dialect = if ctx.english_variant == "BrE" {
+        Dialect::Uk
+    } else {
+        Dialect::Us
+    };
+    let materials = load_materials(sources, ctx);
     let mut catalog =
         catalogue::Catalogue::load(tx, &materials, custom, ctx, include_multi_select).await?;
     base.candidates.extend(custom.iter().cloned());
@@ -207,6 +366,7 @@ pub async fn build_pool(
     let mut eligible = Vec::new();
     let mut spellable = 0;
     let mut selectables = 0;
+    let mut preparations = prepare_multiselect_review.then(BTreeMap::new);
     for mut candidate in base.candidates {
         let unit = candidate
             .entry_id
@@ -217,8 +377,16 @@ pub async fn build_pool(
             .spelling(&candidate, unit)
             .filter(|(prompt, _)| !candidate.answer.keys.iter().any(|key| leaks(prompt, key)));
         let generated = if include_multi_select && let Some(m) = unit {
-            selection::multi_select(tx, &mut catalog, m, &candidate, dialect, &ctx.cefr_level)
-                .await?
+            selection::multi_select(
+                tx,
+                &mut catalog,
+                m,
+                &candidate,
+                dialect,
+                &ctx.cefr_level,
+                preparations.as_mut(),
+            )
+            .await?
         } else {
             Err("missing_structure")
         };
@@ -253,6 +421,26 @@ pub async fn build_pool(
             }
         }
         eligible.push(candidate);
+    }
+    // A bulk Kaikki import can finish between loading target and candidate evidence.
+    // Reject the mixed read before enqueuing work or freezing questions.
+    if include_multi_select
+        && review::evidence_revision(tx, catalog.contrast.revision()).await?
+            != catalog.evidence_revision
+    {
+        return Err(crate::learning_tasks::repository::conflict(
+            "词典来源已变化，请重新预览",
+        ));
+    }
+    // Lock shared queue rows in key order even when learners preview their lists in different orders.
+    for (key, preparation) in preparations.into_iter().flatten() {
+        if review::enqueue(tx, &key, &preparation).await? {
+            for unit in preparation.units {
+                if let Some(reason) = base.choice_failures.get_mut(&unit) {
+                    "preparing_distractors".clone_into(reason);
+                }
+            }
+        }
     }
     if include_spelling {
         base.practice_supply
@@ -292,6 +480,7 @@ mod tests {
             })
             .collect();
         let mut snapshot = MultiSelectSnapshot {
+            evidence: None,
             structure_id: Uuid::nil(),
             prompt: "draw".into(),
             highlight_start: 0,

@@ -1,0 +1,538 @@
+{
+  "version": 1,
+  "topic": "cultivation-produce-and-arousing-feelings",
+  "entries": [
+    {
+      "word": "sow",
+      "pos": "verb",
+      "sub_pos": "V-T",
+      "level": "C2",
+      "theme": "cultivation",
+      "english_definition": "To scatter or plant seeds in soil.",
+      "chinese_definition": "播下种子，使其生长。",
+      "chinese_label": "播种",
+      "ipa": {
+        "uk": "səʊ",
+        "us": "soʊ"
+      },
+      "forms": {
+        "third_person_singular": {
+          "spelling": "sows",
+          "ipa": {
+            "uk": "səʊz",
+            "us": "soʊz"
+          }
+        },
+        "present_participle": {
+          "spelling": "sowing",
+          "ipa": {
+            "uk": "səʊɪŋ",
+            "us": "soʊɪŋ"
+          }
+        },
+        "past_tense": {
+          "spelling": "sowed",
+          "ipa": {
+            "uk": "səʊd",
+            "us": "soʊd"
+          }
+        },
+        "past_participle": {
+          "spelling": "sown",
+          "ipa": {
+            "uk": "səʊn",
+            "us": "soʊn"
+          },
+          "irregular": true
+        }
+      },
+      "references": [
+        "https://kaikki.org/dictionary/English/meaning/s/so/sow.html",
+        "https://dictionary.cambridge.org/us/dictionary/english/seed",
+        "https://dictionary.cambridge.org/us/pronunciation/english/sown"
+      ],
+      "wordnet": "01500873-v",
+      "wordnet_gloss_sha256": "5413770e0cb4759374f4997f9ce5a257cd4b66c02dbfd1548a1e1d423e9a3bc6",
+      "kaikki_group": "disperse seeds",
+      "kaikki_gloss_sha256": "f457b9b45bbe076c4a315de7a76f0f6e16357f5c048965edf8170fde1634b0a2",
+      "kaikki_sha256": "61da1e77b9c7273a9a19e4971943249e9dbab9f855fc675ce875002a68270445"
+    },
+    {
+      "word": "irrigate",
+      "pos": "verb",
+      "sub_pos": "V-T",
+      "level": "C2",
+      "theme": "cultivation",
+      "english_definition": "To supply water to farmland, for example through canals or pipes.",
+      "chinese_definition": "通过沟渠或管道等向农田供水。",
+      "chinese_label": "灌溉",
+      "ipa": {
+        "uk": "ˈɪr.ɪ.ɡeɪt",
+        "us": "ˈɪr.ə.ɡeɪt"
+      },
+      "forms": {
+        "third_person_singular": {
+          "spelling": "irrigates",
+          "ipa": {
+            "uk": "ˈɪr.ɪ.ɡeɪts",
+            "us": "ˈɪr.ə.ɡeɪts"
+          }
+        },
+        "present_participle": {
+          "spelling": "irrigating",
+          "ipa": {
+            "uk": "ˈɪr.ɪ.ɡeɪtɪŋ",
+            "us": "ˈɪr.ə.ɡeɪtɪŋ"
+          }
+        },
+        "past_tense": {
+          "spelling": "irrigated",
+          "ipa": {
+            "uk": "ˈɪr.ɪ.ɡeɪtɪd",
+            "us": "ˈɪr.ə.ɡeɪtɪd"
+          }
+        },
+        "past_participle": {
+          "spelling": "irrigated",
+          "ipa": {
+            "uk": "ˈɪr.ɪ.ɡeɪtɪd",
+            "us": "ˈɪr.ə.ɡeɪtɪd"
+          }
+        }
+      },
+      "references": [
+        "https://kaikki.org/dictionary/English/meaning/i/ir/irrigate.html",
+        "https://dictionary.cambridge.org/dictionary/chinese-traditional-english/灌溉"
+      ],
+      "wordnet": "00228236-v",
+      "wordnet_gloss_sha256": "d7474e7fb01c72b1304a4372c691a5124b79908ddf5cbfbea11f3c5e92c134d3",
+      "kaikki_group": "to supply farmland with water",
+      "kaikki_gloss_sha256": "6ca2132d6998650ce4915b2abe95f10d8856f6588705c227d2c5c59ef0494c70",
+      "kaikki_sha256": "418eaeba95f15719ee642fa703f51ca70f86c8cd4d89add7cb935f4848d6c245"
+    },
+    {
+      "word": "till",
+      "pos": "verb",
+      "sub_pos": "V-T",
+      "level": "C2",
+      "theme": "cultivation",
+      "english_definition": "To work the soil to prepare it for growing crops.",
+      "chinese_definition": "翻整土地，使土壤适于种植。",
+      "chinese_label": "耕",
+      "ipa": {
+        "uk": "tɪl",
+        "us": "tɪl"
+      },
+      "forms": {
+        "third_person_singular": {
+          "spelling": "tills",
+          "ipa": {
+            "uk": "tɪlz",
+            "us": "tɪlz"
+          }
+        },
+        "present_participle": {
+          "spelling": "tilling",
+          "ipa": {
+            "uk": "tɪlɪŋ",
+            "us": "tɪlɪŋ"
+          }
+        },
+        "past_tense": {
+          "spelling": "tilled",
+          "ipa": {
+            "uk": "tɪld",
+            "us": "tɪld"
+          }
+        },
+        "past_participle": {
+          "spelling": "tilled",
+          "ipa": {
+            "uk": "tɪld",
+            "us": "tɪld"
+          }
+        }
+      },
+      "references": [
+        "https://kaikki.org/dictionary/English/meaning/t/ti/till.html",
+        "https://www.xhd.cn/ielts/112063.html"
+      ],
+      "wordnet": "01740608-v",
+      "wordnet_gloss_sha256": "8992df00afa7124f086ab5958398446ae83438b45bef281a74a5ca9fd35a16de",
+      "kaikki_group": "to work or cultivate",
+      "kaikki_gloss_sha256": "697fd7e334bb19145721e8c934fb9052d2a08cb19ea1d2ac93127eeb2cab4de4",
+      "kaikki_sha256": "288f570e31d8df6db8a04e15808b6375222334e4df2d81e9d83753f0ac9b5be1"
+    },
+    {
+      "word": "harvest",
+      "pos": "verb",
+      "sub_pos": "V-T",
+      "level": "C2",
+      "theme": "cultivation",
+      "english_definition": "To gather ripe crops from the field.",
+      "chinese_definition": "收割或采集成熟的作物。",
+      "chinese_label": "收获",
+      "ipa": {
+        "uk": "ˈhɑː.vəst",
+        "us": "ˈhɑɹ.vəst"
+      },
+      "forms": {
+        "third_person_singular": {
+          "spelling": "harvests",
+          "ipa": {
+            "uk": "ˈhɑː.vəsts",
+            "us": "ˈhɑɹ.vəsts"
+          }
+        },
+        "present_participle": {
+          "spelling": "harvesting",
+          "ipa": {
+            "uk": "ˈhɑː.vəstɪŋ",
+            "us": "ˈhɑɹ.vəstɪŋ"
+          }
+        },
+        "past_tense": {
+          "spelling": "harvested",
+          "ipa": {
+            "uk": "ˈhɑː.vəstɪd",
+            "us": "ˈhɑɹ.vəstɪd"
+          }
+        },
+        "past_participle": {
+          "spelling": "harvested",
+          "ipa": {
+            "uk": "ˈhɑː.vəstɪd",
+            "us": "ˈhɑɹ.vəstɪd"
+          }
+        }
+      },
+      "references": [
+        "https://kaikki.org/dictionary/English/meaning/h/ha/harvest.html",
+        "https://www.chineseboost.com/cidan/agriculture/agriculture-chinese-vocabulary-list.pdf#page=2"
+      ],
+      "wordnet": "01320009-v",
+      "wordnet_gloss_sha256": "952814f1b069edfb2c55dcbd75377a423ec993fbb32dd8b7f5074f4590b01dee",
+      "kaikki_group": "to bring in a harvest; reap",
+      "kaikki_gloss_sha256": "70f489778b6abbbb0f7a46eac9b343fa3073e0dca32f950bb5c55a3007c3c24e",
+      "kaikki_sha256": "18fed3c2404614d481994e45224366d43f01e62971123c96a629e72bb44bde03"
+    },
+    {
+      "word": "peel",
+      "pos": "verb",
+      "sub_pos": "V-T",
+      "level": "C2",
+      "theme": "produce-preparation",
+      "english_definition": "To remove the skin of fruit or vegetables.",
+      "chinese_definition": "去掉水果或蔬菜的外皮。",
+      "chinese_label": "剥皮",
+      "ipa": {
+        "uk": "piːl",
+        "us": "piːl"
+      },
+      "forms": {
+        "third_person_singular": {
+          "spelling": "peels",
+          "ipa": {
+            "uk": "piːlz",
+            "us": "piːlz"
+          }
+        },
+        "present_participle": {
+          "spelling": "peeling",
+          "ipa": {
+            "uk": "piːlɪŋ",
+            "us": "piːlɪŋ"
+          }
+        },
+        "past_tense": {
+          "spelling": "peeled",
+          "ipa": {
+            "uk": "piːld",
+            "us": "piːld"
+          }
+        },
+        "past_participle": {
+          "spelling": "peeled",
+          "ipa": {
+            "uk": "piːld",
+            "us": "piːld"
+          }
+        }
+      },
+      "references": [
+        "https://kaikki.org/dictionary/English/meaning/p/pe/peel.html",
+        "https://dictionary.cambridge.org/us/dictionary/english-chinese-simplified/peel"
+      ],
+      "wordnet": "01262936-v",
+      "wordnet_gloss_sha256": "c1aa85c2d8e2ea0d15ecfc0c0b583e525650a8c606fdee842e1fea3444c40c5a",
+      "kaikki_group": "to remove skin",
+      "kaikki_gloss_sha256": "1e7119c9297d56f63268be5c64d4a3c080393e7730f33d0aa9634fdf316dd0c7",
+      "kaikki_sha256": "6b1b6f7a89333fed4622d6d785cd8bbcfdf8c2cbb3a5f605e83165421920971c"
+    },
+    {
+      "word": "dice",
+      "pos": "verb",
+      "sub_pos": "V-T",
+      "level": "C2",
+      "theme": "produce-preparation",
+      "english_definition": "To cut food into small cubes.",
+      "chinese_definition": "把食材切成小方块。",
+      "chinese_label": "切成丁",
+      "ipa": {
+        "uk": "daɪs",
+        "us": "daɪs"
+      },
+      "forms": {
+        "third_person_singular": {
+          "spelling": "dices",
+          "ipa": {
+            "uk": "daɪsɪz",
+            "us": "daɪsɪz"
+          }
+        },
+        "present_participle": {
+          "spelling": "dicing",
+          "ipa": {
+            "uk": "daɪsɪŋ",
+            "us": "daɪsɪŋ"
+          }
+        },
+        "past_tense": {
+          "spelling": "diced",
+          "ipa": {
+            "uk": "daɪst",
+            "us": "daɪst"
+          }
+        },
+        "past_participle": {
+          "spelling": "diced",
+          "ipa": {
+            "uk": "daɪst",
+            "us": "daɪst"
+          }
+        }
+      },
+      "references": [
+        "https://kaikki.org/dictionary/English/meaning/d/di/dice.html",
+        "https://esac.fy.edu.tw/var/file/78/1078/img/3668/273843955.pdf#page=2"
+      ],
+      "wordnet": "01256867-v",
+      "wordnet_gloss_sha256": "986ee7b8fd61dbdfe431bceefacaeaf40fd84f10fa5ec11edaa399b6ac667791",
+      "kaikki_group": "to cut into small cubes",
+      "kaikki_gloss_sha256": "b062d593b75f37a6bd99268e9d78c9b5368b66aa6fb0b30515ade102d2c269b7",
+      "kaikki_sha256": "cb5cf9567e12e68f1a283101dd95d0c4a191323e269387a908f65bc87f2b3681"
+    },
+    {
+      "word": "mince",
+      "pos": "verb",
+      "sub_pos": "V-T",
+      "level": "C2",
+      "theme": "produce-preparation",
+      "english_definition": "To cut food into very small pieces.",
+      "chinese_definition": "把食材剁成很细小的碎块。",
+      "chinese_label": "剁碎",
+      "ipa": {
+        "uk": "mɪns",
+        "us": "mɪns"
+      },
+      "forms": {
+        "third_person_singular": {
+          "spelling": "minces",
+          "ipa": {
+            "uk": "mɪnsɪz",
+            "us": "mɪnsɪz"
+          }
+        },
+        "present_participle": {
+          "spelling": "mincing",
+          "ipa": {
+            "uk": "mɪnsɪŋ",
+            "us": "mɪnsɪŋ"
+          }
+        },
+        "past_tense": {
+          "spelling": "minced",
+          "ipa": {
+            "uk": "mɪnst",
+            "us": "mɪnst"
+          }
+        },
+        "past_participle": {
+          "spelling": "minced",
+          "ipa": {
+            "uk": "mɪnst",
+            "us": "mɪnst"
+          }
+        }
+      },
+      "references": [
+        "https://kaikki.org/dictionary/English/meaning/m/mi/mince.html",
+        "https://eodg.atm.ox.ac.uk/user/grainger/oxis/ox-cedictFolder/ox-cedict2.html"
+      ],
+      "wordnet": "01560583-v",
+      "wordnet_gloss_sha256": "fb1490fee25db8240ae691866a914821397952a40eb4eff049f01d0b6b2e9ab7",
+      "kaikki_group": "to chop fine",
+      "kaikki_gloss_sha256": "a1b5a8b8c162d48cbe536068013a123b3a99afbfbacb578964254402e829058c",
+      "kaikki_sha256": "716f03deafe4e28ab578c90bd4cb51e743e5065f2327d336cdbd1fe22116cacd"
+    },
+    {
+      "word": "kindle",
+      "pos": "verb",
+      "sub_pos": "V-T",
+      "level": "C2",
+      "theme": "arousing-feelings",
+      "english_definition": "To arouse a feeling, interest, or enthusiasm.",
+      "chinese_definition": "引发某种感情、兴趣或热情。",
+      "chinese_label": "唤起",
+      "ipa": {
+        "uk": "ˈkɪn.dəl",
+        "us": "ˈkɪn.dəl"
+      },
+      "forms": {
+        "third_person_singular": {
+          "spelling": "kindles",
+          "ipa": {
+            "uk": "ˈkɪn.dəlz",
+            "us": "ˈkɪn.dəlz"
+          }
+        },
+        "present_participle": {
+          "spelling": "kindling",
+          "ipa": {
+            "uk": "ˈkɪn.dəlɪŋ",
+            "us": "ˈkɪn.dəlɪŋ"
+          }
+        },
+        "past_tense": {
+          "spelling": "kindled",
+          "ipa": {
+            "uk": "ˈkɪn.dəld",
+            "us": "ˈkɪn.dəld"
+          }
+        },
+        "past_participle": {
+          "spelling": "kindled",
+          "ipa": {
+            "uk": "ˈkɪn.dəld",
+            "us": "ˈkɪn.dəld"
+          }
+        }
+      },
+      "references": [
+        "https://kaikki.org/dictionary/English/meaning/k/ki/kindle.html"
+      ],
+      "wordnet": "01759326-v",
+      "wordnet_gloss_sha256": "a2a308e8f0c91be20e763c5fa5012ab291589c19190fec0d9d937a6cce97380a",
+      "kaikki_group": "to arouse",
+      "kaikki_gloss_sha256": "20a9e68c6e24bd1619bc02af06ddedbace3941d130c91147d735e12f0012addd",
+      "kaikki_sha256": "fc610a03a42c02ead24c8398300ad9ce709dd9bf83b28c1315da6b709d67765c"
+    },
+    {
+      "word": "engender",
+      "pos": "verb",
+      "sub_pos": "V-T",
+      "level": "C2",
+      "theme": "arousing-feelings",
+      "english_definition": "To cause a feeling or situation to arise.",
+      "chinese_definition": "使某种感受或状况产生。",
+      "chinese_label": "引起",
+      "ipa": {
+        "uk": "ɪnˈdʒɛn.də",
+        "us": "ɪnˈdʒɛn.dɚ"
+      },
+      "forms": {
+        "third_person_singular": {
+          "spelling": "engenders",
+          "ipa": {
+            "uk": "ɪnˈdʒɛn.dəz",
+            "us": "ɪnˈdʒɛn.dɚz"
+          }
+        },
+        "present_participle": {
+          "spelling": "engendering",
+          "ipa": {
+            "uk": "ɪnˈdʒɛn.dərɪŋ",
+            "us": "ɪnˈdʒɛn.dɚɪŋ"
+          }
+        },
+        "past_tense": {
+          "spelling": "engendered",
+          "ipa": {
+            "uk": "ɪnˈdʒɛn.dəd",
+            "us": "ɪnˈdʒɛn.dɚd"
+          }
+        },
+        "past_participle": {
+          "spelling": "engendered",
+          "ipa": {
+            "uk": "ɪnˈdʒɛn.dəd",
+            "us": "ɪnˈdʒɛn.dɚd"
+          }
+        }
+      },
+      "references": [
+        "https://kaikki.org/dictionary/English/meaning/e/en/engender.html",
+        "https://dictionary.cambridge.org/us/dictionary/english-chinese-traditional/engender"
+      ],
+      "wordnet": "01649024-v",
+      "wordnet_gloss_sha256": "60a3e8cb68b6b6d9941a0e8d03bbac471c927c9d7900f34979b1fd13fc56a09c",
+      "kaikki_group": "to bring into existence, cause",
+      "kaikki_gloss_sha256": "1f146d959aea9fefed7f1d65e83083a78305a2c6c79183da0eaf6f4db1297187",
+      "kaikki_sha256": "6e033aade5bc3e257d3c0231e125689fe9f06fb3acc46fffad4b148a7b472daa"
+    },
+    {
+      "word": "stifle",
+      "pos": "verb",
+      "sub_pos": "V-T",
+      "level": "C2",
+      "theme": "arousing-feelings",
+      "english_definition": "To suppress a feeling so it is not expressed.",
+      "chinese_definition": "抑制感情，使其无法流露。",
+      "chinese_label": "压抑",
+      "ipa": {
+        "uk": "ˈstaɪ.fəl",
+        "us": "ˈstaɪ.fəl"
+      },
+      "forms": {
+        "third_person_singular": {
+          "spelling": "stifles",
+          "ipa": {
+            "uk": "ˈstaɪ.fəlz",
+            "us": "ˈstaɪ.fəlz"
+          }
+        },
+        "present_participle": {
+          "spelling": "stifling",
+          "ipa": {
+            "uk": "ˈstaɪ.fəlɪŋ",
+            "us": "ˈstaɪ.fəlɪŋ"
+          }
+        },
+        "past_tense": {
+          "spelling": "stifled",
+          "ipa": {
+            "uk": "ˈstaɪ.fəld",
+            "us": "ˈstaɪ.fəld"
+          }
+        },
+        "past_participle": {
+          "spelling": "stifled",
+          "ipa": {
+            "uk": "ˈstaɪ.fəld",
+            "us": "ˈstaɪ.fəld"
+          }
+        }
+      },
+      "references": [
+        "https://kaikki.org/dictionary/English/meaning/s/st/stifle.html",
+        "https://www.oxfordlearnersdictionaries.com/us/definition/english/stifle"
+      ],
+      "wordnet": "00390842-v",
+      "wordnet_gloss_sha256": "94dd9fff9ece3d07f7b080ddbf0dbe24bd1223e9e5833ac729a2c56a49b75d08",
+      "kaikki_group": "to keep in, hold back, or repress (something)",
+      "kaikki_gloss_sha256": "9561114e453b4a1da6d61f4502ae651f8ed64fcdf336b64b41e62f55ccaf87bc",
+      "kaikki_sha256": "d224c3294d3309ffb4134023d4969a0b2c784affabe7f23d90f49f40d28534d0"
+    }
+  ],
+  "pronunciation_reference": "https://cyberlab.ucr.ac.cr/netgrammar/Support/a101b4_101000.html"
+}

@@ -14,7 +14,15 @@ SELECT c.dataset_id,c.source_key,c.normalized_term,
                 WHERE COALESCE(t->>'code',t->>'lang_code') IN ('zh','cmn','zho') AND jsonb_typeof(t->'word')='string'),'[]')
         ) ORDER BY n)
         FROM jsonb_array_elements(c.senses) WITH ORDINALITY AS x(m,n)
-    ) END) AS meanings
+    ) END) AS meanings,
+    CASE WHEN $3 AND jsonb_array_length(c.senses)<=256 THEN (
+        SELECT jsonb_agg(jsonb_build_object(
+            'glosses',dictionary.choice_strings(m,'glosses'),
+            'topics',dictionary.choice_strings(m,'topics')
+        ))
+        FROM jsonb_array_elements(c.senses) AS m
+        WHERE dictionary.choice_supported(m)
+    ) END AS sense_topics
 FROM dictionary.entry_contents c
 JOIN dictionary.datasets d ON d.id=c.dataset_id
 LEFT JOIN dictionary.choice_semantics s ON s.dataset_id=c.dataset_id AND s.source_key=c.source_key

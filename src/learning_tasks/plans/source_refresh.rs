@@ -74,6 +74,7 @@ pub(super) async fn preview_in(
     t: &LearningTask,
     m: &PlanMeta,
     input: &PreviewLearningCycle,
+    prepare_multiselect_review: bool,
 ) -> Result<(LearningCyclePreview, Vec<Candidate>, CycleRow), AppError> {
     if m.generation_policy != super::super::mastery::MODE {
         return Err(conflict("此任务不支持保留掌握进度的来源更新"));
@@ -100,7 +101,10 @@ pub(super) async fn preview_in(
     let access = sources_for_entries(tx, auth, &t.wordlist_ids, &entries).await?;
     let settings: LearningContext =
         serde_json::from_value(c.settings_snapshot.clone()).map_err(AppError::internal)?;
-    let extra = m.extra_questions();
+    let extra = ExtraQuestions {
+        prepare_multiselect_review,
+        ..m.extra_questions()
+    };
     let pool = if extra.follow_along.is_some() || extra.translation.is_some() {
         mixed_questions::refresh_pool(
             tx,
@@ -120,9 +124,11 @@ pub(super) async fn preview_in(
             t.question_type.as_deref(),
             true,
             m.choice_policy.as_deref(),
+            prepare_multiselect_review,
         )
         .await?
     };
+    let preparing = prepare_multiselect_review && multiselect_preparing(&pool);
     let candidates: Vec<_> = pool
         .candidates
         .into_iter()
@@ -142,7 +148,14 @@ pub(super) async fn preview_in(
     let fingerprint = digest(&(input, t.id, &prior, &candidates, &settings, day))?;
     let count = candidates.len() as i64;
     let reasons = if count == 0 {
-        vec!["当前没有可重新确认的词义，请先恢复来源或补足可靠干扰项".into()]
+        vec![
+            if preparing {
+                MULTISELECT_PREPARING
+            } else {
+                "当前没有可重新确认的词义，请先恢复来源或补足可靠干扰项"
+            }
+            .into(),
+        ]
     } else {
         vec![]
     };

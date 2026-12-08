@@ -118,6 +118,8 @@ pub struct Config {
     #[serde(default)]
     pub learning_memory_enabled: bool,
     #[serde(default)]
+    pub multiselect_review_enabled: bool,
+    #[serde(default)]
     pub invitation_reward_amount: Option<i64>,
     pub database_url: String,
     pub jwt_secret: String,

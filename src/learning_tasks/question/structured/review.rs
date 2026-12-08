@@ -1,0 +1,235 @@
+mod publication;
+mod worker;
+
+// Review approvals are shortlist entries. Selection still proves each contrast.
+const VERSION: &str = "context-review-v8";
+const MAX_ATTEMPTS: i16 = 3;
+
+pub use publication::prepare_once;
+pub(crate) use publication::schedule;
+pub use worker::run_once;
+pub(crate) use worker::run_worker;
+
+use super::*;
+use crate::question_bank::dto::QuestionCandidate;
+use serde::{Deserialize, Serialize};
+use sqlx::types::Json;
+use std::collections::HashSet;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Positive {
+    pub source: QuestionSource,
+    pub definition: String,
+    pub visible: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Context {
+    version: String,
+    pub entry_id: Uuid,
+    pub publication_id: Uuid,
+    pub archive_generation: i64,
+    pub evidence_revision: Vec<u8>,
+    structure_id: Uuid,
+    pub word: String,
+    pub prompt: String,
+    pub part_of_speech: String,
+    pub profile: String,
+    pub level: String,
+    pub positives: Vec<Positive>,
+    pub other_meanings: Vec<String>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Outcome {
+    pub paused: bool,
+    pub approved: Vec<Approval>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Approval {
+    pub source: QuestionSource,
+    pub fingerprint: String,
+}
+
+pub(super) struct Preparation {
+    pub context: Context,
+    pub refresh: Option<(Outcome, Outcome)>,
+    pub units: Vec<String>,
+}
+
+fn within(value: &str, max: usize) -> bool {
+    let count = value.chars().count();
+    count > 0 && count <= max
+}
+
+impl Context {
+    pub(super) fn for_frame(
+        material: &Material<'_>,
+        structure_id: Uuid,
+        word: &str,
+        prompt: &str,
+        level: &str,
+        positive: &[QuestionCandidate],
+        evidence_revision: &[u8],
+    ) -> Option<Self> {
+        if !(2..=8).contains(&positive.len()) || !within(word, 255) || !within(prompt, 500) {
+            return None;
+        }
+        let visible: HashSet<_> = visible_correct_options(positive)
+            .iter()
+            .map(|row| &row.source)
+            .collect();
+        let all: HashSet<_> = positive.iter().map(|row| &row.source).collect();
+        let mut other_meanings = BTreeSet::new();
+        for sense in &material.meanings.senses {
+            for d in definitions(sense, level) {
+                let Some((id, text)) = definition_text(d) else {
+                    continue;
+                };
+                if !all.iter().any(|s| s.definition_id == id) {
+                    other_meanings.insert(text.to_owned());
+                }
+            }
+        }
+        if other_meanings.len() > 32
+            || !other_meanings.iter().all(|term| within(term, 1000))
+            || !positive.iter().all(|row| within(&row.definition, 1000))
+        {
+            return None;
+        }
+        let mut positives: Vec<_> = positive
+            .iter()
+            .map(|row| Positive {
+                source: row.source.clone(),
+                definition: row.definition.clone(),
+                visible: visible.contains(&row.source),
+            })
+            .collect();
+        positives.sort_unstable_by_key(|row| {
+            (
+                row.source.sense_id,
+                row.source.definition_id,
+                row.source.form_id,
+            )
+        });
+        Some(Self {
+            version: VERSION.into(),
+            entry_id: material.entry,
+            publication_id: material.publication,
+            archive_generation: material.archive_generation,
+            evidence_revision: evidence_revision.to_vec(),
+            structure_id,
+            word: word.to_owned(),
+            prompt: prompt.to_owned(),
+            part_of_speech: material.pos.pos.clone(),
+            profile: positive[0].answer_profile.clone(),
+            level: level.to_owned(),
+            positives,
+            other_meanings: other_meanings.into_iter().collect(),
+        })
+    }
+
+    pub(super) fn key(&self) -> Result<Vec<u8>, AppError> {
+        crate::platform::hash_json(self)
+    }
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct DictionaryRevision {
+    id: i64,
+    version: String,
+    input_sha256: Option<String>,
+    source_version: Option<String>,
+    parser_version: Option<String>,
+}
+
+pub(super) async fn evidence_revision(
+    tx: &mut Tx<'_>,
+    formal: Option<&str>,
+) -> Result<Vec<u8>, AppError> {
+    let catalog: Option<DictionaryRevision> = sqlx::query_as(
+        "SELECT d.id,d.version,c.input_sha256,c.source_version,c.parser_version FROM dictionary.datasets d
+         LEFT JOIN dictionary.content_imports c ON d.id=c.dataset_id WHERE d.status='active'",
+    )
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
+    crate::platform::hash_json(&(catalog, formal))
+}
+
+pub(super) async fn cached(
+    tx: &mut Tx<'_>,
+    publications: &[Uuid],
+    profile: &str,
+    level: &str,
+    evidence_revision: &[u8],
+) -> Result<HashMap<Vec<u8>, (Outcome, bool)>, AppError> {
+    if publications.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = sqlx::query_as::<_, (Vec<u8>, Option<Json<Outcome>>, bool)>(
+        "SELECT cache_key, result, pending AND (
+            attempts < $5
+            OR coalesce(leased_until > clock_timestamp(), false)
+         ) FROM learning_source.multiselect_review_jobs
+         WHERE publication_id=ANY($1) AND context->>'profile'=$2 AND context->>'level'=$3
+           AND context->>'version'=$4 AND context->'evidence_revision'=$6",
+    )
+    .bind(publications)
+    .bind(profile)
+    .bind(level)
+    .bind(VERSION)
+    .bind(MAX_ATTEMPTS)
+    .bind(Json(evidence_revision))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
+    Ok(rows
+        .into_iter()
+        .map(|(key, result, preparing)| (key, (result.map(|r| r.0).unwrap_or_default(), preparing)))
+        .collect())
+}
+
+pub(super) async fn enqueue(
+    tx: &mut Tx<'_>,
+    key: &[u8],
+    preparation: &Preparation,
+) -> Result<bool, AppError> {
+    let context = &preparation.context;
+    let refresh = preparation.refresh.as_ref();
+    // A fixed frame has one bounded review. Only a completed result that lost
+    // a source can refresh in place. Compare before pruning concurrent results.
+    let affected = sqlx::query(
+        "INSERT INTO learning_source.multiselect_review_jobs(cache_key,publication_id,context)
+         VALUES($1,$2,$3)
+         ON CONFLICT(cache_key) DO UPDATE
+         SET pending=true, attempts=0, available_at=clock_timestamp(), lease_token=NULL, leased_until=NULL,
+             result=$5
+         WHERE NOT multiselect_review_jobs.pending AND multiselect_review_jobs.result=$4",
+    )
+    .bind(key)
+    .bind(context.publication_id)
+    .bind(Json(context))
+    .bind(refresh.map(|(prior, _)| Json(prior)))
+    .bind(refresh.map(|(_, next)| Json(next)))
+    .execute(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
+    if affected.rows_affected() != 0 {
+        return Ok(true);
+    }
+
+    // Another preview may have queued this frame since the catalogue read its cache.
+    sqlx::query_scalar(
+        "SELECT pending AND (attempts<$2 OR coalesce(leased_until>clock_timestamp(),false))
+         FROM learning_source.multiselect_review_jobs WHERE cache_key=$1",
+    )
+    .bind(key)
+    .bind(MAX_ATTEMPTS)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(AppError::internal)
+}

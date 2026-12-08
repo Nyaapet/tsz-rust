@@ -1,0 +1,3 @@
+DROP TABLE learning_source.multiselect_publish_preparations;
+DROP TABLE dictionary.multiselect_evidence_senses;
+DROP TABLE dictionary.multiselect_evidence_release;
