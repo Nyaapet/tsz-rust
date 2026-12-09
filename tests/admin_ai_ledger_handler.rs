@@ -114,6 +114,61 @@ async fn cost_endpoints_are_super_only_and_preserve_decimal_and_unknown_values(p
     server.abort();
 }
 
+#[sqlx::test(migrations = "./migrations")]
+async fn deepseek_balance_is_super_only_and_independent_of_ledger_queries(pool: PgPool) {
+    let (state, mock, server) = with_upstream(pool).await;
+    let (_, ordinary) = seed(&state, AdminRole::Admin).await;
+    let (super_id, super_token) = seed(&state, AdminRole::SuperAdmin).await;
+    let path = "/deepseek-balance";
+    assert_eq!(
+        request(&state, None, path).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        request(&state, Some(&ordinary), path).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(mock.calls.load(Ordering::SeqCst), 0);
+
+    let payload = json!({"balance_infos": [
+        {"currency": "CNY", "total_balance": "0.00"},
+        {"currency": "USD", "total_balance": "12.3400"}
+    ]});
+    *mock.response.lock().await = (StatusCode::OK, payload.clone());
+    let (status, headers, body) = request(&state, Some(&super_token), path).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(body, payload);
+    assert!(mock.queries.lock().await[0].is_empty());
+
+    for (status, body) in [
+        (StatusCode::NOT_FOUND, json!({"detail": SERVICE_TOKEN})),
+        (StatusCode::OK, json!({"balance_infos": []})),
+        (
+            StatusCode::OK,
+            json!({"balance_infos": [{"currency":"CNY","total_balance": SERVICE_TOKEN}]}),
+        ),
+    ] {
+        *mock.response.lock().await = (status, body);
+        let (status, _, body) = request(&state, Some(&super_token), path).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["code"], "service_unavailable");
+        assert!(!body.to_string().contains(SERVICE_TOKEN));
+    }
+
+    sqlx::query("UPDATE admins SET role='admin' WHERE id=$1")
+        .bind(super_id)
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        request(&state, Some(&super_token), path).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(mock.calls.load(Ordering::SeqCst), 4);
+    server.abort();
+}
+
 async fn seed(state: &AppState, role: AdminRole) -> (Uuid, String) {
     let id = Uuid::now_v7();
     AdminRepository::new(state.pool.clone())
@@ -156,7 +211,12 @@ async fn request(
     let status = response.status();
     let headers = response.headers().clone();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    (status, headers, serde_json::from_slice(&bytes).unwrap())
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    (status, headers, value)
 }
 
 #[derive(Clone)]
@@ -204,6 +264,7 @@ async fn with_upstream(pool: PgPool) -> (AppState, Upstream, tokio::task::JoinHa
         .route("/v1/model-calls", get(upstream))
         .route("/v1/model-costs", get(upstream))
         .route("/v1/model-costs/overview", get(upstream))
+        .route("/v1/deepseek/balance", get(upstream))
         .with_state(mock.clone());
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();

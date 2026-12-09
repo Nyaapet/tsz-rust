@@ -345,6 +345,50 @@ pub async fn costs(
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)).into_response())
 }
 
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub enum DeepSeekBalanceCurrency {
+    #[serde(rename = "CNY")]
+    Cny,
+    #[serde(rename = "USD")]
+    Usd,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct DeepSeekBalanceInfo {
+    currency: DeepSeekBalanceCurrency,
+    #[schema(pattern = "^-?[0-9]+(\\.[0-9]+)?$")]
+    total_balance: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct DeepSeekBalance {
+    #[schema(min_items = 1)]
+    balance_infos: Vec<DeepSeekBalanceInfo>,
+}
+
+#[utoipa::path(get, path="/api/v1/admin/ai-ledger/deepseek-balance", tag="admin", security(("bearer_auth"=[])),
+    responses((status=200,description="DeepSeek API 账户余额",body=DeepSeekBalance),
+    (status=401,description="会话失效"),(status=403,description="仅超管可访问"),(status=503,description="余额暂不可用")))]
+pub async fn deepseek_balance(
+    State(state): State<AppState>,
+    auth: AdminAuth,
+) -> Result<Response, AppError> {
+    static DECIMAL: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^-?[0-9]+(\.[0-9]+)?$").unwrap());
+    require_super_admin(&state, &auth).await?;
+    let bytes = read_agent(&state, "/v1/deepseek/balance", None, false).await?;
+    let result: DeepSeekBalance = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+    if result.balance_infos.is_empty()
+        || result
+            .balance_infos
+            .iter()
+            .any(|info| !DECIMAL.is_match(&info.total_balance))
+    {
+        return Err(unavailable());
+    }
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)).into_response())
+}
+
 #[utoipa::path(get, path="/api/v1/admin/ai-ledger/cost-overview", tag="admin", security(("bearer_auth"=[])),
     responses((status=200,description="累计及北京时间今日/本周/本月预估费用",body=AiCostOverview),
     (status=401,description="会话失效"),(status=403,description="仅超管可访问"),(status=503,description="费用统计不可用")))]
