@@ -97,6 +97,10 @@ pub struct NextAgentGrammar {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub sub_pos: Option<String>,
+    // Consumed by the assistant worker. The public board response retains its existing shape.
+    #[serde(skip_serializing)]
+    #[schema(ignore)]
+    pub(super) other_pattern: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -105,6 +109,12 @@ pub struct NextAgentDefinition {
     pub sense: usize,
     pub english: String,
     pub explanation: String,
+    #[serde(skip_serializing)]
+    #[schema(ignore)]
+    pub(super) other_english: Option<String>,
+    #[serde(skip_serializing)]
+    #[schema(ignore)]
+    pub(super) grammar: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -468,8 +478,10 @@ async fn prepare<'a>(
     id: Uuid,
     input: &NextAgentInput,
     (kind, medium): (String, String),
-    headers: &HeaderMap,
+    board_headers: Option<&HeaderMap>,
 ) -> Result<(&'a AgentConfig, String, GrammarSubPosCatalog, String), AppError> {
+    let empty_headers = HeaderMap::new();
+    let headers = board_headers.unwrap_or(&empty_headers);
     language::text(&input.headword, 200)?;
     if input.run_id.is_nil()
         || (input.force_refresh
@@ -522,7 +534,8 @@ async fn prepare<'a>(
     } else {
         GenerationCapability::default()
     };
-    let recommend_sub_pos = grammar && availability.grammar_sub_pos;
+    let recommend_sub_pos = input.sections.contains(&NextAgentSection::Grammar)
+        && (board_headers.is_none() || (grammar && availability.grammar_sub_pos));
     let recommend_equivalents = equivalents && availability.equivalent_suggestions;
     let parts = CatalogService::new(CatalogRepository::new(state.pool.clone()))
         .catalog()
@@ -679,7 +692,7 @@ pub(crate) async fn advance(
 ) -> Result<Json<NextAgentResult>, AppError> {
     let (config, body, grammar_sub_pos, medium) = tokio::time::timeout_at(deadline.0, async {
         let entry = editable(&state, &auth, id, input.base_revision, &input.sections).await?;
-        prepare(&state, &auth, id, &input, entry, &headers).await
+        prepare(&state, &auth, id, &input, entry, Some(&headers)).await
     })
     .await
     .map_err(|_| unavailable())??;
@@ -728,6 +741,55 @@ pub(crate) async fn advance(
     .await?;
     editable(&state, &auth, id, input.base_revision, &input.sections).await?;
     Ok(Json(output))
+}
+
+pub(super) async fn assistant_request(
+    state: &AppState,
+    auth: &AdminAuth,
+    id: Uuid,
+    input: &NextAgentInput,
+) -> Result<String, AppError> {
+    let scope = editable(state, auth, id, input.base_revision, &input.sections).await?;
+    let (_, body, _, _) = prepare(state, auth, id, input, scope, None).await?;
+    Ok(body)
+}
+
+pub(super) async fn advance_assistant(
+    state: &AppState,
+    id: Uuid,
+    input: &NextAgentInput,
+    wire: &str,
+    medium: &str,
+) -> Result<NextAgentResult, AppError> {
+    let config = state.vocabulary_agent.as_deref().ok_or_else(unavailable)?;
+    let response = send(
+        config,
+        "entry-assistant/advance",
+        wire,
+        Duration::from_secs(46),
+        false,
+    )
+    .await?;
+    if response.status() == StatusCode::CONFLICT {
+        return Err(AppError::conflict(
+            ErrorCode::IdempotencyConflict,
+            None,
+            "生成服务已拒绝原任务范围，请重新生成",
+        ));
+    }
+    let mut output = decode(response).await?;
+    validate_binding(&output, input)?;
+    let headers = HeaderMap::new();
+    strip_unrequested_equivalent_suggestions(&mut output.proposals.equivalents, &headers);
+    relation_candidates::resolve(
+        &state.pool,
+        id,
+        medium,
+        &headers,
+        &mut output.proposals.relations,
+    )
+    .await?;
+    Ok(output)
 }
 
 async fn reserve_dictionary_refresh(state: &AppState, actor: Uuid) -> Result<(), AppError> {
@@ -813,7 +875,7 @@ pub async fn candidates(
         .filter(|_| !input.force_refresh)
         .ok_or_else(language::invalid)?;
     let (config, body, grammar_sub_pos, medium) =
-        prepare(&state, &auth, id, &input, entry, &headers).await?;
+        prepare(&state, &auth, id, &input, entry, Some(&headers)).await?;
     let response = send(
         config,
         "candidates",

@@ -1,0 +1,1 @@
+DROP TABLE lexicon_next.sentence_recording_origins;

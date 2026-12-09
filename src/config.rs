@@ -119,6 +119,14 @@ pub struct Config {
     pub learning_memory_enabled: bool,
     #[serde(default)]
     pub multiselect_review_enabled: bool,
+    /// Enable the shared example requirements for publishing new lexicon revisions.
+    #[serde(default)]
+    pub lexicon_next_sentence_publication_required: bool,
+    /// Require model review and explicit confirmation of every disputed example.
+    #[serde(default)]
+    pub lexicon_next_example_review_required: bool,
+    #[serde(default)]
+    pub lexicon_next_entry_assistant_enabled: bool,
     #[serde(default)]
     pub invitation_reward_amount: Option<i64>,
     pub database_url: String,
@@ -425,6 +433,22 @@ mod tests {
         input.pop();
         input.push(("LEARNING_MEMORY_ENABLED", "yes"));
         assert!(parse(&input).is_err());
+    }
+
+    #[test]
+    fn next_sentence_publication_requirements_are_opt_in() {
+        let mut input = valid_baseline();
+        assert!(
+            !parse(&input)
+                .unwrap()
+                .lexicon_next_sentence_publication_required
+        );
+        input.push(("LEXICON_NEXT_SENTENCE_PUBLICATION_REQUIRED", "true"));
+        assert!(
+            parse(&input)
+                .unwrap()
+                .lexicon_next_sentence_publication_required
+        );
     }
 
     #[test]

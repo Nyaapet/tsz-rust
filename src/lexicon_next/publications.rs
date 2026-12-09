@@ -4,6 +4,8 @@ use super::{
     language,
     model::*,
     publication_model::*,
+    review_items::{self, Check},
+    sentence_publication::{self, RecordingObject},
 };
 use crate::{
     admin::{AdminAuth, permissions},
@@ -22,11 +24,7 @@ fn conflict(message: &str) -> AppError {
     AppError::conflict(ErrorCode::RevisionConflict, None, message)
 }
 fn issue(id: Uuid, field: &str, message: &str) -> NextPublicationIssue {
-    NextPublicationIssue {
-        node_id: id,
-        field: field.into(),
-        message: message.into(),
-    }
+    NextPublicationIssue::new(id, field, message)
 }
 const SELECT_PUBLICATION: &str = "SELECT id,entry_id,revision,lifecycle_revision,published_by_admin_id,published_at,snapshot FROM lexicon_next.publications WHERE entry_id=$1 ORDER BY lifecycle_revision DESC LIMIT 1";
 fn decode(
@@ -207,6 +205,8 @@ struct Prepared {
     preview: NextPublicationPreview,
     snapshot: NextPublicationSnapshot,
     assets: BTreeMap<Uuid, Uuid>,
+    recording_objects: Vec<RecordingObject>,
+    pending_reviews: Vec<Check>,
     taxonomies: BTreeSet<Uuid>,
 }
 
@@ -215,7 +215,11 @@ async fn prepare(
     auth: &AdminAuth,
     id: Uuid,
     base: &NextPublicationBase,
+    state: &AppState,
+    include_reviews: bool,
 ) -> Result<Prepared, AppError> {
+    let require_sentence_publication =
+        state.lexicon_next_sentence_publication_required || review_items::required(state);
     if base.base_revision < 1 || base.base_lifecycle_revision < 1 {
         return Err(language::invalid());
     }
@@ -284,23 +288,16 @@ async fn prepare(
             .into_iter()
             .map(|v| issue(v.node_id, &v.field, &v.message)),
     );
-    let sentence_ids: Vec<_> = entry
+    if entry
         .draft
         .senses
         .iter()
-        .flat_map(|s| s.sentence_ids.iter().flatten().copied())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    if !sentence_ids.is_empty() {
+        .any(|sense| sense.sentence_ids.iter().flatten().next().is_some())
+    {
         access.require("sentences.access")?;
     }
     // Same order as sentence saves; the frozen content remains stable through commit.
-    sqlx::query("SELECT id FROM lexicon_next.sentences WHERE id=ANY($1) ORDER BY id FOR SHARE")
-        .bind(&sentence_ids)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(AppError::internal)?;
+    super::sentence_drafts::lock_resources(tx, &entry.draft).await?;
     let sentence_resources = super::sentence_drafts::resources(tx, &entry.draft).await?;
     for variant in entry
         .draft
@@ -373,7 +370,12 @@ async fn prepare(
     issues.extend(super::components::publication_issues(tx, &mut entry).await?);
     let audio =
         form_audio_preparation::load(tx, id, base, entry.draft.form_editor.as_mut()).await?;
-    let snapshot = NextPublicationSnapshot {
+    let review = if review_items::required(state) {
+        review_items::inspect(tx, &entry, &sentence_resources).await?
+    } else {
+        review_items::Review::default()
+    };
+    let mut snapshot = NextPublicationSnapshot {
         draft: entry.draft,
         sentence_resources,
         relation_targets,
@@ -431,6 +433,28 @@ async fn prepare(
             ));
         }
     }
+    let recording_objects = if require_sentence_publication {
+        let objects = sentence_publication::prepare(
+            tx,
+            &snapshot.draft,
+            &mut snapshot.sentence_resources,
+            entry.medium_locale.as_deref().unwrap_or("zh-Hans"),
+            &mut issues,
+        )
+        .await?;
+        // Only the surviving tracks are retained by the frozen publication.
+        assets.retain(|_, resource_id| *resource_id == id);
+        for sentence in &snapshot.sentence_resources {
+            collect_assets(
+                &serde_json::to_value(&sentence.draft).map_err(AppError::internal)?,
+                sentence.id,
+                &mut assets,
+            )?;
+        }
+        objects
+    } else {
+        vec![]
+    };
     let mut taxonomies = BTreeSet::new();
     collect_taxonomies(
         &serde_json::to_value(&snapshot).map_err(AppError::internal)?,
@@ -451,17 +475,34 @@ async fn prepare(
             "语体或行业配置已失效，请重新选择后发布",
         ));
     }
-    // Text publication can proceed with audio gaps. Listening still checks its own assets.
+    // Other content types retain their non-blocking audio warnings.
     audio_warnings(&document, &mut warnings);
-    for sentence in &snapshot.sentence_resources {
-        audio_warnings(
-            &serde_json::to_value(&sentence.draft).map_err(AppError::internal)?,
-            &mut warnings,
-        );
+    if !require_sentence_publication {
+        for sentence in &snapshot.sentence_resources {
+            audio_warnings(
+                &serde_json::to_value(&sentence.draft).map_err(AppError::internal)?,
+                &mut warnings,
+            );
+        }
     }
     // Catalog iteration must be stable between preview and publish.
     let catalog: BTreeMap<_, _> = parents.into_iter().collect();
-    let token = Sha256::digest(
+    issues.extend(review.issues.into_iter().map(|row| {
+        if include_reviews {
+            row
+        } else {
+            issue(row.node_id, &row.field, &row.message)
+        }
+    }));
+    let mut digest = Sha256::new();
+    if review_items::required(state) {
+        digest.update(b"example-review-v1:");
+        digest.update(serde_json::to_vec(&review.evidence).map_err(AppError::internal)?);
+    }
+    if require_sentence_publication {
+        digest.update(b"sentence-publication-v1:");
+    }
+    digest.update(
         serde_json::to_vec(&(
             id,
             &entry.target_language,
@@ -473,10 +514,12 @@ async fn prepare(
             lifecycle,
         ))
         .map_err(AppError::internal)?,
-    )
-    .iter()
-    .map(|v| format!("{v:02x}"))
-    .collect::<String>();
+    );
+    let token = digest
+        .finalize()
+        .iter()
+        .map(|v| format!("{v:02x}"))
+        .collect();
     Ok(Prepared {
         audio,
         preview: NextPublicationPreview {
@@ -490,6 +533,8 @@ async fn prepare(
         },
         snapshot,
         assets,
+        recording_objects,
+        pending_reviews: review.pending,
         taxonomies,
     })
 }
@@ -825,7 +870,7 @@ fn completeness(id: Uuid, draft: &NextDraft, medium: &str) -> Vec<NextPublicatio
     issues
 }
 
-#[utoipa::path(post, path="/api/v1/admin/lexicon-next/entries/{id}/publication-preview", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("id"=Uuid, Path),("X-TSZ-Test-Run"=Option<String>, Header, description="正式配音使用词条所属的隔离批次")), request_body=NextPublicationBase, responses((status=200, body=NextPublicationPreview), (status=401), (status=403), (status=404), (status=409), (status=422)))]
+#[utoipa::path(post, path="/api/v1/admin/lexicon-next/entries/{id}/publication-preview", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-sentence-review-items"=Option<String>,Header,description="v1 exposes precise example review locations without changing the publication gate"),("id"=Uuid, Path),("X-TSZ-Test-Run"=Option<String>, Header, description="正式配音使用词条所属的隔离批次")), request_body=NextPublicationBase, responses((status=200, body=NextPublicationPreview), (status=401), (status=403), (status=404), (status=409), (status=422), (status=503)))]
 pub async fn preview(
     State(state): State<AppState>,
     auth: AdminAuth,
@@ -834,12 +879,85 @@ pub async fn preview(
     ApiJson(base): ApiJson<NextPublicationBase>,
 ) -> Result<Json<NextPublicationPreview>, AppError> {
     let mut poll_only = base.poll_only;
+    let mut reviewed = false;
+    let mut evaluation = None;
     loop {
         let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
-        let mut prepared = prepare(&mut tx, &auth, id, &base).await?;
+        let prepared = async {
+            let prepared = prepare(
+                &mut tx,
+                &auth,
+                id,
+                &base,
+                &state,
+                review_items::negotiated(&headers),
+            )
+            .await?;
+            if evaluation.is_some() {
+                super::assistant_tasks::lock_active_session(&mut tx, &auth).await?;
+            }
+            Ok(prepared)
+        }
+        .await;
+        let mut prepared = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                if let Some((claim, _)) = evaluation.take() {
+                    tx.rollback().await.map_err(AppError::internal)?;
+                    review_items::abandon(&state, id, claim).await?;
+                }
+                return Err(error);
+            }
+        };
+        if let Some((claim, checks)) = evaluation.take() {
+            let saved =
+                review_items::save(&mut tx, id, claim, &prepared.pending_reviews, checks).await?;
+            tx.commit().await.map_err(AppError::internal)?;
+            if !saved {
+                return Err(conflict("例句或词义已变化，请重新检查发布"));
+            }
+            continue;
+        }
+        if !reviewed && !poll_only && !prepared.pending_reviews.is_empty() {
+            let (_, run) = crate::test_resources::scoped_write(&state, &headers, auth.subject)?;
+            let registered = crate::test_resources::entry_run(&mut tx, id).await?;
+            crate::test_resources::require_same_run(run.as_deref(), registered.as_deref())?;
+            if let Some(run) = run.as_deref() {
+                crate::test_resources::lock_run(&mut tx, auth.subject, run).await?;
+            }
+            if let Some(claim) = review_items::claim(&mut tx, id).await? {
+                tx.commit().await.map_err(AppError::internal)?;
+                reviewed = true;
+                match review_items::evaluate(&state, prepared.pending_reviews).await {
+                    Ok(checks) => evaluation = Some((claim, checks)),
+                    Err(error) => {
+                        review_items::abandon(&state, id, claim).await?;
+                        return Err(error);
+                    }
+                }
+                continue;
+            }
+        }
         // Do inexpensive editorial checks before starting paid synthesis.
         if !prepared.preview.can_publish || prepared.audio.blocking_issue(id).is_none() {
+            let storage = if prepared.preview.can_publish && !prepared.recording_objects.is_empty()
+            {
+                let (scoped, run) =
+                    crate::test_resources::scoped_state(&state, &headers, auth.subject, true)?;
+                let registered = crate::test_resources::entry_run(&mut tx, id).await?;
+                crate::test_resources::require_same_run(run.as_deref(), registered.as_deref())?;
+                Some(scoped.object_storage)
+            } else {
+                None
+            };
             tx.commit().await.map_err(AppError::internal)?;
+            if let Some(storage) = storage {
+                prepared.preview.issues.extend(
+                    sentence_publication::check_objects(&storage, &prepared.recording_objects)
+                        .await?,
+                );
+                prepared.preview.can_publish = prepared.preview.issues.is_empty();
+            }
             return Ok(Json(prepared.preview));
         }
         if poll_only || matches!(prepared.audio, Status::Running { .. }) {
@@ -886,7 +1004,7 @@ pub async fn preview(
     }
 }
 
-#[utoipa::path(post, path="/api/v1/admin/lexicon-next/entries/{id}/publications", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("X-TSZ-Reading-Spelling-Speech"=Option<String>,Header,description="v1 exposes per-reading spelling audio settings"),("x-tsz-next-published-sentence-texts"=Option<String>,Header,description="v1 includes frozen sentence texts on a restricted response, including idempotent replay."),("X-TSZ-Test-Run"=Option<String>, Header, description="专用测试管理员的独占批次"),("x-tsz-next-component-usages"=Option<String>,Header,description="v1 includes phrase component word links by sense."),("x-tsz-next-form-questions"=Option<String>,Header,description="v1 exposes concrete form question eligibility"),("id"=Uuid, Path)), request_body=NextPublishInput, responses((status=200, body=NextPublication), (status=401), (status=403), (status=404), (status=409), (status=422)))]
+#[utoipa::path(post, path="/api/v1/admin/lexicon-next/entries/{id}/publications", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("X-TSZ-Reading-Spelling-Speech"=Option<String>,Header,description="v1 exposes per-reading spelling audio settings"),("x-tsz-next-published-sentence-texts"=Option<String>,Header,description="v1 includes frozen sentence texts on a restricted response, including idempotent replay."),("X-TSZ-Test-Run"=Option<String>, Header, description="专用测试管理员的独占批次"),("x-tsz-next-component-usages"=Option<String>,Header,description="v1 includes phrase component word links by sense."),("x-tsz-next-form-questions"=Option<String>,Header,description="v1 exposes concrete form question eligibility"),("id"=Uuid, Path)), request_body=NextPublishInput, responses((status=200, body=NextPublication), (status=401), (status=403), (status=404), (status=409), (status=422), (status=503)))]
 pub async fn publish(
     State(state): State<AppState>,
     auth: AdminAuth,
@@ -900,63 +1018,93 @@ pub async fn publish(
     {
         return Err(language::invalid());
     }
-    let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
-    permissions::lock_session(&mut tx, &auth, "words.publish").await?;
-    let access = permissions::lock(&mut tx, auth.subject).await?;
-    super::repository::lock_list_writers(&mut tx).await?;
-    let owner: Uuid = sqlx::query_scalar("SELECT owner_id FROM lexicon_next.entries WHERE id=$1")
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(AppError::internal)?
-        .ok_or_else(|| AppError::not_found("entry not found"))?;
-    access.require_owned_action("words.publish", owner)?;
-    let (_, run) = crate::test_resources::scoped_write(&state, &headers, auth.subject)?;
-    let registered = crate::test_resources::entry_run(&mut tx, id).await?;
-    crate::test_resources::require_same_run(run.as_deref(), registered.as_deref())?;
-    if let Some(run) = run.as_deref() {
-        crate::test_resources::lock_run(&mut tx, auth.subject, run).await?;
-    }
-    let request = serde_json::json!({"entry_id":id,"input":input});
-    let existing: Option<(Value, Uuid)> = sqlx::query_as("SELECT request,publication_id FROM lexicon_next.publication_commands WHERE actor_id=$1 AND request_id=$2").bind(auth.subject).bind(input.request_id).fetch_optional(&mut *tx).await.map_err(AppError::internal)?;
-    if let Some((old, publication)) = existing {
-        if old != request {
-            return Err(conflict("请求标识已用于其他发布内容"));
+    let mut checked_objects = None;
+    let (mut tx, access, request, prepared) = loop {
+        let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
+        permissions::lock_session(&mut tx, &auth, "words.publish").await?;
+        let access = permissions::lock(&mut tx, auth.subject).await?;
+        super::repository::lock_list_writers(&mut tx).await?;
+        let owner: Uuid =
+            sqlx::query_scalar("SELECT owner_id FROM lexicon_next.entries WHERE id=$1")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(AppError::internal)?
+                .ok_or_else(|| AppError::not_found("entry not found"))?;
+        access.require_owned_action("words.publish", owner)?;
+        let (scoped, run) = crate::test_resources::scoped_write(&state, &headers, auth.subject)?;
+        let registered = crate::test_resources::entry_run(&mut tx, id).await?;
+        crate::test_resources::require_same_run(run.as_deref(), registered.as_deref())?;
+        if let Some(run) = run.as_deref() {
+            crate::test_resources::lock_run(&mut tx, auth.subject, run).await?;
         }
-        let row = sqlx::query("SELECT * FROM lexicon_next.publications WHERE id=$1")
-            .bind(publication)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(AppError::internal)?;
-        return Ok(Json(for_reader(
-            decode(row, &headers)?,
-            access.has("sentences.access"),
-            &headers,
-        )));
-    }
-    let prepared = prepare(
-        &mut tx,
-        &auth,
-        id,
-        &NextPublicationBase {
-            poll_only: true,
-            base_revision: input.base_revision,
-            base_lifecycle_revision: input.base_lifecycle_revision,
-        },
-    )
-    .await?;
-    if prepared.audio.blocking_issue(id).is_some() {
-        return Err(conflict("请先检查发布并等待词形配音完成"));
-    }
-    if prepared.preview.preview_token != input.preview_token {
-        return Err(conflict("发布内容或依赖已变化，请重新检查并确认发布"));
-    }
-    if !prepared.preview.can_publish {
-        return Err(AppError::unprocessable(
-            ErrorCode::InvalidRequestBody,
-            "发布检查未通过，请重新检查并补齐阻塞项",
-        ));
-    }
+        let request = serde_json::json!({"entry_id":id,"input":input});
+        let existing: Option<(Value, Uuid)> = sqlx::query_as("SELECT request,publication_id FROM lexicon_next.publication_commands WHERE actor_id=$1 AND request_id=$2").bind(auth.subject).bind(input.request_id).fetch_optional(&mut *tx).await.map_err(AppError::internal)?;
+        if let Some((old, publication)) = existing {
+            if old != request {
+                return Err(conflict("请求标识已用于其他发布内容"));
+            }
+            let row = sqlx::query("SELECT * FROM lexicon_next.publications WHERE id=$1")
+                .bind(publication)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(AppError::internal)?;
+            return Ok(Json(for_reader(
+                decode(row, &headers)?,
+                access.has("sentences.access"),
+                &headers,
+            )));
+        }
+        let prepared = prepare(
+            &mut tx,
+            &auth,
+            id,
+            &NextPublicationBase {
+                poll_only: true,
+                base_revision: input.base_revision,
+                base_lifecycle_revision: input.base_lifecycle_revision,
+            },
+            &state,
+            false,
+        )
+        .await?;
+        if prepared.audio.blocking_issue(id).is_some() {
+            return Err(conflict("请先检查发布并等待词形配音完成"));
+        }
+        if prepared.preview.preview_token != input.preview_token {
+            return Err(conflict("发布内容或依赖已变化，请重新检查并确认发布"));
+        }
+        if !prepared.preview.can_publish {
+            return Err(AppError::unprocessable(
+                ErrorCode::InvalidRequestBody,
+                "发布检查未通过，请重新检查并补齐阻塞项",
+            ));
+        }
+        if let Some(objects) = &checked_objects {
+            if *objects != prepared.recording_objects {
+                return Err(conflict("例句录音已变化，请重新检查发布"));
+            }
+        } else if !prepared.recording_objects.is_empty() {
+            // No publication writes have happened. Check the object store outside
+            // the writer lock, then revalidate revisions, assets and permissions.
+            tx.rollback().await.map_err(AppError::internal)?;
+            if !sentence_publication::check_objects(
+                &scoped.object_storage,
+                &prepared.recording_objects,
+            )
+            .await?
+            .is_empty()
+            {
+                return Err(AppError::unprocessable(
+                    ErrorCode::InvalidRequestBody,
+                    "例句录音无法读取，请重新检查并补齐配音",
+                ));
+            }
+            checked_objects = Some(prepared.recording_objects);
+            continue;
+        }
+        break (tx, access, request, prepared);
+    };
     let publication = Uuid::now_v7();
     sqlx::query("UPDATE lexicon_next.entries SET status='published',lifecycle_revision=lifecycle_revision+1 WHERE id=$1").bind(id).execute(&mut *tx).await.map_err(AppError::internal)?;
     let row = sqlx::query("INSERT INTO lexicon_next.publications(id,entry_id,revision,lifecycle_revision,published_by_admin_id,snapshot) VALUES($1,$2,$3,$4,$5,$6) RETURNING *").bind(publication).bind(id).bind(input.base_revision).bind(input.base_lifecycle_revision + 1).bind(auth.subject).bind(serde_json::to_value(&prepared.snapshot).map_err(AppError::internal)?).fetch_one(&mut *tx).await.map_err(AppError::internal)?;

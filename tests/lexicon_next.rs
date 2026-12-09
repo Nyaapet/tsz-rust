@@ -13,6 +13,13 @@ use tsz_rust::{
 };
 use uuid::Uuid;
 const ROOT: &str = "/api/v1/admin/lexicon-next";
+
+#[path = "lexicon_next/assistant_contract.rs"]
+mod assistant_contract;
+
+#[path = "lexicon_next/assistant_tasks.rs"]
+mod assistant_tasks;
+
 async fn admin(pool: &PgPool, permissions: &[&str]) -> Uuid {
     let id = Uuid::now_v7();
     AdminRepository::new(pool.clone())

@@ -1,6 +1,9 @@
 use super::*;
 
-async fn fixture(state: &AppState, pool: &PgPool, actor: Uuid) -> (String, Value) {
+#[path = "publication_sentence_requirements.rs"]
+mod sentence_requirements;
+
+pub(super) async fn fixture(state: &AppState, pool: &PgPool, actor: Uuid) -> (String, Value) {
     let entry = create(state, actor).await;
     let path = format!("/entries/{}", entry["id"].as_str().unwrap());
     let mut content = draft();

@@ -227,11 +227,11 @@ pub(super) async fn publication_issues(
             } else {
                 continue;
             };
-            issues.push(NextPublicationIssue {
-                node_id: sense.id,
-                field: "component_usages".into(),
-                message: message.into(),
-            });
+            issues.push(NextPublicationIssue::new(
+                sense.id,
+                "component_usages",
+                message,
+            ));
         }
     }
     Ok(issues)

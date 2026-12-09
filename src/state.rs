@@ -20,6 +20,9 @@ pub struct AppState {
     pub opencode: Option<Arc<crate::admin::opencode::OpenCodeConfig>>,
     pub vocabulary_agent: Option<Arc<crate::question_bank::worker::AgentConfig>>,
     pub multiselect_review_enabled: bool,
+    pub lexicon_next_sentence_publication_required: bool,
+    pub lexicon_next_example_review_required: bool,
+    pub lexicon_next_entry_assistant_enabled: bool,
     pub pool: PgPool,
     pub token_manager: Arc<TokenManager>,
     pub admin_token_manager: Arc<TokenManager>,
@@ -161,6 +164,9 @@ impl AppState {
             smart_lexicon_v3_flags: SmartLexiconV3Flags::all_disabled(),
             vocabulary_agent: None,
             multiselect_review_enabled: false,
+            lexicon_next_sentence_publication_required: false,
+            lexicon_next_example_review_required: false,
+            lexicon_next_entry_assistant_enabled: false,
             opencode: None,
         }
     }

@@ -1,0 +1,1 @@
+DROP TABLE lexicon_next.example_review_leases, lexicon_next.example_review_confirmations, lexicon_next.example_review_items;

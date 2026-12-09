@@ -97,6 +97,26 @@ pub const ROUTE_POLICIES: &[(&str, &str, RoutePolicy)] = &[
     ),
     (
         "POST",
+        "/lexicon-next/entries/{id}/assistant-tasks",
+        RoutePolicy::All(&["words.access", "words.edit", "sentences.access"]),
+    ),
+    (
+        "GET",
+        "/lexicon-next/entries/{id}/assistant-tasks/latest",
+        RoutePolicy::All(&["words.access", "words.edit", "sentences.access"]),
+    ),
+    (
+        "POST",
+        "/lexicon-next/entries/{id}/assistant-tasks/{task_id}/retry",
+        RoutePolicy::All(&["words.access", "words.edit", "sentences.access"]),
+    ),
+    (
+        "POST",
+        "/lexicon-next/entries/{id}/review-items/{review_item_id}/confirm",
+        RoutePolicy::All(&["words.access", "words.edit", "sentences.access"]),
+    ),
+    (
+        "POST",
         "/lexicon-next/entries/{id}/publications",
         RoutePolicy::All(&["words.access", "words.publish"]),
     ),

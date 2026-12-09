@@ -32,11 +32,13 @@ use crate::{
         },
         shared_forms::serialized_variants,
     },
-    platform::storage::{ObjectContentType, ObjectKey, ObjectStore, PutOptions, StorageSpace},
+    platform::storage::{
+        ObjectContentType, ObjectKey, ObjectStore, PutOptions, StorageError, StorageSpace,
+    },
     state::AppState,
 };
 
-#[derive(Debug, Deserialize, ToSchema)]
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GenerateVoiceAudioRequest {
     pub request_id: Uuid,
@@ -264,6 +266,7 @@ pub struct GeneratedAudioService {
     provider: Option<Arc<dyn SpeechProvider>>,
     storage: Option<Arc<dyn ObjectStore>>,
     test_run: Option<String>,
+    repair_missing_rendition: bool,
 }
 
 impl GeneratedAudioService {
@@ -277,7 +280,15 @@ impl GeneratedAudioService {
             provider,
             storage,
             test_run: None,
+            repair_missing_rendition: false,
         }
+    }
+
+    /// Opt in only after the caller has proved that the bound object is missing.
+    /// Interactive requests still preserve their no-spend reuse-failure contract.
+    pub(crate) fn repairing_missing_rendition(mut self) -> Self {
+        self.repair_missing_rendition = true;
+        self
     }
 
     pub(crate) fn with_test_run(mut self, run: Option<String>) -> Self {
@@ -654,13 +665,22 @@ impl GeneratedAudioService {
         };
         let source =
             ObjectKey::parse(row.get::<String, _>("object_key")).map_err(AppError::internal)?;
-        let metadata = storage
-            .copy(&source, key)
-            .await
-            .map_err(|_| storage_error())?;
+        let metadata = match storage.copy(&source, key).await {
+            Ok(metadata) => metadata,
+            // The registration can outlive a lost object. Synthesize a new
+            // rendition instead of failing every retry against that source.
+            Err(StorageError::ObjectNotFound { .. }) if self.repair_missing_rendition => {
+                return Ok(false);
+            }
+            Err(_) => return Err(storage_error()),
+        };
         let size = i64::try_from(metadata.content_length).map_err(|_| storage_error())?;
         if size <= 0 || size != row.get::<i64, _>("size_bytes") {
-            return Err(storage_error());
+            return if self.repair_missing_rendition {
+                Ok(false)
+            } else {
+                Err(storage_error())
+            };
         }
         tx.commit().await.map_err(AppError::internal)?;
         self.authorize(actor, security_version).await?;

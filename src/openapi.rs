@@ -322,6 +322,10 @@ use utoipa::{
         crate::lexicon_next::publications::read,
         crate::lexicon_next::publications::preview,
         crate::lexicon_next::publications::publish,
+        crate::lexicon_next::review_items::confirm,
+        crate::lexicon_next::assistant_tasks::start,
+        crate::lexicon_next::assistant_tasks::latest,
+        crate::lexicon_next::assistant_tasks::retry,
         crate::lexicon_next::equivalent_catalog,
         crate::lexicon_next::list,
         crate::lexicon_next::create,
@@ -1033,7 +1037,7 @@ impl Modify for SmartLexiconV3SchemaAddon {
 
 /// 注入 Bearer JWT 安全方案，让 Swagger UI 出现 "Authorize" 按钮。
 /// 接口上用 `security(("bearer_auth" = []))` 引用这个名字。
-struct SecurityAddon;
+pub(crate) struct SecurityAddon;
 
 impl Modify for SecurityAddon {
     fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
@@ -1053,7 +1057,7 @@ impl Modify for SecurityAddon {
 }
 
 /// 补齐 OpenAPI 3.1 必需的响应描述，并给已声明的 4xx/5xx 挂上统一 ProblemDetails。
-struct ProblemDetailsAddon;
+pub(crate) struct ProblemDetailsAddon;
 
 impl Modify for ProblemDetailsAddon {
     fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {

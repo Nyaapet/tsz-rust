@@ -1,4 +1,6 @@
-use super::{model::NextDraft, sentence_model::NextSentence};
+use super::{
+    assistant_contract::EntryAssistantLocale, model::NextDraft, sentence_model::NextSentence,
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -31,6 +33,43 @@ pub struct NextPublicationIssue {
     pub node_id: Uuid,
     pub field: String,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub sense_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub sentence_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub variant_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub target_locale: Option<EntryAssistantLocale>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub translation_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub review_item_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, min_length = 1)]
+    pub content_version: Option<String>,
+}
+impl NextPublicationIssue {
+    pub(super) fn new(node_id: Uuid, field: &str, message: &str) -> Self {
+        Self {
+            node_id,
+            field: field.into(),
+            message: message.into(),
+            sense_id: None,
+            sentence_id: None,
+            variant_id: None,
+            target_locale: None,
+            translation_id: None,
+            review_item_id: None,
+            content_version: None,
+        }
+    }
 }
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]

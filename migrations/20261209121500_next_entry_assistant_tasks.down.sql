@@ -1,0 +1,1 @@
+DROP TABLE lexicon_next.entry_assistant_commands, lexicon_next.entry_assistant_tasks;
