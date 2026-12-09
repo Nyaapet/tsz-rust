@@ -69,6 +69,10 @@ pub fn router(_state: AppState) -> Router<AppState> {
         .route("/ai-ledger", get(admin::ai_ledger::list))
         .route("/ai-ledger/costs", get(admin::ai_ledger::costs))
         .route(
+            "/ai-ledger/deepseek-balance",
+            get(admin::ai_ledger::deepseek_balance),
+        )
+        .route(
             "/ai-ledger/cost-overview",
             get(admin::ai_ledger::cost_overview),
         )

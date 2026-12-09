@@ -64,6 +64,7 @@ use utoipa::{
         crate::admin::opencode::cancel_login,
         crate::admin::ai_ledger::costs,
         crate::admin::ai_ledger::cost_overview,
+        crate::admin::ai_ledger::deepseek_balance,
         crate::question_bank::handler::capabilities,
 
         crate::learning_memory::handler::overview,

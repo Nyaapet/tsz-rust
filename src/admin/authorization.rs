@@ -341,6 +341,11 @@ pub const ROUTE_POLICIES: &[(&str, &str, RoutePolicy)] = &[
     ("GET", "/ai-ledger/cost-overview", RoutePolicy::SuperAdmin),
     (
         "GET",
+        "/ai-ledger/deepseek-balance",
+        RoutePolicy::SuperAdmin,
+    ),
+    (
+        "GET",
         "/lexicon/entries/related-suggestions",
         RoutePolicy::All(&["words.access"]),
     ),
