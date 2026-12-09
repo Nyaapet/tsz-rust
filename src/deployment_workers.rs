@@ -79,6 +79,7 @@ pub(crate) async fn run(
     crate::teacher_certification::cleanup::run_worker(state.clone(), &mut workers);
     crate::speech::preview::run_worker(state.pool.clone(), &mut workers);
     crate::speech::audio_updates::run_worker(state.clone(), &mut workers);
+    crate::lexicon_next::assistant_tasks::run_worker(state.clone(), &mut workers);
     crate::wordlists::custom_audio::worker::run_worker(state.clone(), &mut workers);
     crate::lexicon::audio_assets::run_worker(
         state.pool.clone(),

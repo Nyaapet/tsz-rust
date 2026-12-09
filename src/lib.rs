@@ -372,6 +372,10 @@ pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> a
         smart_lexicon_v3_flags: config.smart_lexicon_v3_flags,
         vocabulary_agent: crate::question_bank::worker::AgentConfig::from_env()?,
         multiselect_review_enabled: config.multiselect_review_enabled,
+        lexicon_next_sentence_publication_required: config
+            .lexicon_next_sentence_publication_required,
+        lexicon_next_example_review_required: config.lexicon_next_example_review_required,
+        lexicon_next_entry_assistant_enabled: config.lexicon_next_entry_assistant_enabled,
         translation_reviewer: crate::learning_tasks::translation::Reviewer::from_env()?,
         opencode: crate::admin::opencode::OpenCodeConfig::from_env()?,
     };

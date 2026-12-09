@@ -1,0 +1,97 @@
+{
+  "old_capabilities": {
+    "schema_version": 1,
+    "language_rules_version": "sample",
+    "languages": [
+      {
+        "target_language": "en",
+        "target_locales": ["en-GB", "en-US"],
+        "medium_locales": ["zh-CN"],
+        "common_target_locale": "en",
+        "part_of_speech_codes": ["noun"]
+      }
+    ],
+    "manual_drafts": true,
+    "generation": true,
+    "publishing": true
+  },
+  "legacy_preview": {
+    "entry_id": "00000000-0000-4000-8000-000000000003",
+    "revision": 7,
+    "lifecycle_revision": 1,
+    "preview_token": "sample-legacy-preview",
+    "issues": [
+      {
+        "node_id": "00000000-0000-4000-8000-000000000004",
+        "field": "sentence_usage_review",
+        "message": "请确认例句是否体现当前词义。"
+      }
+    ],
+    "warnings": [],
+    "can_publish": false
+  },
+  "empty_latest_task": { "task": null },
+  "start_request": {
+    "request_id": "00000000-0000-4000-8000-000000000001",
+    "base_revision": 7,
+    "target_locale": "en-GB",
+    "medium_locale": "zh-CN"
+  },
+  "retry_request": {
+    "request_id": "00000000-0000-4000-8000-00000000000b",
+    "base_revision": 7
+  },
+  "task_needs_review": {
+    "task_id": "00000000-0000-4000-8000-000000000002",
+    "entry_id": "00000000-0000-4000-8000-000000000003",
+    "base_revision": 7,
+    "target_locale": "en-GB",
+    "medium_locale": "zh-CN",
+    "status": "needs_review",
+    "stage": "publication_check",
+    "audio_ready": 2,
+    "audio_total": 2,
+    "issues": [
+      {
+        "node_id": "00000000-0000-4000-8000-000000000004",
+        "field": "sentence_usage_review",
+        "message": "请确认例句是否体现当前词义。",
+        "sense_id": "00000000-0000-4000-8000-000000000005",
+        "sentence_id": "00000000-0000-4000-8000-000000000006",
+        "variant_id": "00000000-0000-4000-8000-000000000004",
+        "target_locale": "en-GB",
+        "review_item_id": "00000000-0000-4000-8000-000000000007",
+        "content_version": "usage-sample-7"
+      },
+      {
+        "node_id": "00000000-0000-4000-8000-000000000008",
+        "field": "sentence_translation_review",
+        "message": "请确认译文是否传达原句的意思。",
+        "sense_id": "00000000-0000-4000-8000-000000000005",
+        "sentence_id": "00000000-0000-4000-8000-000000000006",
+        "variant_id": "00000000-0000-4000-8000-000000000004",
+        "target_locale": "en-GB",
+        "translation_id": "00000000-0000-4000-8000-000000000008",
+        "review_item_id": "00000000-0000-4000-8000-000000000009",
+        "content_version": "translation-sample-7"
+      }
+    ]
+  },
+  "confirm_request": {
+    "request_id": "00000000-0000-4000-8000-00000000000a",
+    "base_revision": 7,
+    "content_version": "translation-sample-7"
+  },
+  "confirmed_review_item": {
+    "review_item_id": "00000000-0000-4000-8000-000000000009",
+    "content_version": "translation-sample-7",
+    "confirmed": true
+  },
+  "stale_confirmation": {
+    "type": "urn:tsz:problem:revision_conflict",
+    "title": "Revision conflict",
+    "status": 409,
+    "detail": "内容已更新，请重新检查发布。",
+    "code": "revision_conflict"
+  }
+}

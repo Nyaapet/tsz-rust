@@ -609,6 +609,7 @@ pub(super) async fn prepare(
             return Err(language::invalid());
         }
     }
+    super::sentence_publication::remember_recordings(conn, draft, changed_locale).await?;
     Ok(())
 }
 

@@ -23,6 +23,28 @@ pub(super) fn has_associations(changes: &[NextSentenceDraftChange]) -> bool {
         .iter()
         .any(|change| change.variant.associations.as_ref().is_some())
 }
+/// Lock shared example versions in the same order as publication saves.
+pub(super) async fn lock_resources(
+    conn: &mut PgConnection,
+    draft: &NextDraft,
+) -> Result<(), AppError> {
+    let ids: Vec<_> = draft
+        .senses
+        .iter()
+        .flat_map(|sense| sense.sentence_ids.iter().flatten().copied())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if !ids.is_empty() {
+        sqlx::query("SELECT id FROM lexicon_next.sentences WHERE id=ANY($1) ORDER BY id FOR SHARE")
+            .bind(&ids)
+            .fetch_all(conn)
+            .await
+            .map_err(AppError::internal)?;
+    }
+    Ok(())
+}
+
 pub(super) async fn resources(
     conn: &mut PgConnection,
     draft: &NextDraft,

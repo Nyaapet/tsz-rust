@@ -1,6 +1,10 @@
 //! Independent language-aware drafts; no legacy identities.
 pub mod assessment;
 pub(crate) mod assessment_document;
+mod assistant_audio;
+pub mod assistant_contract;
+mod assistant_draft;
+pub mod assistant_tasks;
 mod audio;
 pub(crate) mod components;
 mod definitions;
@@ -9,6 +13,7 @@ pub mod dialect_pairs;
 mod draft_projection;
 pub mod entry_matches;
 mod equivalents;
+mod example_review_agent;
 mod form_audio_preparation;
 pub(crate) use form_audio_preparation::retain_prepared_form_audio;
 mod forms;
@@ -25,11 +30,13 @@ pub mod publications;
 mod relation_candidates;
 mod relations;
 mod repository;
+pub mod review_items;
 pub(crate) use repository::lock_list_writers;
 mod save_timing;
 mod sentence_details;
 mod sentence_drafts;
 pub mod sentence_model;
+mod sentence_publication;
 pub mod sentence_referencing_entries;
 pub mod sentences;
 pub mod test_fixtures;
@@ -58,13 +65,13 @@ pub fn router() -> Router<AppState> {
         response.headers_mut().append(
             axum::http::header::VARY,
             axum::http::HeaderValue::from_static(
-                "X-TSZ-Reading-Spelling-Speech, X-TSZ-Next-Form-Questions, X-TSZ-Next-Component-Usages, X-TSZ-Next-Create-Idempotency",
+                "X-TSZ-Reading-Spelling-Speech, X-TSZ-Next-Form-Questions, X-TSZ-Next-Component-Usages, X-TSZ-Next-Create-Idempotency, X-TSZ-Next-Sentence-Review-Items",
             ),
         );
         response
     });
-    let publication_headers =
-        axum::middleware::map_response(async |mut response: axum::response::Response| {
+    let publication_headers = axum::middleware::map_response(
+        async |mut response: axum::response::Response| {
             let headers = response.headers_mut();
             headers.insert(
                 axum::http::header::CACHE_CONTROL,
@@ -73,11 +80,12 @@ pub fn router() -> Router<AppState> {
             headers.append(
                 axum::http::header::VARY,
                 axum::http::HeaderValue::from_static(
-                    "Authorization, X-TSZ-Next-Published-Sentence-Texts",
+                    "Authorization, X-TSZ-Next-Published-Sentence-Texts, X-TSZ-Next-Sentence-Review-Items",
                 ),
             );
             response
-        });
+        },
+    );
     Router::new()
         .route("/workspace/entries", get(workspace_list))
         .route("/workspace/entries/{id}", get(workspace_read))
@@ -141,6 +149,18 @@ pub fn router() -> Router<AppState> {
             "/entries/{id}/assessment",
             get(assessment::read).put(assessment::decide),
         )
+        .route(
+            "/entries/{id}/assistant-tasks",
+            axum::routing::post(assistant_tasks::start).layer(publication_headers.clone()),
+        )
+        .route(
+            "/entries/{id}/assistant-tasks/latest",
+            get(assistant_tasks::latest).layer(publication_headers.clone()),
+        )
+        .route(
+            "/entries/{id}/assistant-tasks/{task_id}/retry",
+            axum::routing::post(assistant_tasks::retry).layer(publication_headers.clone()),
+        )
         .route("/entries/{id}/view", get(view).layer(vary.clone()))
         .route(
             "/entries/{id}/publication",
@@ -150,7 +170,11 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/entries/{id}/publication-preview",
-            axum::routing::post(publications::preview),
+            axum::routing::post(publications::preview).layer(publication_headers.clone()),
+        )
+        .route(
+            "/entries/{id}/review-items/{review_item_id}/confirm",
+            axum::routing::post(review_items::confirm).layer(publication_headers.clone()),
         )
         .route(
             "/entries/{id}/publications",
@@ -225,7 +249,7 @@ pub async fn detect(
     ))
 }
 
-#[utoipa::path(get, path="/api/v1/admin/lexicon-next/capabilities", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("X-TSZ-Reading-Spelling-Speech"=Option<String>,Header,description="v1 exposes per-reading spelling audio settings"),("x-tsz-next-create-idempotency"=Option<String>,Header,description="v1 negotiates idempotent entry creation"),("x-tsz-next-component-usages"=Option<String>,Header,description="v1 includes phrase component word links by sense."),("x-tsz-next-form-questions"=Option<String>,Header,description="v1 exposes concrete form question eligibility"),("x-tsz-next-generation"=Option<String>,Header,description="v1 probes the generation service; omission keeps generation false."),("x-tsz-next-generation-candidates"=Option<String>,Header,description="v1 negotiates candidate lookup and refresh."),("x-tsz-next-equivalent-suggestions"=Option<String>,Header,description="v1 negotiates equivalent metadata suggestions."),("x-tsz-next-section-candidates"=Option<String>,Header,description="v1 negotiates additional section candidate lookup and refresh."),("x-tsz-next-dictionary-refresh"=Option<String>,Header,description="v1 negotiates the dictionary-reference refresh endpoint."),("x-tsz-next-creation-snapshot"=Option<String>,Header,description="v1 negotiates the immutable create-step detection snapshot"),("x-tsz-next-dialect-pairs"=Option<String>,Header,description="v1: reciprocal sense pairs and atomic dialect_changes"),("x-tsz-next-relations"=Option<String>, Header, description="v1 negotiates V1 relation editing; omission hides and preserves relations on existing senses."), ("x-tsz-next-sentence-drafts"=Option<String>, Header, description="v1 negotiates inline sentence drafts: optional sentence_resources and atomic sentence_changes saved with the complete word draft. Requires sentences/details v1."),("x-tsz-next-sentence-associations"=Option<String>, Header, description="v1 negotiates normalized sentence word/phrase associations."),("x-tsz-next-grammar-form-links"=Option<String>, Header, description="v1 negotiates normalized grammar form links."),("x-tsz-next-definitions"=Option<String>, Header, description="v1 negotiates definition_details: per-definition level, explicit unbound grammar, English rich content and audio. Omission returns legacy fields and preserves hidden metadata by stable ID on save.")), responses((status=200, body=NextCapabilities), (status=401), (status=403)))]
+#[utoipa::path(get, path="/api/v1/admin/lexicon-next/capabilities", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-sentence-review-items"=Option<String>,Header,description="v1 exposes precise example review locations without changing the publication gate"),("X-TSZ-Reading-Spelling-Speech"=Option<String>,Header,description="v1 exposes per-reading spelling audio settings"),("x-tsz-next-create-idempotency"=Option<String>,Header,description="v1 negotiates idempotent entry creation"),("x-tsz-next-component-usages"=Option<String>,Header,description="v1 includes phrase component word links by sense."),("x-tsz-next-form-questions"=Option<String>,Header,description="v1 exposes concrete form question eligibility"),("x-tsz-next-generation"=Option<String>,Header,description="v1 probes the generation service; omission keeps generation false."),("x-tsz-next-generation-candidates"=Option<String>,Header,description="v1 negotiates candidate lookup and refresh."),("x-tsz-next-equivalent-suggestions"=Option<String>,Header,description="v1 negotiates equivalent metadata suggestions."),("x-tsz-next-section-candidates"=Option<String>,Header,description="v1 negotiates additional section candidate lookup and refresh."),("x-tsz-next-dictionary-refresh"=Option<String>,Header,description="v1 negotiates the dictionary-reference refresh endpoint."),("x-tsz-next-creation-snapshot"=Option<String>,Header,description="v1 negotiates the immutable create-step detection snapshot"),("x-tsz-next-dialect-pairs"=Option<String>,Header,description="v1: reciprocal sense pairs and atomic dialect_changes"),("x-tsz-next-relations"=Option<String>, Header, description="v1 negotiates V1 relation editing; omission hides and preserves relations on existing senses."), ("x-tsz-next-sentence-drafts"=Option<String>, Header, description="v1 negotiates inline sentence drafts: optional sentence_resources and atomic sentence_changes saved with the complete word draft. Requires sentences/details v1."),("x-tsz-next-sentence-associations"=Option<String>, Header, description="v1 negotiates normalized sentence word/phrase associations."),("x-tsz-next-grammar-form-links"=Option<String>, Header, description="v1 negotiates normalized grammar form links."),("x-tsz-next-definitions"=Option<String>, Header, description="v1 negotiates definition_details: per-definition level, explicit unbound grammar, English rich content and audio. Omission returns legacy fields and preserves hidden metadata by stable ID on save.")), responses((status=200, body=NextCapabilities), (status=401), (status=403)))]
 pub async fn capabilities(
     State(state): State<AppState>,
     auth: AdminAuth,
@@ -235,6 +259,10 @@ pub async fn capabilities(
         .await?
         .require("words.access")?;
     let mut capability = language::capabilities();
+    if review_items::negotiated(&headers) {
+        capability.sentence_review_items = Some(review_items::required(&state));
+        capability.entry_assistant_tasks = Some(assistant_tasks::enabled(&state));
+    }
     if headers
         .get("x-tsz-next-create-idempotency")
         .is_some_and(|v| v == "v1")

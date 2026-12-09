@@ -267,46 +267,85 @@ pub async fn save(
     pool: &PgPool,
     auth: &AdminAuth,
     id: Uuid,
-    mut input: SaveNextDraft,
+    input: SaveNextDraft,
     run: Option<&str>,
     timing: &mut SaveTiming,
     capabilities: SaveCapabilities,
 ) -> Result<NextEntry, AppError> {
+    timing.enter(Stage::Acquire);
+    let mut pooled = pool.acquire().await.map_err(AppError::internal)?;
+    timing.enter(Stage::Begin);
+    let mut tx = pooled.begin().await.map_err(AppError::internal)?;
+    let result = save_in_tx(
+        &mut tx,
+        auth,
+        id,
+        input,
+        run,
+        timing,
+        SaveOptions {
+            capabilities,
+            assistant: None,
+        },
+    )
+    .await?;
+    timing.enter(Stage::Commit);
+    tx.commit().await.map_err(AppError::internal)?;
+    timing.enter(Stage::ClientProjection);
+    Ok(result)
+}
+
+pub(super) struct AssistantBaseline {
+    pub lifecycle: i64,
+    pub sentences: std::collections::BTreeMap<Uuid, i64>,
+}
+
+pub(super) struct SaveOptions<'a> {
+    pub capabilities: SaveCapabilities,
+    pub assistant: Option<&'a AssistantBaseline>,
+}
+
+pub(super) async fn save_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    auth: &AdminAuth,
+    id: Uuid,
+    mut input: SaveNextDraft,
+    run: Option<&str>,
+    timing: &mut SaveTiming,
+    options: SaveOptions<'_>,
+) -> Result<NextEntry, AppError> {
+    let capabilities = options.capabilities;
     if !input.sentence_changes.is_empty() && !capabilities.sentence_drafts {
         return Err(language::unavailable());
     }
     if input.expected_revision < 1 {
         return Err(language::invalid());
     }
-    timing.enter(Stage::Acquire);
-    let mut pooled = pool.acquire().await.map_err(AppError::internal)?;
-    timing.enter(Stage::Begin);
-    let mut tx = pooled.begin().await.map_err(AppError::internal)?;
     timing.enter(Stage::RepairLock);
-    crate::lexicon::rich_text_repair::lock_transaction(&mut tx)
+    crate::lexicon::rich_text_repair::lock_transaction(tx)
         .await
         .map_err(AppError::internal)?;
     timing.enter(Stage::SessionAccess);
-    permissions::lock_session(&mut tx, auth, "words.edit").await?;
+    permissions::lock_session(tx, auth, "words.edit").await?;
     timing.enter(Stage::ListLock);
-    lock_list_writers(&mut tx).await?;
+    lock_list_writers(tx).await?;
     if let Some(run) = run {
         timing.enter(Stage::TestScopeLock);
-        crate::test_resources::lock_run(&mut tx, auth.subject, run).await?;
+        crate::test_resources::lock_run(tx, auth.subject, run).await?;
     }
     timing.enter(Stage::EntryLock);
-    let (language, owner, revision, status): (String, Uuid, i64, String) = sqlx::query_as(
-        "SELECT target_language,owner_id,revision,status FROM lexicon_next.entries WHERE id=$1 FOR UPDATE",
+    let (language, owner, revision, status, lifecycle): (String, Uuid, i64, String, i64) = sqlx::query_as(
+        "SELECT target_language,owner_id,revision,status,lifecycle_revision FROM lexicon_next.entries WHERE id=$1 FOR UPDATE",
     )
     .bind(id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::internal)?
     .ok_or_else(|| AppError::not_found("lexicon-next entry not found"))?;
     timing.enter(Stage::EntryAccess);
-    let access = permissions::lock(&mut tx, auth.subject).await?;
+    let access = permissions::lock(tx, auth.subject).await?;
     access.require_owned_action("words.edit", owner)?;
-    let registered = crate::test_resources::entry_run(&mut tx, id).await?;
+    let registered = crate::test_resources::entry_run(tx, id).await?;
     crate::test_resources::require_same_run(run, registered.as_deref())?;
     if status == "archived" {
         return Err(AppError::conflict(
@@ -322,8 +361,31 @@ pub async fn save(
             "draft changed; reload before saving",
         ));
     }
+    if let Some(baseline) = options.assistant {
+        access.require("words.access")?;
+        access.require("sentences.access")?;
+        super::assistant_tasks::lock_active_session(tx, auth).await?;
+        if lifecycle != baseline.lifecycle {
+            return Err(AppError::conflict(
+                ErrorCode::RevisionConflict,
+                None,
+                "词条状态已变化",
+            ));
+        }
+        let ids: Vec<_> = baseline.sentences.keys().copied().collect();
+        let current: std::collections::BTreeMap<Uuid,i64> = sqlx::query_as::<_,(Uuid,i64)>(
+            "SELECT id,revision FROM lexicon_next.sentences WHERE id=ANY($1) ORDER BY id FOR UPDATE"
+        ).bind(&ids).fetch_all(&mut **tx).await.map_err(AppError::internal)?.into_iter().collect();
+        if current != baseline.sentences {
+            return Err(AppError::conflict(
+                ErrorCode::RevisionConflict,
+                None,
+                "关联例句已变化，请重新启动或重试任务",
+            ));
+        }
+    }
     timing.enter(Stage::Validate);
-    let conn = &mut *tx;
+    let conn = &mut **tx;
     let draft = &mut input.draft;
     let actor = auth.subject;
     if let Some(editor) = draft.form_editor.as_mut() {
@@ -352,8 +414,8 @@ pub async fn save(
         capabilities.sentences,
         can_read_sentences,
     )?;
-    super::components::prepare(&mut tx, draft, &previous).await?;
-    let conn = &mut *tx;
+    super::components::prepare(tx, draft, &previous).await?;
+    let conn = &mut **tx;
     super::relations::prepare(conn, id, draft, &previous, capabilities.relations).await?;
     language::validate(&language, draft)?;
     let taxonomy_refs = super::equivalents::prepare(
@@ -387,7 +449,7 @@ pub async fn save(
         super::grammar::preserve_audio(draft, &previous.draft);
     }
     super::grammar::validate_catalog(
-        &mut tx,
+        tx,
         draft,
         match previous.kind {
             NextEntryKind::Word => "word",
@@ -413,21 +475,14 @@ pub async fn save(
             NextEntryKind::Word => "word",
             NextEntryKind::Phrase => "phrase",
         };
-        crate::lexicon::service::v3::resolve_v3_catalog_parts(&mut tx, &forms, kind)
+        crate::lexicon::service::v3::resolve_v3_catalog_parts(tx, &forms, kind)
             .await
             .map_err(crate::lexicon::handler::map_error)?;
     }
     timing.enter(Stage::SaveSentences);
-    super::sentence_drafts::save_changes(
-        &mut tx,
-        auth,
-        &previous,
-        draft,
-        input.sentence_changes,
-        run,
-    )
-    .await?;
-    let conn = &mut *tx;
+    super::sentence_drafts::save_changes(tx, auth, &previous, draft, input.sentence_changes, run)
+        .await?;
+    let conn = &mut **tx;
     timing.enter(Stage::PersistForms);
     super::forms::persist(conn, id, draft, &previous.draft).await?;
     timing.enter(Stage::PersistGrammar);
@@ -453,9 +508,8 @@ pub async fn save(
     super::draft_projection::insert(conn, id, draft).await?;
     timing.enter(Stage::WriteRevision);
     let next_revision = revision.checked_add(1).ok_or_else(language::invalid)?;
-    super::sentences::persist_references(&mut tx, actor, id, &language, draft, &previous.draft)
-        .await?;
-    let conn = &mut *tx;
+    super::sentences::persist_references(tx, actor, id, &language, draft, &previous.draft).await?;
+    let conn = &mut **tx;
     let dialects =
         super::dialect_pairs::apply(conn, &access, &previous, draft, input.dialect_changes).await?;
     snapshot(conn, id, next_revision, actor, draft, &dialects).await?;
@@ -483,10 +537,7 @@ pub async fn save(
     if !can_read_sentences {
         super::sentences::hide_references(&mut result.draft);
     } else if capabilities.sentence_drafts {
-        result.sentence_resources = Some(super::sentence_drafts::resources(&mut tx, draft).await?);
+        result.sentence_resources = Some(super::sentence_drafts::resources(tx, draft).await?);
     }
-    timing.enter(Stage::Commit);
-    tx.commit().await.map_err(AppError::internal)?;
-    timing.enter(Stage::ClientProjection);
     Ok(result)
 }
