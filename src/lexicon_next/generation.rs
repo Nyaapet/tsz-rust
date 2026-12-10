@@ -1,6 +1,6 @@
 use super::{
     language, load_equivalent_catalog,
-    model::{NextDraft, strip_legacy_creation_detection},
+    model::{NextDefinitionStyle, NextDraft, strip_legacy_creation_detection},
     relation_candidates,
 };
 use crate::{
@@ -12,6 +12,7 @@ use crate::{
     question_bank::worker::AgentConfig,
     reliability::GenerationAgentDeadline,
     state::AppState,
+    user::model::CefrLevel,
 };
 use axum::{Extension, Json, extract::State, http::HeaderMap};
 use chrono::{DateTime, Utc};
@@ -109,6 +110,13 @@ pub struct NextAgentDefinition {
     pub sense: usize,
     pub english: String,
     pub explanation: String,
+    /// Independent assessment of the English definition text, not the sense level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub english_level: Option<CefrLevel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub english_style: Option<NextDefinitionStyle>,
     #[serde(skip_serializing)]
     #[schema(ignore)]
     pub(super) other_english: Option<String>,
@@ -424,6 +432,23 @@ fn reusable_section(sections: &[NextAgentSection], extended: bool) -> Option<Nex
 
 const SECTION_CANDIDATES_HEADER: &str = "x-tsz-next-section-candidates";
 const SHARED_CANDIDATES_HEADER: &str = "x-tsz-next-shared-candidates";
+const DEFINITION_SUGGESTIONS_HEADER: &str = "x-tsz-next-definition-suggestions";
+
+fn wants_definition_suggestions(headers: &HeaderMap, sections: &[NextAgentSection]) -> bool {
+    sections == [NextAgentSection::Definitions]
+        && headers
+            .get(DEFINITION_SUGGESTIONS_HEADER)
+            .is_some_and(|value| value == "v1")
+}
+
+fn retain_definition_suggestions(rows: &mut [NextAgentDefinition], enabled: bool) {
+    if !enabled {
+        for row in rows {
+            row.english_level = None;
+            row.english_style = None;
+        }
+    }
+}
 
 pub(super) fn supports_section_candidates(headers: &HeaderMap) -> bool {
     headers
@@ -630,6 +655,7 @@ async fn send(
     body: &str,
     timeout: Duration,
     shared_candidates: bool,
+    definition_suggestions: bool,
 ) -> Result<Response, AppError> {
     let request = config
         .client
@@ -642,6 +668,11 @@ async fn send(
         request
             .header(SECTION_CANDIDATES_HEADER, "v1")
             .header(SHARED_CANDIDATES_HEADER, "v1")
+    } else {
+        request
+    };
+    let request = if definition_suggestions {
+        request.header(DEFINITION_SUGGESTIONS_HEADER, "v1")
     } else {
         request
     };
@@ -681,7 +712,7 @@ fn endpoint_missing(response: &Response) -> bool {
 }
 
 #[utoipa::path(post,path="/api/v1/admin/lexicon-next/entries/{id}/generation",tag="admin-lexicon-next",security(("bearer_auth"=[])),
-    params(("id"=Uuid,Path),("x-tsz-next-grammar-sub-pos"=Option<String>,Header,description="v1 accepts catalog-scoped grammar subcategory recommendations."),("x-tsz-next-section-candidates"=Option<String>,Header,description="v1 enables reuse for independent section generation."),("x-tsz-next-relation-targets"=Option<String>,Header,description="v1 accepts optional published lexicon targets on relation candidates."),("x-tsz-next-equivalent-suggestions"=Option<String>,Header,description="v1 accepts catalog-scoped equivalent suggestions.")),request_body=NextAgentInput,responses((status=200,body=NextAgentResult),(status=401),(status=403),(status=404),(status=409),(status=422),(status=429),(status=503)))]
+    params(("id"=Uuid,Path),("x-tsz-next-grammar-sub-pos"=Option<String>,Header,description="v1 accepts catalog-scoped grammar subcategory recommendations."),("x-tsz-next-section-candidates"=Option<String>,Header,description="v1 enables reuse for independent section generation."),("x-tsz-next-relation-targets"=Option<String>,Header,description="v1 accepts optional published lexicon targets on relation candidates."),("x-tsz-next-equivalent-suggestions"=Option<String>,Header,description="v1 accepts catalog-scoped equivalent suggestions."),("x-tsz-next-definition-suggestions"=Option<String>,Header,description="v1 accepts optional English level and style suggestions for a standalone definitions section.")),request_body=NextAgentInput,responses((status=200,body=NextAgentResult),(status=401),(status=403),(status=404),(status=409),(status=422),(status=429),(status=503)))]
 pub(crate) async fn advance(
     State(state): State<AppState>,
     Extension(deadline): Extension<GenerationAgentDeadline>,
@@ -710,9 +741,26 @@ pub(crate) async fn advance(
     } else {
         "advance"
     };
-    let mut response = send(config, operation, &body, remaining()?, shared_candidates).await?;
+    let definition_suggestions = wants_definition_suggestions(&headers, &input.sections);
+    let mut response = send(
+        config,
+        operation,
+        &body,
+        remaining()?,
+        shared_candidates,
+        definition_suggestions,
+    )
+    .await?;
     if input.force_refresh && endpoint_missing(&response) {
-        response = send(config, "advance", &body, remaining()?, shared_candidates).await?;
+        response = send(
+            config,
+            "advance",
+            &body,
+            remaining()?,
+            shared_candidates,
+            definition_suggestions,
+        )
+        .await?;
     }
     if response.status() == StatusCode::CONFLICT {
         return Err(AppError::conflict(
@@ -731,6 +779,7 @@ pub(crate) async fn advance(
     validate_binding(&output, &input)?;
     retain_grammar_sub_pos(&mut output.proposals.grammar, &grammar_sub_pos);
     strip_unrequested_equivalent_suggestions(&mut output.proposals.equivalents, &headers);
+    retain_definition_suggestions(&mut output.proposals.definitions, definition_suggestions);
     relation_candidates::resolve(
         &state.pool,
         id,
@@ -767,6 +816,7 @@ pub(super) async fn advance_assistant(
         "entry-assistant/advance",
         wire,
         Duration::from_secs(46),
+        false,
         false,
     )
     .await?;
@@ -845,6 +895,7 @@ pub async fn dictionary_reference(
         &json!({ "headword": headword, "source": source }).to_string(),
         Duration::from_secs(15),
         false,
+        false,
     )
     .await?;
     let output: NextAgentSource = decode(response).await?;
@@ -861,7 +912,7 @@ pub async fn dictionary_reference(
 }
 
 #[utoipa::path(post,path="/api/v1/admin/lexicon-next/entries/{id}/generation/candidates",tag="admin-lexicon-next",security(("bearer_auth"=[])),
-    params(("id"=Uuid,Path),("x-tsz-next-grammar-sub-pos"=Option<String>,Header,description="v1 accepts catalog-scoped grammar subcategory recommendations."),("x-tsz-next-section-candidates"=Option<String>,Header,description="v1 enables lookup for independent section generation."),("x-tsz-next-relation-targets"=Option<String>,Header,description="v1 accepts optional published lexicon targets on relation candidates."),("x-tsz-next-equivalent-suggestions"=Option<String>,Header,description="v1 accepts catalog-scoped equivalent suggestions.")),request_body=NextAgentInput,responses((status=200,body=NextGenerationCandidates),(status=401),(status=403),(status=404),(status=409),(status=422),(status=503)))]
+    params(("id"=Uuid,Path),("x-tsz-next-grammar-sub-pos"=Option<String>,Header,description="v1 accepts catalog-scoped grammar subcategory recommendations."),("x-tsz-next-section-candidates"=Option<String>,Header,description="v1 enables lookup for independent section generation."),("x-tsz-next-relation-targets"=Option<String>,Header,description="v1 accepts optional published lexicon targets on relation candidates."),("x-tsz-next-equivalent-suggestions"=Option<String>,Header,description="v1 accepts catalog-scoped equivalent suggestions."),("x-tsz-next-definition-suggestions"=Option<String>,Header,description="v1 accepts optional English level and style suggestions for a standalone definitions section.")),request_body=NextAgentInput,responses((status=200,body=NextGenerationCandidates),(status=401),(status=403),(status=404),(status=409),(status=422),(status=503)))]
 pub async fn candidates(
     State(state): State<AppState>,
     auth: AdminAuth,
@@ -876,12 +927,14 @@ pub async fn candidates(
         .ok_or_else(language::invalid)?;
     let (config, body, grammar_sub_pos, medium) =
         prepare(&state, &auth, id, &input, entry, Some(&headers)).await?;
+    let definition_suggestions = wants_definition_suggestions(&headers, &input.sections);
     let response = send(
         config,
         "candidates",
         &body,
         Duration::from_secs(8),
         shared_candidates,
+        definition_suggestions,
     )
     .await?;
     let mut output: NextGenerationCandidates = if endpoint_missing(&response) {
@@ -917,6 +970,7 @@ pub async fn candidates(
         }
         retain_grammar_sub_pos(&mut result.proposals.grammar, &grammar_sub_pos);
         strip_unrequested_equivalent_suggestions(&mut result.proposals.equivalents, &headers);
+        retain_definition_suggestions(&mut result.proposals.definitions, definition_suggestions);
         relation_candidates::resolve(
             &state.pool,
             id,
@@ -984,6 +1038,38 @@ mod tests {
         assert!(legacy.generation && legacy.generation_candidates);
         assert!(!legacy.grammar_sub_pos && !legacy.dictionary_refresh);
         server.abort();
+    }
+
+    #[test]
+    fn english_definition_suggestions_are_only_returned_to_opted_in_clients() {
+        let body = json!({"sense": 0, "english": "a greeting", "explanation": "问候语"});
+        let mut recommendation = body.clone();
+        recommendation["english_level"] = json!("A2");
+        recommendation["english_style"] = json!("definition");
+        let mut rows: Vec<NextAgentDefinition> =
+            serde_json::from_value(json!([recommendation.clone(), body.clone()])).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("x-tsz-next-definition-suggestions", "v1".parse().unwrap());
+        retain_definition_suggestions(
+            &mut rows,
+            wants_definition_suggestions(&headers, &[NextAgentSection::Definitions]),
+        );
+        assert_eq!(
+            serde_json::to_value(&rows).unwrap(),
+            json!([recommendation, body.clone()])
+        );
+        assert!(!wants_definition_suggestions(
+            &headers,
+            &[NextAgentSection::Forms, NextAgentSection::Definitions]
+        ));
+        retain_definition_suggestions(
+            &mut rows,
+            wants_definition_suggestions(&HeaderMap::new(), &[NextAgentSection::Definitions]),
+        );
+        assert_eq!(
+            serde_json::to_value(&rows).unwrap(),
+            json!([body.clone(), body])
+        );
     }
 
     #[test]
