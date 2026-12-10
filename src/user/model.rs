@@ -155,15 +155,12 @@ impl DisplayName {
             return Err(DisplayNameError::TooLong);
         }
 
-        // 4) 禁用字符：< >
-        if display_name.contains(['<', '>']) {
-            return Err(DisplayNameError::ForbiddenCharacters);
-        }
-        // 5) 含 Unicode Cf（零宽 \u{200b}、BOM \u{feff}、bidi \u{202e}）→ Forbidden
-        if display_name
-            .chars()
-            .any(|c| c.is_control() || get_general_category(c) == GeneralCategory::Format)
-        {
+        // 4) 禁用尖括号、控制字符和 Unicode Cf（如零宽空格、BOM、bidi 标记）。
+        if display_name.chars().any(|c| {
+            matches!(c, '<' | '>')
+                || c.is_control()
+                || get_general_category(c) == GeneralCategory::Format
+        }) {
             return Err(DisplayNameError::ForbiddenCharacters);
         }
 
