@@ -24,6 +24,7 @@ pub(super) fn valid_pos(code: &str) -> bool {
 }
 pub fn capabilities() -> NextCapabilities {
     NextCapabilities {
+        dedicated_forms: None,
         entry_assistant_tasks: None,
         sentence_review_items: None,
         create_idempotency: None,
@@ -213,7 +214,14 @@ pub fn validate(language: &str, draft: &NextDraft) -> Result<(), AppError> {
         }
     }
     if let Some(editor) = &draft.form_editor {
-        super::forms::validate(editor, &mut ids)?;
+        super::forms::validate(editor, &draft.senses, &mut ids)?;
+    } else if draft.senses.iter().any(|sense| {
+        sense
+            .form_group_ids
+            .as_ref()
+            .is_some_and(|ids| !ids.is_empty())
+    }) {
+        return Err(invalid());
     }
     Ok(())
 }

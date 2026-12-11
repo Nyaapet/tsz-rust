@@ -23,7 +23,7 @@ pub(super) async fn persist(
     *draft = serde_json::from_value(serialized).map_err(AppError::internal)?;
     if let Some(editor) = &draft.form_editor {
         // Recording metadata now comes from the asset registry, including its locale.
-        super::forms::validate(editor, &mut HashSet::new())?;
+        super::forms::validate(editor, &draft.senses, &mut HashSet::new())?;
     }
     super::grammar::validate_audio_scope(draft)?;
     super::definitions::validate(draft)

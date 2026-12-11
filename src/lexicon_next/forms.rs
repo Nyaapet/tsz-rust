@@ -81,15 +81,86 @@ pub(super) fn preserve_reading_spelling(draft: &mut NextDraft, previous: &NextDr
     }
 }
 
+pub(super) fn hide_dedicated_bindings(draft: &mut NextDraft) {
+    for sense in &mut draft.senses {
+        sense.form_group_ids = None;
+    }
+}
+
+pub(super) fn preserve_dedicated_bindings(draft: &mut NextDraft, previous: &NextDraft) {
+    // Omitted bindings survive older or restored drafts when both endpoints still match.
+    let previous_bindings: HashMap<_, _> = previous
+        .senses
+        .iter()
+        .filter_map(|sense| Some((sense.id, sense.form_group_ids.as_ref()?)))
+        .collect();
+    let groups: HashMap<_, _> = draft
+        .form_editor
+        .iter()
+        .flat_map(|editor| &editor.pos)
+        .flat_map(|pos| {
+            pos.form_groups.iter().filter_map(|group| {
+                (group.scope == FormGroupScopeV3::Dedicated).then_some((group.id, pos.pos.as_str()))
+            })
+        })
+        .collect();
+    for sense in &mut draft.senses {
+        if sense.form_group_ids.is_none()
+            && let Some(ids) = previous_bindings.get(&sense.id)
+        {
+            sense.form_group_ids = Some(
+                ids.iter()
+                    .copied()
+                    .filter(|id| {
+                        groups
+                            .get(id)
+                            .copied()
+                            .is_some_and(|pos| Some(pos) == sense.part_of_speech.as_deref())
+                    })
+                    .collect(),
+            );
+        }
+    }
+}
+
+pub(super) fn dedicated_binding_issues(
+    forms: &DraftFormsStepContentV3,
+    senses: &[NextSense],
+    intent: StepSaveIntent,
+) -> Vec<DraftValidationIssue> {
+    crate::lexicon::v3_contract::validate_form_group_bindings(
+        forms,
+        senses.iter().map(|sense| {
+            let pos_id = forms
+                .pos
+                .iter()
+                .find(|pos| Some(pos.pos.as_str()) == sense.part_of_speech.as_deref())
+                .map(|pos| pos.pos_id);
+            (
+                pos_id,
+                sense.id,
+                sense.form_group_ids.as_deref().unwrap_or_default(),
+            )
+        }),
+        intent,
+    )
+}
+
 pub(super) fn validate(
     editor: &SharedFormsStepContentV3,
+    senses: &[NextSense],
     ids: &mut HashSet<Uuid>,
 ) -> Result<(), AppError> {
     let forms = editor
         .clone()
         .resolve()
         .map_err(|error| error.into_app_error())?;
-    let issues = crate::lexicon::v3_contract::validate_forms(&forms, StepSaveIntent::Save);
+    let mut issues = crate::lexicon::v3_contract::validate_forms(&forms, StepSaveIntent::Save);
+    issues.extend(dedicated_binding_issues(
+        &forms,
+        senses,
+        StepSaveIntent::Save,
+    ));
     if !issues.is_empty() {
         return Err(crate::lexicon::v3_contract::contract_validation_error(
             &issues,
