@@ -316,7 +316,7 @@ async fn validate_target(
     }
 }
 
-fn dedicated_target_allowed(
+pub(super) fn dedicated_target_allowed(
     draft: &NextDraft,
     pos_id: Uuid,
     sense_id: Uuid,

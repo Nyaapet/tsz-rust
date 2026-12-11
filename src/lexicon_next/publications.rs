@@ -370,6 +370,33 @@ async fn prepare(
                     "发布前请移除或更换旧版词条关联",
                 ));
             }
+            if variant.associations.iter().flatten().any(|annotation| {
+                matches!(
+                    &annotation.target,
+                    super::sentence_model::NextSentenceTarget::Linked {
+                        target_source: Some(crate::lexicon::dto::AssociationTargetSource::LexiconNext),
+                        target_entry_id,
+                        target_pos_id,
+                        target_sense_id,
+                        target_base_form_id,
+                        target_form_id,
+                        target_publication_id: None,
+                        ..
+                    } if *target_entry_id == entry.id && !super::sentences::dedicated_target_allowed(
+                        &entry.draft,
+                        *target_pos_id,
+                        *target_sense_id,
+                        *target_base_form_id,
+                        *target_form_id,
+                    )
+                )
+            }) {
+                issues.push(issue(
+                    variant.id,
+                    "associations",
+                    "发布前请重新选择例句关联的专用词形词义",
+                ));
+            }
             if variant.content.text().trim().is_empty() {
                 issues.push(issue(variant.id, "content", "请填写例句原文"));
             }

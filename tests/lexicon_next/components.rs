@@ -460,8 +460,10 @@ async fn dedicated_forms_reject_unbound_sentence_and_component_targets(pool: PgP
             "words.access",
             "words.create",
             "words.edit",
+            "words.publish",
             "sentences.access",
             "sentences.create",
+            "sentences.publish",
         ],
     )
     .await;
@@ -507,6 +509,8 @@ async fn dedicated_forms_reject_unbound_sentence_and_component_targets(pool: PgP
     sentence["variant"]["associations"][0]["target"]["target_sense_id"] = bound.clone();
     let (status, valid) = call_associations(&state, actor, "POST", "/sentences", sentence).await;
     assert_eq!(status, StatusCode::CREATED, "{valid}");
+    let sentence_id = valid["id"].clone();
+    let sentence_variant_id = valid["draft"]["variants"][0]["id"].clone();
 
     let (status, phrase) = call(
         &state,
@@ -547,4 +551,34 @@ async fn dedicated_forms_reject_unbound_sentence_and_component_targets(pool: PgP
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{valid}");
+    // The previously valid example can be retained in the draft after rebinding,
+    // but must be fixed before the new publication freezes it for learning.
+    let mut reassigned = word["draft"].clone();
+    reassigned["senses"][0]["form_group_ids"] = json!([]);
+    reassigned["senses"][0]["sentence_ids"] = json!([sentence_id]);
+    reassigned["senses"][1]["form_group_ids"] = json!([group_id]);
+    let (status, changed) = super::publications::full_call(
+        &state,
+        actor,
+        "PUT",
+        &format!("{path}?dedicated-forms"),
+        json!({"expected_revision":word["revision"],"draft":reassigned}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    let (status, preview) = super::publications::full_call(
+        &state,
+        actor,
+        "POST",
+        &format!("{path}/publication-preview"),
+        json!({"base_revision":changed["revision"],"base_lifecycle_revision":1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert!(
+        preview["issues"].as_array().unwrap().iter().any(|issue| {
+            issue["node_id"] == sentence_variant_id && issue["field"] == "associations"
+        }),
+        "{preview}"
+    );
 }
