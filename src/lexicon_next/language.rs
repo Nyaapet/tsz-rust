@@ -62,6 +62,7 @@ pub fn capabilities() -> NextCapabilities {
         form_question_eligibility: None,
         reading_spelling_speech: None,
         sense_groups: None,
+        sense_group_subtitles: None,
     }
 }
 pub fn draft_schema_compatibility() -> NextDraftSchemaCompatibility {
@@ -151,8 +152,12 @@ pub fn validate(language: &str, draft: &NextDraft) -> Result<(), AppError> {
     let group_ids = groups.iter().map(|group| group.id).collect::<HashSet<_>>();
     for group in groups {
         identity(&mut ids, group.id)?;
-        for name in [&group.name_zh, &group.name_en] {
-            if name.chars().count() > 200 || name.chars().any(char::is_control) {
+        for text in [&group.name_zh, &group.name_en]
+            .into_iter()
+            .chain(group.subtitle_zh.iter())
+            .chain(group.subtitle_en.iter())
+        {
+            if text.chars().count() > 200 || text.chars().any(char::is_control) {
                 return Err(invalid());
             }
         }

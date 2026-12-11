@@ -35,7 +35,7 @@ pub struct NextDefinition {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "non_null_sub_pos"
+        deserialize_with = "non_null_string"
     )]
     #[schema(nullable = false, pattern = "^(A1|A2|B1|B2|C1|C2)$")]
     pub level: Option<String>,
@@ -156,14 +156,14 @@ pub struct NextSense {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "non_null_sub_pos"
+        deserialize_with = "non_null_string"
     )]
     #[schema(nullable = false)]
     pub level: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "non_null_sub_pos"
+        deserialize_with = "non_null_string"
     )]
     #[schema(nullable = false)]
     pub frequency: Option<String>,
@@ -178,7 +178,7 @@ pub struct NextSense {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "non_null_sub_pos"
+        deserialize_with = "non_null_string"
     )]
     #[schema(nullable = false)]
     pub sub_pos: Option<String>,
@@ -212,6 +212,20 @@ pub struct NextSenseGroup {
     pub name_zh: String,
     #[schema(max_length = 200)]
     pub name_en: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "non_null_string"
+    )]
+    #[schema(nullable = false, max_length = 200)]
+    pub subtitle_zh: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "non_null_string"
+    )]
+    #[schema(nullable = false, max_length = 200)]
+    pub subtitle_en: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -247,7 +261,7 @@ pub struct NextGrammarStructure {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "non_null_sub_pos"
+        deserialize_with = "non_null_string"
     )]
     #[schema(nullable = false)]
     pub sub_pos: Option<String>,
@@ -470,6 +484,9 @@ pub struct NextCapabilities {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub sense_groups: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub sense_group_subtitles: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -625,7 +642,7 @@ fn non_null_form_links<'de, D: serde::Deserializer<'de>>(
     Vec::<crate::lexicon::dto::GrammarFormLinkV3>::deserialize(deserializer).map(Some)
 }
 
-fn non_null_sub_pos<'de, D: serde::Deserializer<'de>>(
+fn non_null_string<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
     String::deserialize(deserializer).map(Some)

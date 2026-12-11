@@ -258,6 +258,7 @@ pub(super) struct SaveCapabilities {
     pub grammar_audio: bool,
     pub grammar_form_links: bool,
     pub sense_metadata: bool,
+    pub sense_group_subtitles: bool,
     pub equivalent_metadata: bool,
     pub definition_details: bool,
     pub sentences: bool,
@@ -398,6 +399,11 @@ pub(super) async fn save_in_tx(
         .await
         .map_err(AppError::internal)?
         .entry()?;
+    super::sense_groups::prepare_subtitles(
+        draft,
+        &previous.draft,
+        capabilities.sense_group_subtitles,
+    );
     super::forms::preserve_reading_spelling(draft, &previous.draft);
     super::forms::prepare_question_eligibility(conn, draft, &previous.draft).await?;
     if !capabilities.grammar_form_links {
