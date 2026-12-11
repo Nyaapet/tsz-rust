@@ -171,8 +171,10 @@ async fn filters_and_pagination_are_applied(pool: PgPool) {
     assert!(page_ids.contains(&first_id.to_string().as_str()));
     assert!(page_ids.contains(&second_id.to_string().as_str()));
 
-    let (_, body) = get_admins(&state, Some(&token), "role=admin&page=3&page_size=1").await;
+    let (status, body) = get_admins(&state, Some(&token), "role=admin&page=3&page_size=1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     let empty_page: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(empty_page["pagination"]["page"], 3);
     assert_eq!(empty_page["pagination"]["total"], 2);
     assert_eq!(empty_page["pagination"]["total_pages"], 2);
     assert!(empty_page["items"].as_array().unwrap().is_empty());
@@ -200,6 +202,7 @@ async fn filters_and_pagination_are_applied(pool: PgPool) {
     let (_, body) = get_admins(&state, Some(&token), "phone=00000002&display_name=opsbeta").await;
     let mismatched: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(mismatched["pagination"]["total"], 0);
+    assert_eq!(mismatched["pagination"]["total_pages"], 0);
     assert!(mismatched["items"].as_array().unwrap().is_empty());
 }
 

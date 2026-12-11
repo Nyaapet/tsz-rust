@@ -170,6 +170,40 @@ async fn user_list_redacts_contacts_and_does_not_search_them_without_sensitive_p
 }
 
 #[sqlx::test]
+async fn user_list_preserves_pagination_with_or_without_sensitive_permission(pool: PgPool) {
+    let state = AppState::for_test(pool.clone());
+    let admin = seed_admin(&pool).await;
+    let bearer = admin_token(&state, admin);
+    seed_user(&pool, "Alice", &["student"]).await;
+    seed_user(&pool, "Bob", &["teacher"]).await;
+
+    for read_sensitive in [true, false] {
+        if !read_sensitive {
+            sqlx::query("DELETE FROM admin_permission_grants WHERE admin_id=$1 AND permission_key='users.read_sensitive'")
+                .bind(admin).execute(&pool).await.unwrap();
+        }
+
+        for (query, page, page_size, total, total_pages, item_count) in [
+            ("", 1, 20, 2, 1, 2),
+            ("page=2&page_size=1", 2, 1, 2, 2, 1),
+            ("page=3&page_size=1", 3, 1, 2, 2, 0),
+            ("q=absent&page=3&page_size=1", 3, 1, 0, 0, 0),
+        ] {
+            let (status, body) =
+                get(&state, &format!("/api/v1/admin/users?{query}"), &bearer).await;
+            assert_eq!(status, StatusCode::OK, "{query}: {body}");
+            let response: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                response["page"],
+                serde_json::json!({"page": page, "page_size": page_size, "total": total, "total_pages": total_pages}),
+                "{query}: {body}"
+            );
+            assert_eq!(response["items"].as_array().unwrap().len(), item_count);
+        }
+    }
+}
+
+#[sqlx::test]
 async fn user_list_uses_admin_users_path_and_documents_contract(pool: PgPool) {
     let state = AppState::for_test(pool.clone());
     let admin_id = seed_admin(&pool).await;
