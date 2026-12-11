@@ -327,6 +327,16 @@ fn apply_next_target(
     }) else {
         return Ok(false);
     };
+    if pos.form_groups.iter().any(|group| {
+        group.scope == crate::lexicon::dto::FormGroupScopeV3::Dedicated
+            && group
+                .members
+                .iter()
+                .any(|member| member.form_id == *target_form_id)
+            && !super::forms::has_dedicated_binding(sense, group.id)
+    }) {
+        return Ok(false);
+    }
     let base_exists = pos
         .forms
         .iter()

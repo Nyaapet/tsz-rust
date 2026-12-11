@@ -192,7 +192,15 @@ pub(super) async fn save_changes(
         }
         sentences::validate(id, &document)?;
         for locale in changed_locales {
-            sentences::prepare(conn, auth.subject, id, &mut document, &locale).await?;
+            sentences::prepare(
+                conn,
+                auth.subject,
+                id,
+                &mut document,
+                &locale,
+                Some((entry.id, draft)),
+            )
+            .await?;
         }
         sqlx::query("UPDATE lexicon_next.sentences SET document=$2,revision=revision+$3,updated_at=clock_timestamp() WHERE id=$1")
             .bind(id).bind(serde_json::to_value(document).map_err(AppError::internal)?).bind(if expected.is_some() {1i64} else {0})

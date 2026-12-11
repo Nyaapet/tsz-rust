@@ -65,7 +65,7 @@ pub fn router() -> Router<AppState> {
         response.headers_mut().append(
             axum::http::header::VARY,
             axum::http::HeaderValue::from_static(
-                "X-TSZ-Reading-Spelling-Speech, X-TSZ-Next-Form-Questions, X-TSZ-Next-Component-Usages, X-TSZ-Next-Create-Idempotency, X-TSZ-Next-Sentence-Review-Items",
+                "X-TSZ-Reading-Spelling-Speech, X-TSZ-Next-Form-Questions, X-TSZ-Next-Component-Usages, X-TSZ-Next-Create-Idempotency, X-TSZ-Next-Sentence-Review-Items, X-TSZ-Next-Dedicated-Forms",
             ),
         );
         response

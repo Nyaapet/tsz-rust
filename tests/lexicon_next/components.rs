@@ -451,3 +451,100 @@ async fn phrase_components_reject_new_v1_links_and_allow_clearing_existing_ones(
         json!([])
     );
 }
+
+#[sqlx::test]
+async fn dedicated_forms_reject_unbound_sentence_and_component_targets(pool: PgPool) {
+    let actor = admin(
+        &pool,
+        &[
+            "words.access",
+            "words.create",
+            "words.edit",
+            "sentences.access",
+            "sentences.create",
+        ],
+    )
+    .await;
+    let state = AppState::for_test(pool.clone());
+    let (path, entry) = super::publications::fixture(&state, &pool, actor).await;
+    let mut draft = entry["draft"].clone();
+    let group_id = draft["form_editor"]["pos"][0]["form_groups"][0]["id"].clone();
+    draft["form_editor"]["pos"][0]["form_groups"][0]["scope"] = json!("dedicated");
+    draft["senses"][0]["form_group_ids"] = json!([group_id]);
+    let unbound = Uuid::now_v7();
+    draft["senses"].as_array_mut().unwrap().push(json!({
+        "id": unbound, "part_of_speech": "noun",
+        "definitions": [{"id":Uuid::now_v7(),"locale":"zh-Hans","style":"definition","text":"机构"}],
+        "equivalents": []
+    }));
+    let (status, word) = super::publications::full_call(
+        &state,
+        actor,
+        "PUT",
+        &format!("{path}?dedicated-forms"),
+        json!({"expected_revision":entry["revision"],"draft":draft}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{word}");
+    let pos = &word["draft"]["form_editor"]["pos"][0];
+    let binding = &pos["forms"][0];
+    let bound = &word["draft"]["senses"][0]["id"];
+    let mut sentence = json!({
+        "id":Uuid::now_v7(),"target_language":"en","target_locale":"en-GB","medium_locale":"zh-Hans",
+        "variant":{"id":Uuid::now_v7(),"locale":"en-GB","level":"A1",
+            "content":{"version":2,"text":"centre","annotations":[]},"translations":[],
+            "associations":[{"id":Uuid::now_v7(),"source_dialect":"uk",
+                "source_segments":[{"start":0,"end":6,"surface":"centre"}],
+                "target":{"state":"linked","target_source":"lexicon_next","target_entry_id":word["id"],
+                    "target_pos_id":pos["pos_id"],"target_base_form_id":binding["id"],"target_form_id":binding["id"],
+                    "target_variant_id":binding["regional_bindings"]["uk"]["id"],"target_dialect":"uk",
+                    "target_sense_id":unbound}}]
+        }
+    });
+    let (status, invalid) =
+        call_associations(&state, actor, "POST", "/sentences", sentence.clone()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{invalid}");
+    sentence["variant"]["associations"][0]["target"]["target_sense_id"] = bound.clone();
+    let (status, valid) = call_associations(&state, actor, "POST", "/sentences", sentence).await;
+    assert_eq!(status, StatusCode::CREATED, "{valid}");
+
+    let (status, phrase) = call(
+        &state,
+        Some(actor),
+        "POST",
+        "/entries",
+        json!({"target_language":"en","kind":"phrase","headword":"centre stage"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{phrase}");
+    let phrase_path = format!("/entries/{}", phrase["id"].as_str().unwrap());
+    let mut phrase_draft = phrase["draft"].clone();
+    phrase_draft["senses"] = json!([{
+        "id":Uuid::now_v7(),"part_of_speech":null,"definitions":[],"equivalents":[],
+        "component_usages":[{"target_source":"lexicon_next","usage":{
+            "state":"resolved","id":Uuid::now_v7(),"literal":"centre","target_word_id":word["id"],
+            "target_pos_id":pos["pos_id"],"target_base_form_id":binding["id"],"target_form_id":binding["id"],
+            "target_variant_id":binding["regional_bindings"]["uk"]["id"],"target_dialect":"uk",
+            "target_sense_id":unbound,"target_form_type":"base","target_headword":"centre","target_gloss":"机构"
+        }}]
+    }]);
+    let (status, invalid) = component_request(
+        &state,
+        actor,
+        "PUT",
+        &phrase_path,
+        json!({"expected_revision":1,"draft":phrase_draft}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{invalid}");
+    phrase_draft["senses"][0]["component_usages"][0]["usage"]["target_sense_id"] = bound.clone();
+    let (status, valid) = component_request(
+        &state,
+        actor,
+        "PUT",
+        &phrase_path,
+        json!({"expected_revision":1,"draft":phrase_draft}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{valid}");
+}

@@ -81,6 +81,13 @@ pub(super) fn preserve_reading_spelling(draft: &mut NextDraft, previous: &NextDr
     }
 }
 
+pub(super) fn has_dedicated_binding(sense: &NextSense, group_id: Uuid) -> bool {
+    sense
+        .form_group_ids
+        .as_ref()
+        .is_some_and(|ids| ids.contains(&group_id))
+}
+
 pub(super) fn hide_dedicated_bindings(draft: &mut NextDraft) {
     for sense in &mut draft.senses {
         sense.form_group_ids = None;
