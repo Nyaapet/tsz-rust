@@ -69,6 +69,9 @@ pub(super) async fn full_call(
     ] {
         req = req.header(format!("x-tsz-next-{header}"), "v1");
     }
+    if !path.ends_with("?legacy-subtitles") {
+        req = req.header("x-tsz-next-sense-group-subtitles", "v1");
+    }
     if !path.ends_with("?legacy-spelling") {
         req = req.header("X-TSZ-Reading-Spelling-Speech", "v1");
     }
@@ -129,6 +132,126 @@ const PUBLISH: &[&str] = &[
     "words.archive",
     "words.restore",
 ];
+
+#[sqlx::test]
+async fn sense_group_subtitles_survive_legacy_writes_and_publication(pool: PgPool) {
+    let actor = admin(&pool, PUBLISH).await;
+    let state = AppState::for_test(pool.clone());
+    let (path, original) = fixture(&state, &pool, actor).await;
+    let (_, capabilities) = full_call(&state, actor, "GET", "/capabilities", Value::Null).await;
+    let (_, legacy_caps) = full_call(
+        &state,
+        actor,
+        "GET",
+        "/capabilities?legacy-subtitles",
+        Value::Null,
+    )
+    .await;
+
+    let mut draft = original["draft"].clone();
+    draft["sense_groups"][0]["subtitle_zh"] = json!("空间用法");
+    draft["sense_groups"][0]["subtitle_en"] = json!("Spatial use");
+    let (status, saved) = full_call(
+        &state,
+        actor,
+        "PUT",
+        &path,
+        json!({"expected_revision":2,"draft":draft}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(capabilities["sense_group_subtitles"], true);
+    assert!(legacy_caps.get("sense_group_subtitles").is_none());
+
+    let legacy_path = format!("{path}?legacy-subtitles");
+    let (_, legacy) = full_call(&state, actor, "GET", &legacy_path, Value::Null).await;
+    assert!(
+        legacy["draft"]["sense_groups"][0]
+            .get("subtitle_zh")
+            .is_none()
+    );
+    let mut legacy_draft = legacy["draft"].clone();
+    legacy_draft["sense_groups"][0]["name_zh"] = json!("地点");
+    let (status, result) = full_call(
+        &state,
+        actor,
+        "PUT",
+        &legacy_path,
+        json!({"expected_revision":3,"draft":legacy_draft}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert!(
+        result["draft"]["sense_groups"][0]
+            .get("subtitle_en")
+            .is_none()
+    );
+    let (_, fresh) = full_call(&state, actor, "GET", &path, Value::Null).await;
+    assert_eq!(fresh["draft"]["sense_groups"][0]["name_zh"], "地点");
+    assert_eq!(fresh["draft"]["sense_groups"][0]["subtitle_zh"], "空间用法");
+    assert_eq!(
+        fresh["draft"]["sense_groups"][0]["subtitle_en"],
+        "Spatial use"
+    );
+    assert_eq!(
+        fresh["draft"]["senses"][0]["sense_group_id"],
+        original["draft"]["senses"][0]["sense_group_id"]
+    );
+
+    let preview = checked(&state, actor, &path, 4, 1).await;
+    assert_eq!(preview["can_publish"], true, "{preview}");
+    let (status, published) = full_call(
+        &state,
+        actor,
+        "POST",
+        &format!("{path}/publications"),
+        command(&preview),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{published}");
+    let publication_path = format!("{path}/publication");
+    let (_, fresh_publication) =
+        full_call(&state, actor, "GET", &publication_path, Value::Null).await;
+    let (_, legacy_publication) = full_call(
+        &state,
+        actor,
+        "GET",
+        &format!("{publication_path}?legacy-subtitles"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        fresh_publication["current"]["snapshot"]["draft"]["sense_groups"][0]["subtitle_en"],
+        "Spatial use"
+    );
+    assert!(
+        legacy_publication["current"]["snapshot"]["draft"]["sense_groups"][0]
+            .get("subtitle_en")
+            .is_none()
+    );
+
+    let mut draft = fresh["draft"].clone();
+    draft["sense_groups"][0]["subtitle_zh"] = json!("  ");
+    let (status, cleared) = full_call(
+        &state,
+        actor,
+        "PUT",
+        &path,
+        json!({"expected_revision":4,"draft":draft}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    let (_, fresh) = full_call(&state, actor, "GET", &path, Value::Null).await;
+    assert!(
+        fresh["draft"]["sense_groups"][0]
+            .get("subtitle_zh")
+            .is_none()
+    );
+    assert_eq!(
+        fresh["draft"]["sense_groups"][0]["subtitle_en"],
+        "Spatial use"
+    );
+}
 
 async fn assert_form_type_in_use(state: &AppState, actor: Uuid, form_type: Uuid) {
     let request = Request::builder()

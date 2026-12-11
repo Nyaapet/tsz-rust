@@ -501,6 +501,8 @@ pub(super) fn fill(
                 id,
                 name_zh: row.name_zh.clone(),
                 name_en: row.name_en.clone(),
+                subtitle_zh: None,
+                subtitle_en: None,
             });
             id
         };
