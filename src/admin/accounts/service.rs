@@ -13,7 +13,7 @@ use crate::{
         },
         permissions::{self, AdminAuthorization},
     },
-    api::{PaginatedResponse, PaginationMeta},
+    api::{PaginatedResponse, page_meta},
     platform::{Password, PasswordError, validate_password},
     user::{
         model::{LearningSettings, UserListFilter, UserListRecord, UserStatus},
@@ -239,20 +239,9 @@ impl AdminAccountsService {
 
         let items = records.into_iter().map(admin_response_from).collect();
 
-        let total_pages = if total == 0 {
-            0
-        } else {
-            (total + i64::from(page_size) - 1) / i64::from(page_size)
-        };
-
         Ok(PaginatedResponse {
             items,
-            pagination: PaginationMeta {
-                page,
-                page_size,
-                total,
-                total_pages,
-            },
+            pagination: page_meta(page, page_size, total),
         })
     }
 
@@ -385,20 +374,9 @@ impl AdminAccountsService {
             .into_iter()
             .map(|record| user_response_from(record, authorization))
             .collect();
-        let total_pages = if total == 0 {
-            0
-        } else {
-            (total + i64::from(page_size) - 1) / i64::from(page_size)
-        };
-
         Ok(AdminUserListResponse {
             items,
-            page: PaginationMeta {
-                page,
-                page_size,
-                total,
-                total_pages,
-            },
+            page: page_meta(page, page_size, total),
         })
     }
 
