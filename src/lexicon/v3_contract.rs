@@ -569,53 +569,63 @@ pub(crate) fn validate_sense_form_groups(
     meanings: &DraftMeaningsStepContentV3,
     intent: StepSaveIntent,
 ) -> Vec<DraftValidationIssue> {
+    validate_form_group_bindings(
+        forms,
+        meanings.pos.iter().flat_map(|pos| {
+            pos.senses
+                .iter()
+                .map(|sense| (Some(pos.pos_id), sense.id, sense.bound_form_group_ids()))
+        }),
+        intent,
+    )
+}
+
+pub(crate) fn validate_form_group_bindings<'a>(
+    forms: &DraftFormsStepContentV3,
+    bindings: impl IntoIterator<Item = (Option<Uuid>, Uuid, &'a [Uuid])>,
+    intent: StepSaveIntent,
+) -> Vec<DraftValidationIssue> {
     let complete = intent == StepSaveIntent::Complete;
     let mut issues = Vec::new();
     let mut bound_groups = HashSet::new();
-    for meaning_pos in &meanings.pos {
-        let form_pos = forms
-            .pos
-            .iter()
-            .find(|pos| pos.pos_id == meaning_pos.pos_id);
+    for (pos_id, sense_id, bindings) in bindings {
+        let form_pos = forms.pos.iter().find(|pos| Some(pos.pos_id) == pos_id);
         let groups = form_pos.map_or(&[][..], |pos| pos.form_groups.as_slice());
         let has_general_group = groups
             .iter()
             .any(|group| group.scope == FormGroupScopeV3::General);
-        for sense in &meaning_pos.senses {
-            let bindings = sense.bound_form_group_ids();
-            if bindings.len() > 2000 {
+        if bindings.len() > 2000 {
+            issues.push(meanings_issue(
+                V3ValidationIssueCode::SenseFormGroupInvalid,
+                "form_group_id",
+                sense_id,
+                "too many form group bindings",
+            ));
+        }
+        let mut seen = HashSet::new();
+        for &group_id in bindings {
+            if seen.insert(group_id)
+                && groups
+                    .iter()
+                    .any(|group| group.id == group_id && group.scope == FormGroupScopeV3::Dedicated)
+            {
+                bound_groups.insert(group_id);
+            } else {
                 issues.push(meanings_issue(
                     V3ValidationIssueCode::SenseFormGroupInvalid,
                     "form_group_id",
-                    sense.id,
-                    "too many form group bindings",
+                    sense_id,
+                    "form groups must be distinct dedicated groups of the same part of speech",
                 ));
             }
-            let mut seen = HashSet::new();
-            for &group_id in bindings {
-                if seen.insert(group_id)
-                    && groups.iter().any(|group| {
-                        group.id == group_id && group.scope == FormGroupScopeV3::Dedicated
-                    })
-                {
-                    bound_groups.insert(group_id);
-                } else {
-                    issues.push(meanings_issue(
-                        V3ValidationIssueCode::SenseFormGroupInvalid,
-                        "form_group_id",
-                        sense.id,
-                        "form groups must be distinct dedicated groups of the same part of speech",
-                    ));
-                }
-            }
-            if bindings.is_empty() && complete && form_pos.is_some() && !has_general_group {
-                issues.push(meanings_issue(
-                    V3ValidationIssueCode::SenseFormGroupRequired,
-                    "form_group_id",
-                    sense.id,
-                    "a sense without a dedicated form group requires a general form group in its part of speech",
-                ));
-            }
+        }
+        if bindings.is_empty() && complete && form_pos.is_some() && !has_general_group {
+            issues.push(meanings_issue(
+                V3ValidationIssueCode::SenseFormGroupRequired,
+                "form_group_id",
+                sense_id,
+                "a sense without a dedicated form group requires a general form group in its part of speech",
+            ));
         }
     }
     if complete {

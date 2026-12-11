@@ -81,6 +81,9 @@ pub(super) async fn full_call(
     if !path.ends_with("?legacy-questions") {
         req = req.header("x-tsz-next-form-questions", "v1");
     }
+    if path.ends_with("?dedicated-forms") {
+        req = req.header("x-tsz-next-dedicated-forms", "v1");
+    }
     if pairs {
         req = req.header("x-tsz-next-dialect-pairs", "v1");
     }
@@ -279,6 +282,125 @@ async fn assert_form_type_in_use(state: &AppState, actor: Uuid, form_type: Uuid)
 
 #[path = "publications_form_audio.rs"]
 mod form_audio;
+
+#[sqlx::test]
+async fn dedicated_form_binding_survives_save_and_enters_dictionary(pool: PgPool) {
+    use crate::account_deletion_support::{call as student_call, setup_bound};
+    let (state, student) = setup_bound(&pool).await;
+    let actor = admin(&pool, PUBLISH).await;
+    let (path, entry) = fixture(&state, &pool, actor).await;
+    let mut draft = entry["draft"].clone();
+    let group = &mut draft["form_editor"]["pos"][0]["form_groups"][0];
+    let group_id = group["id"].clone();
+    group["scope"] = json!("dedicated");
+    draft["senses"][0]["form_group_ids"] = json!([group_id]);
+
+    let dedicated_path = format!("{path}?dedicated-forms");
+    let mut invalid = draft.clone();
+    invalid["senses"][0]["form_group_ids"] = json!([Uuid::now_v7()]);
+    let (status, problem) = full_call(
+        &state,
+        actor,
+        "PUT",
+        &dedicated_path,
+        json!({"expected_revision":entry["revision"],"draft":invalid}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{problem}");
+    let (status, saved) = full_call(
+        &state,
+        actor,
+        "PUT",
+        &dedicated_path,
+        json!({"expected_revision":entry["revision"],"draft":draft}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let (_, loaded) = full_call(&state, actor, "GET", &dedicated_path, Value::Null).await;
+    assert_eq!(
+        loaded["draft"]["senses"][0]["form_group_ids"],
+        json!([group_id])
+    );
+
+    let (_, legacy) = full_call(&state, actor, "GET", &path, Value::Null).await;
+    assert!(legacy["draft"]["senses"][0].get("form_group_ids").is_none());
+    let (status, saved) = full_call(
+        &state,
+        actor,
+        "PUT",
+        &path,
+        json!({"expected_revision":legacy["revision"],"draft":legacy["draft"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+
+    let preview = checked(&state, actor, &path, saved["revision"].as_i64().unwrap(), 1).await;
+    assert_eq!(preview["can_publish"], true, "{preview}");
+    let (status, published) = full_call(
+        &state,
+        actor,
+        "POST",
+        &format!("{path}/publications?dedicated-forms"),
+        command(&preview),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{published}");
+    assert_eq!(
+        published["snapshot"]["draft"]["senses"][0]["form_group_ids"],
+        json!([group_id])
+    );
+    let detail = format!(
+        "/api/v1/dictionary/entries/{}",
+        entry["id"].as_str().unwrap()
+    );
+    let (status, dictionary) = student_call(&state, &student, "GET", &detail, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{dictionary}");
+    assert_eq!(
+        dictionary["content"]["pos"][0]["forms"][0]["sense_ids"],
+        json!([entry["draft"]["senses"][0]["id"]]),
+        "{dictionary}"
+    );
+
+    let (_, published_legacy) = full_call(
+        &state,
+        actor,
+        "GET",
+        &format!("{path}/publication"),
+        Value::Null,
+    )
+    .await;
+    assert!(
+        published_legacy["current"]["snapshot"]["draft"]["senses"][0]
+            .get("form_group_ids")
+            .is_none()
+    );
+
+    let mut restored = published["snapshot"]["draft"].clone();
+    restored["senses"][0]["form_group_ids"] = json!([]);
+    restored["form_editor"]["pos"][0]["form_groups"][0]["scope"] = json!("general");
+    let (status, saved) = full_call(
+        &state,
+        actor,
+        "PUT",
+        &dedicated_path,
+        json!({"expected_revision":saved["revision"],"draft":restored}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["draft"]["senses"][0]["form_group_ids"], json!([]));
+    let (_, frozen) = full_call(
+        &state,
+        actor,
+        "GET",
+        &format!("{path}/publication?dedicated-forms"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        frozen["current"]["snapshot"]["draft"]["senses"][0]["form_group_ids"],
+        json!([group_id])
+    );
+}
 
 #[sqlx::test]
 async fn reading_spelling_audio_round_trips_in_next_draft_and_publication(pool: PgPool) {

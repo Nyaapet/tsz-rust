@@ -128,6 +128,14 @@ pub struct NextEquivalentScore {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NextSense {
+    /// Dedicated groups of the same part of speech. Omission preserves surviving links; [] clears them.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "non_null_id_list"
+    )]
+    #[schema(nullable = false, max_items = 2000)]
+    pub form_group_ids: Option<Vec<Uuid>>,
     /// Omission preserves saved links. An empty array clears them.
     #[serde(
         default,
@@ -146,7 +154,7 @@ pub struct NextSense {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "non_null_sentence_ids"
+        deserialize_with = "non_null_id_list"
     )]
     #[schema(nullable = false)]
     pub sentence_ids: Option<Vec<Uuid>>,
@@ -401,6 +409,9 @@ pub struct NextLanguageCapability {
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NextCapabilities {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub dedicated_forms: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub entry_assistant_tasks: Option<bool>,
@@ -654,7 +665,7 @@ pub(super) fn non_null_voice_profile<'de, D: serde::Deserializer<'de>>(
     crate::lexicon::dto::VoiceProfileV3::deserialize(deserializer).map(Some)
 }
 
-fn non_null_sentence_ids<'de, D: serde::Deserializer<'de>>(
+fn non_null_id_list<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Vec<Uuid>>, D::Error> {
     Vec::<Uuid>::deserialize(deserializer).map(Some)

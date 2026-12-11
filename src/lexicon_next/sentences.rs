@@ -215,6 +215,7 @@ async fn validate_target(
     conn: &mut PgConnection,
     sentence_id: Uuid,
     target: &NextSentenceTarget,
+    current_word: Option<(Uuid, &NextDraft)>,
 ) -> Result<(), AppError> {
     let (source, entry, nodes) = match target {
         NextSentenceTarget::Linked {
@@ -225,6 +226,7 @@ async fn validate_target(
             target_base_form_id,
             target_form_id,
             target_variant_id,
+            target_publication_id,
             ..
         } => (
             target_source.as_ref(),
@@ -235,6 +237,7 @@ async fn validate_target(
                 *target_base_form_id,
                 *target_form_id,
                 *target_variant_id,
+                *target_publication_id,
             )),
         ),
         NextSentenceTarget::EntryOnly {
@@ -257,10 +260,43 @@ async fn validate_target(
         let source_run = test_resources::sentence_run(conn, sentence_id).await?;
         test_resources::require_same_run(source_run.as_deref(), Some(&target_run))?;
     }
-    let valid: bool = if let Some((pos, sense, base_form, form, variant)) = nodes {
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lexicon_next.entries WHERE id=$1 AND kind='word') AND EXISTS(SELECT 1 FROM lexicon_next.nodes WHERE id=$2 AND entry_id=$1 AND kind='sense') AND EXISTS(SELECT 1 FROM lexicon_next.form_editor_nodes WHERE id=$3 AND entry_id=$1 AND role='pos') AND EXISTS(SELECT 1 FROM lexicon_next.form_editor_nodes WHERE id=$4 AND entry_id=$1 AND role='form' AND parent_id=$3) AND EXISTS(SELECT 1 FROM lexicon_next.form_editor_nodes WHERE id=$5 AND entry_id=$1 AND role='form' AND parent_id=$3) AND EXISTS(SELECT 1 FROM lexicon_next.form_editor_nodes WHERE id=$6 AND entry_id=$1 AND role='variant' AND parent_id=$5)")
-                .bind(entry).bind(sense).bind(pos).bind(base_form).bind(form).bind(variant)
-                .fetch_one(&mut *conn).await.map_err(AppError::internal)?
+    let valid: bool = if let Some((pos, sense, base_form, form, variant, publication)) = nodes {
+        let document = sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT COALESCE(p.snapshot->'draft', r.document)
+             FROM lexicon_next.entries e
+             JOIN lexicon_next.draft_revisions r ON r.entry_id=e.id AND r.revision=e.revision
+             LEFT JOIN lexicon_next.publications p ON p.entry_id=e.id AND p.id=$7
+             WHERE e.id=$1 AND e.kind='word' AND ($7::uuid IS NULL OR p.id IS NOT NULL)
+             AND EXISTS(SELECT 1 FROM lexicon_next.nodes WHERE id=$2 AND entry_id=$1 AND kind='sense')
+             AND EXISTS(SELECT 1 FROM lexicon_next.form_editor_nodes WHERE id=$3 AND entry_id=$1 AND role='pos')
+             AND EXISTS(SELECT 1 FROM lexicon_next.form_editor_nodes WHERE id=$4 AND entry_id=$1 AND role='form' AND parent_id=$3)
+             AND EXISTS(SELECT 1 FROM lexicon_next.form_editor_nodes WHERE id=$5 AND entry_id=$1 AND role='form' AND parent_id=$3)
+             AND EXISTS(SELECT 1 FROM lexicon_next.form_editor_nodes WHERE id=$6 AND entry_id=$1 AND role='variant' AND parent_id=$5)",
+        )
+        .bind(entry).bind(sense).bind(pos).bind(base_form).bind(form).bind(variant).bind(publication)
+        .fetch_optional(&mut *conn).await.map_err(AppError::internal)?;
+        if let Some(mut document) = document {
+            // A single draft save can change both the word's scope and its inline sentences.
+            let stored;
+            let draft = if let Some((_, draft)) =
+                current_word.filter(|(id, _)| *id == entry && publication.is_none())
+            {
+                draft
+            } else {
+                super::model::strip_legacy_creation_detection(&mut document);
+                stored = serde_json::from_value(document).map_err(AppError::internal)?;
+                &stored
+            };
+            if !dedicated_target_allowed(draft, pos, sense, base_form, form) {
+                return Err(AppError::unprocessable(
+                    ErrorCode::InvalidRequestBody,
+                    "例句关联须选择该专用词形绑定的词义",
+                ));
+            }
+            true
+        } else {
+            false
+        }
     } else {
         sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM lexicon_next.entries WHERE id=$1 AND kind='word')",
@@ -278,6 +314,37 @@ async fn validate_target(
             "例句关联目标词条或词义不存在，请重新选择",
         ))
     }
+}
+
+pub(super) fn dedicated_target_allowed(
+    draft: &NextDraft,
+    pos_id: Uuid,
+    sense_id: Uuid,
+    base_form_id: Uuid,
+    form_id: Uuid,
+) -> bool {
+    let Some(pos) = draft
+        .form_editor
+        .as_ref()
+        .and_then(|editor| editor.pos.iter().find(|pos| pos.pos_id == pos_id))
+    else {
+        return true;
+    };
+    let Some(group) = pos.form_groups.iter().find(|group| {
+        group.scope == crate::lexicon::dto::FormGroupScopeV3::Dedicated
+            && group.members.iter().any(|member| member.form_id == form_id)
+    }) else {
+        return true;
+    };
+    group
+        .members
+        .iter()
+        .any(|member| member.form_id == base_form_id)
+        && draft.senses.iter().any(|sense| {
+            sense.id == sense_id
+                && sense.part_of_speech.as_deref() == Some(pos.pos.as_str())
+                && super::forms::has_dedicated_binding(sense, group.id)
+        })
 }
 
 async fn get(pool: &PgPool, id: Uuid) -> Result<NextSentence, AppError> {
@@ -403,6 +470,7 @@ pub(super) async fn prepare(
     id: Uuid,
     draft: &mut NextSentenceDraft,
     changed_locale: &str,
+    current_word: Option<(Uuid, &NextDraft)>,
 ) -> Result<(), AppError> {
     sentence_details::persist_taxonomies(conn, id, draft).await?;
     for variant in &draft.variants {
@@ -541,7 +609,7 @@ pub(super) async fn prepare(
                         gloss.as_deref(),
                     ),
                 };
-                validate_target(conn, id, &association.target).await?;
+                validate_target(conn, id, &association.target, current_word).await?;
                 sqlx::query(
                     "INSERT INTO lexicon_next.sentence_associations (id,sentence_id,source_variant_id,source_dialect,source_segments,source_start,source_end,source_surface,state,target_kind,target_source,target_word_id,target_publication_id,target_pos_id,target_base_form_id,target_sense_id,target_form_id,target_variant_id,target_dialect,pending_headword,pending_gloss) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)",
                 )
@@ -735,6 +803,7 @@ pub async fn create(
             input.id,
             &mut draft,
             &input.target_locale,
+            None,
         )
         .await?;
         sqlx::query("UPDATE lexicon_next.sentences SET document=$2 WHERE id=$1")
@@ -808,7 +877,15 @@ pub async fn save(
         draft.variants.push(input.variant);
     }
     validate(id, &draft)?;
-    prepare(&mut tx, auth.subject, id, &mut draft, &input.target_locale).await?;
+    prepare(
+        &mut tx,
+        auth.subject,
+        id,
+        &mut draft,
+        &input.target_locale,
+        None,
+    )
+    .await?;
     sqlx::query("UPDATE lexicon_next.sentences SET revision=revision+1,document=$2,updated_at=clock_timestamp() WHERE id=$1").bind(id).bind(serde_json::to_value(draft).map_err(AppError::internal)?).execute(&mut *tx).await.map_err(AppError::internal)?;
     tx.commit().await.map_err(AppError::internal)?;
     Ok((

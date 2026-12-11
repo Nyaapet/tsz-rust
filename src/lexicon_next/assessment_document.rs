@@ -165,7 +165,7 @@ pub(crate) fn project(
                 level,
                 sense_group_id: sense.sense_group_id,
                 form_group_id: None,
-                form_group_ids: None,
+                form_group_ids: sense.form_group_ids.clone(),
                 frequency: sense.frequency.clone(),
                 depends_on_context: sense.depends_on_context.unwrap_or(false),
                 definitions,

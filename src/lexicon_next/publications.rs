@@ -42,6 +42,9 @@ fn decode(
     }
     let mut snapshot: NextPublicationSnapshot =
         serde_json::from_value(snapshot).map_err(AppError::internal)?;
+    if !super::supports_dedicated_forms(headers) {
+        super::forms::hide_dedicated_bindings(&mut snapshot.draft);
+    }
     if !super::supports_components(headers) {
         super::components::strip(&mut snapshot.draft);
     }
@@ -127,7 +130,7 @@ fn for_reader(
     publication
 }
 
-#[utoipa::path(get, path="/api/v1/admin/lexicon-next/entries/{id}/publication", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-sense-group-subtitles"=Option<String>,Header,description="v1 negotiates optional bilingual sense group subtitles. Omission hides them and preserves them by group ID on draft saves."),("X-TSZ-Reading-Spelling-Speech"=Option<String>,Header,description="v1 exposes per-reading spelling audio settings"),("x-tsz-next-published-sentence-texts"=Option<String>,Header,description="v1 returns frozen plain text and translations for word readers without sentences.access. Full sentence resources always require sentences.access."),("x-tsz-next-component-usages"=Option<String>,Header,description="v1 includes phrase component word links by sense."),("x-tsz-next-form-questions"=Option<String>,Header,description="v1 exposes concrete form question eligibility"),("id"=Uuid, Path),("x-tsz-next-dialect-pairs"=Option<String>, Header, description="v1: only reciprocal currently published peers are navigable")), responses((status=200, body=NextPublicationState), (status=401), (status=403), (status=404)))]
+#[utoipa::path(get, path="/api/v1/admin/lexicon-next/entries/{id}/publication", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-sense-group-subtitles"=Option<String>,Header,description="v1 negotiates optional bilingual sense group subtitles. Omission hides them and preserves them by group ID on draft saves."),("x-tsz-next-dedicated-forms"=Option<String>,Header,description="v1 exposes bindings between dedicated form groups and senses."),("X-TSZ-Reading-Spelling-Speech"=Option<String>,Header,description="v1 exposes per-reading spelling audio settings"),("x-tsz-next-published-sentence-texts"=Option<String>,Header,description="v1 returns frozen plain text and translations for word readers without sentences.access. Full sentence resources always require sentences.access."),("x-tsz-next-component-usages"=Option<String>,Header,description="v1 includes phrase component word links by sense."),("x-tsz-next-form-questions"=Option<String>,Header,description="v1 exposes concrete form question eligibility"),("id"=Uuid, Path),("x-tsz-next-dialect-pairs"=Option<String>, Header, description="v1: only reciprocal currently published peers are navigable")), responses((status=200, body=NextPublicationState), (status=401), (status=403), (status=404)))]
 pub async fn read(
     State(state): State<AppState>,
     auth: AdminAuth,
@@ -260,6 +263,22 @@ async fn prepare(
             .resolve()
             .map_err(|error| error.into_app_error())?;
         issues.extend(
+            super::forms::dedicated_binding_issues(
+                &resolved,
+                &entry.draft.senses,
+                crate::lexicon::dto::StepSaveIntent::Complete,
+            )
+            .into_iter()
+            .map(|v| {
+                let message = if v.field == "scope" {
+                    "专用词形组至少需要绑定一个词义"
+                } else {
+                    "请为词义设置专用词形或保留同词性的通用词形组"
+                };
+                issue(v.node_id, &v.field, message)
+            }),
+        );
+        issues.extend(
             crate::lexicon::v3_contract::validate_next_publication_forms(&resolved)
                 .into_iter()
                 .map(|v| {
@@ -352,6 +371,33 @@ async fn prepare(
                     variant.id,
                     "associations",
                     "发布前请移除或更换旧版词条关联",
+                ));
+            }
+            if variant.associations.iter().flatten().any(|annotation| {
+                matches!(
+                    &annotation.target,
+                    super::sentence_model::NextSentenceTarget::Linked {
+                        target_source: Some(crate::lexicon::dto::AssociationTargetSource::LexiconNext),
+                        target_entry_id,
+                        target_pos_id,
+                        target_sense_id,
+                        target_base_form_id,
+                        target_form_id,
+                        target_publication_id: None,
+                        ..
+                    } if *target_entry_id == entry.id && !super::sentences::dedicated_target_allowed(
+                        &entry.draft,
+                        *target_pos_id,
+                        *target_sense_id,
+                        *target_base_form_id,
+                        *target_form_id,
+                    )
+                )
+            }) {
+                issues.push(issue(
+                    variant.id,
+                    "associations",
+                    "发布前请重新选择例句关联的专用词形词义",
                 ));
             }
             if variant.content.text().trim().is_empty() {
@@ -1007,7 +1053,7 @@ pub async fn preview(
     }
 }
 
-#[utoipa::path(post, path="/api/v1/admin/lexicon-next/entries/{id}/publications", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-sense-group-subtitles"=Option<String>,Header,description="v1 negotiates optional bilingual sense group subtitles. Omission hides them and preserves them by group ID on draft saves."),("X-TSZ-Reading-Spelling-Speech"=Option<String>,Header,description="v1 exposes per-reading spelling audio settings"),("x-tsz-next-published-sentence-texts"=Option<String>,Header,description="v1 includes frozen sentence texts on a restricted response, including idempotent replay."),("X-TSZ-Test-Run"=Option<String>, Header, description="专用测试管理员的独占批次"),("x-tsz-next-component-usages"=Option<String>,Header,description="v1 includes phrase component word links by sense."),("x-tsz-next-form-questions"=Option<String>,Header,description="v1 exposes concrete form question eligibility"),("id"=Uuid, Path)), request_body=NextPublishInput, responses((status=200, body=NextPublication), (status=401), (status=403), (status=404), (status=409), (status=422), (status=503)))]
+#[utoipa::path(post, path="/api/v1/admin/lexicon-next/entries/{id}/publications", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-sense-group-subtitles"=Option<String>,Header,description="v1 negotiates optional bilingual sense group subtitles. Omission hides them and preserves them by group ID on draft saves."),("x-tsz-next-dedicated-forms"=Option<String>,Header,description="v1 exposes bindings between dedicated form groups and senses."),("X-TSZ-Reading-Spelling-Speech"=Option<String>,Header,description="v1 exposes per-reading spelling audio settings"),("x-tsz-next-published-sentence-texts"=Option<String>,Header,description="v1 includes frozen sentence texts on a restricted response, including idempotent replay."),("X-TSZ-Test-Run"=Option<String>, Header, description="专用测试管理员的独占批次"),("x-tsz-next-component-usages"=Option<String>,Header,description="v1 includes phrase component word links by sense."),("x-tsz-next-form-questions"=Option<String>,Header,description="v1 exposes concrete form question eligibility"),("id"=Uuid, Path)), request_body=NextPublishInput, responses((status=200, body=NextPublication), (status=401), (status=403), (status=404), (status=409), (status=422), (status=503)))]
 pub async fn publish(
     State(state): State<AppState>,
     auth: AdminAuth,
