@@ -767,6 +767,7 @@ async fn work(state: &AppState, job: &Claim) -> Result<(), AppError> {
                         grammar_audio: true,
                         grammar_form_links: true,
                         sense_metadata: true,
+                        sense_group_subtitles: true,
                         equivalent_metadata: true,
                         definition_details: true,
                     },
