@@ -942,7 +942,8 @@ pub async fn preview(
     let mut reviewed = false;
     let mut polled = false;
     let recovery = review_items::recovery(&headers)?;
-    let mut evaluation = None;
+    let mut evaluation: Option<(Uuid, Option<String>, review_items::Evaluation)> = None;
+    let mut review_basis = None;
     let mut review_issues = Vec::new();
     loop {
         let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
@@ -957,8 +958,13 @@ pub async fn preview(
                 evaluation.is_some(),
             )
             .await?;
-            if evaluation.is_some() {
+            if let Some((_, run, _)) = &evaluation {
                 super::assistant_tasks::lock_active_session(&mut tx, &auth).await?;
+                let registered = crate::test_resources::entry_run(&mut tx, id).await?;
+                crate::test_resources::require_same_run(run.as_deref(), registered.as_deref())?;
+                if let Some(run) = run.as_deref() {
+                    crate::test_resources::lock_registered_run(&mut tx, auth.subject, run).await?;
+                }
             }
             Ok(prepared)
         }
@@ -966,24 +972,42 @@ pub async fn preview(
         let mut prepared = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
-                if let Some((claim, _)) = evaluation.take() {
+                if let Some((claim, _, _)) = evaluation.take() {
                     tx.rollback().await.map_err(AppError::internal)?;
                     review_items::abandon(&state, id, claim).await?;
                 }
                 return Err(error);
             }
         };
-        if let Some((claim, checks)) = evaluation.take() {
+        let sentence_versions = || {
+            prepared
+                .snapshot
+                .sentence_resources
+                .iter()
+                .map(|sentence| (sentence.id, sentence.revision))
+        };
+        let same_review_basis = review_basis
+            .as_ref()
+            .is_none_or(|initial: &Vec<_>| sentence_versions().eq(initial.iter().copied()));
+        if let Some((claim, _, mut checks)) = evaluation.take() {
+            let write_error = checks.write_error.take();
             let saved =
                 review_items::save(&mut tx, id, claim, &prepared.pending_reviews, checks).await?;
             tx.commit().await.map_err(AppError::internal)?;
             review_issues = saved.ok_or_else(|| conflict("复核租约已失效，请重新检查发布"))?;
             if prepared.preview.revision != base.base_revision
                 || prepared.preview.lifecycle_revision != base.base_lifecycle_revision
+                || !same_review_basis
             {
-                return Err(conflict("词条版本已变化，请重新加载并检查发布"));
+                return Err(conflict("词条或例句版本已变化，请重新加载并检查发布"));
+            }
+            if let Some(error) = write_error {
+                return Err(error);
             }
             continue;
+        }
+        if !same_review_basis {
+            return Err(conflict("例句版本已变化，请重新加载并检查发布"));
         }
         if poll_only && !polled && !reviewed && !prepared.pending_reviews.is_empty() {
             let (_, run) =
@@ -1017,6 +1041,7 @@ pub async fn preview(
                 crate::test_resources::lock_run(&mut tx, auth.subject, run).await?;
             }
             if let Some(claim) = review_items::claim(&mut tx, id).await? {
+                review_basis = Some(sentence_versions().collect());
                 tx.commit().await.map_err(AppError::internal)?;
                 reviewed = true;
                 if recovery.is_some() {
@@ -1032,7 +1057,7 @@ pub async fn preview(
                 )
                 .await
                 {
-                    Ok(checks) => evaluation = Some((claim, checks)),
+                    Ok(checks) => evaluation = Some((claim, run, checks)),
                     Err(error) => {
                         review_items::abandon(&state, id, claim).await?;
                         return Err(error);

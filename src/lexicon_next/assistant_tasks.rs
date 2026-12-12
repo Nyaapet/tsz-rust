@@ -3,7 +3,7 @@ use super::{
     assistant_audio::{self, AudioPlan},
     assistant_contract::{
         EntryAssistantIssue, EntryAssistantLatest, EntryAssistantLocale, EntryAssistantRetry,
-        EntryAssistantStart, EntryAssistantStatus, EntryAssistantTask,
+        EntryAssistantStage, EntryAssistantStart, EntryAssistantStatus, EntryAssistantTask,
     },
     assistant_draft::{self, Basis},
     generation, language,
@@ -334,52 +334,74 @@ async fn check_ready_view(
     run: Option<&str>,
     mut view: EntryAssistantTask,
 ) -> Result<EntryAssistantTask, AppError> {
-    if matches!(
-        view.status,
-        EntryAssistantStatus::Ready | EntryAssistantStatus::NeedsReview
-    ) {
-        let (saved, token, profile): (Value, Option<String>, String) = sqlx::query_as(
-            "SELECT basis,preview_token,model FROM lexicon_next.entry_assistant_tasks WHERE id=$1",
+    let review_attention = matches!(view.stage, EntryAssistantStage::PublicationCheck)
+        && matches!(view.status, EntryAssistantStatus::NeedsAttention)
+        && view
+            .issues
+            .iter()
+            .any(|issue| review_attention_field(&issue.field));
+    if !review_attention
+        && !matches!(
+            view.status,
+            EntryAssistantStatus::Ready | EntryAssistantStatus::NeedsReview
         )
-        .bind(view.task_id)
-        .fetch_one(&state.pool)
-        .await
-        .map_err(AppError::internal)?;
-        let saved: Basis = from(saved)?;
-        let current = check(state, auth, &saved, run, true).await;
-        if let Ok(current) = current {
-            if matches!(view.status, EntryAssistantStatus::Ready)
-                && current.can_publish
-                && token.as_deref() == Some(current.preview_token.as_str())
-            {
-                return Ok(view);
-            }
-            if profile == PROFILE
-                && matches!(view.status, EntryAssistantStatus::NeedsReview)
-                && !current.issues.is_empty()
-                && current
-                    .issues
-                    .iter()
-                    .all(|issue| issue.review_item_id.is_some() && issue.content_version.is_some())
-            {
-                view.issues = from(to(current.issues)?)?;
-                return Ok(view);
-            }
-        }
-        view.status = EntryAssistantStatus::NeedsAttention;
-        let (field, message) = if profile != PROFILE {
-            (
-                "assistant_configuration_conflict",
-                "旧任务待确认状态已过期，请在当前草稿执行发布检查",
-            )
-        } else {
-            (
-                "assistant_readiness_stale",
-                "保存内容或发布条件已变化，请重新检查任务",
-            )
-        };
-        view.issues = vec![issue(view.entry_id, field, message)];
+    {
+        return Ok(view);
     }
+    let (saved, token, profile): (Value, Option<String>, String) = sqlx::query_as(
+        "SELECT basis,preview_token,model FROM lexicon_next.entry_assistant_tasks WHERE id=$1",
+    )
+    .bind(view.task_id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(AppError::internal)?;
+    let saved: Basis = from(saved)?;
+    if profile == PROFILE && matches!(view.status, EntryAssistantStatus::NeedsReview) {
+        if let Ok(issues) = super::review_items::confirmable(
+            state,
+            auth,
+            saved.entry.id,
+            saved.entry.revision,
+            saved.lifecycle,
+            &headers(run)?,
+        )
+        .await
+            && !issues.is_empty()
+        {
+            view.issues = from(to(issues)?)?;
+            return Ok(view);
+        }
+    } else if (profile == PROFILE
+        || !review_attention && matches!(view.status, EntryAssistantStatus::Ready))
+        && let Ok(current) = check(state, auth, &saved, run, true).await
+    {
+        if review_attention {
+            // Recovery can change the evidence without changing the task row. Do not wake the worker.
+            if current.can_publish {
+                view.status = EntryAssistantStatus::Ready;
+            } else if only_confirmations(&current) {
+                view.status = EntryAssistantStatus::NeedsReview;
+            }
+            view.issues = from(to(current.issues)?)?;
+            return Ok(view);
+        }
+        if current.can_publish && token.as_deref() == Some(current.preview_token.as_str()) {
+            return Ok(view);
+        }
+    }
+    view.status = EntryAssistantStatus::NeedsAttention;
+    let (field, message) = if profile != PROFILE {
+        (
+            "assistant_configuration_conflict",
+            "旧任务待确认状态已过期，请在当前草稿执行发布检查",
+        )
+    } else {
+        (
+            "assistant_readiness_stale",
+            "保存内容或发布条件已变化，请重新检查任务",
+        )
+    };
+    view.issues = vec![issue(view.entry_id, field, message)];
     Ok(view)
 }
 
@@ -412,6 +434,7 @@ pub async fn retry(
         config_conflict,
         input_limit,
         result_unknown,
+        budget_exhausted,
     ): (
         Uuid,
         String,
@@ -424,6 +447,7 @@ pub async fn retry(
         bool,
         bool,
         bool,
+        bool,
     ) = sqlx::query_as(
         "SELECT actor_id,status,medium_locale,basis,save_plan IS NOT NULL,stage,
         agent_request IS NOT NULL AND NOT COALESCE((agent_result->>'done')::boolean,false),model,
@@ -431,7 +455,9 @@ pub async fn retry(
         (issues @> '[{\"field\":\"assistant_input_limit\"}]'::jsonb OR
          COALESCE((agent_result->'steps') @> '[{\"error\":\"entry_assistant_input_limit\"}]'::jsonb, false)),
         (issues @> '[{\"field\":\"assistant_usage_unknown\"}]'::jsonb OR
-         COALESCE((agent_result->'steps') @> '[{\"error\":\"result_unknown\"}]'::jsonb, false))
+         COALESCE((agent_result->'steps') @> '[{\"error\":\"result_unknown\"}]'::jsonb, false)),
+         (issues @> '[{\"field\":\"assistant_budget_exhausted\"}]'::jsonb OR
+          COALESCE((agent_result->>'done')::boolean AND (agent_result->'steps') @> '[{\"error\":\"entry_assistant_budget_exhausted\"}]'::jsonb, false))
         FROM lexicon_next.entry_assistant_tasks WHERE entry_id=$1 AND id=$2 FOR UPDATE",
     )
     .bind(entry)
@@ -500,6 +526,13 @@ pub async fn retry(
             ErrorCode::RevisionConflict,
             None,
             "原任务因模型输入超限停止，请缩减相关内容后明确发起新任务",
+        ));
+    }
+    if budget_exhausted {
+        return Err(AppError::conflict(
+            ErrorCode::RevisionConflict,
+            None,
+            "原任务的模型调用预算已耗尽，不能通过重试重置预算，请明确发起新任务",
         ));
     }
     if post_save {
@@ -726,6 +759,24 @@ async fn check(
     Ok(preview)
 }
 
+fn review_attention_field(field: &str) -> bool {
+    matches!(
+        field,
+        "sentence_review_unknown"
+            | "sentence_review_failed"
+            | "sentence_review_input_limit"
+            | "sentence_review_recoverable"
+    )
+}
+
+fn only_confirmations(preview: &NextPublicationPreview) -> bool {
+    !preview.issues.is_empty()
+        && preview
+            .issues
+            .iter()
+            .all(|issue| issue.review_item_id.is_some() && issue.content_version.is_some())
+}
+
 async fn publication_step(
     state: &AppState,
     auth: &AdminAuth,
@@ -747,15 +798,11 @@ async fn publication_step(
         .any(|issue| issue.field == "sentence_review_queued")
     {
         "running"
-    } else if preview.issues.iter().any(|issue| {
-        matches!(
-            issue.field.as_str(),
-            "sentence_review_unknown"
-                | "sentence_review_failed"
-                | "sentence_review_input_limit"
-                | "sentence_review_recoverable"
-        )
-    }) {
+    } else if preview
+        .issues
+        .iter()
+        .any(|issue| review_attention_field(&issue.field))
+    {
         "needs_attention"
     } else if preview.issues.iter().any(|issue| {
         matches!(
@@ -764,12 +811,7 @@ async fn publication_step(
         )
     }) {
         "running"
-    } else if !preview.issues.is_empty()
-        && preview
-            .issues
-            .iter()
-            .all(|issue| issue.review_item_id.is_some() && issue.content_version.is_some())
-    {
+    } else if only_confirmations(&preview) {
         "needs_review"
     } else {
         "needs_attention"
@@ -995,6 +1037,16 @@ async fn work(state: &AppState, job: &Claim) -> Result<(), AppError> {
                 job.entry_id,
                 "assistant_input_limit",
                 "生成所需的词义或例句超过输入上限，请缩减本词条的上下文后重新开始",
+            )]
+        } else if result
+            .steps
+            .iter()
+            .any(|step| step.error == "entry_assistant_budget_exhausted")
+        {
+            vec![issue(
+                job.entry_id,
+                "assistant_budget_exhausted",
+                "原任务的模型调用预算已耗尽，草稿已保留",
             )]
         } else {
             vec![issue(

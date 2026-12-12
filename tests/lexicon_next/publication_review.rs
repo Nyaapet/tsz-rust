@@ -4,6 +4,7 @@ use tokio::sync::Notify;
 
 #[derive(Default)]
 struct Gate {
+    call: usize,
     entered: Notify,
     resume: Notify,
 }
@@ -24,8 +25,8 @@ async fn semantic_state(
                 let gate = gate.clone();
                 async move {
                     let call = count.fetch_add(1, Ordering::SeqCst);
-                    if call == 0
-                        && let Some(gate) = gate
+                    if let Some(gate) = gate
+                        && call == gate.call
                     {
                         gate.entered.notify_one();
                         gate.resume.notified().await;
@@ -331,14 +332,7 @@ async fn semantic_review_deduplicates_inflight_checks_and_discards_stale_results
     edit_example(&state, actor, sentence, 1, &example).await;
     gate.resume.notify_one();
     let (status, first_result) = first.await.unwrap();
-    assert_eq!(status, StatusCode::OK, "{first_result}");
-    assert!(
-        first_result["issues"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|row| row["field"] == "sentence_review_pending")
-    );
+    assert_eq!(status, StatusCode::CONFLICT, "{first_result}");
     let saved: Vec<String> =
         sqlx::query_scalar("SELECT verdict FROM lexicon_next.example_review_items")
             .fetch_all(&pool)
@@ -388,6 +382,92 @@ async fn semantic_review_saves_unchanged_item_before_stale_preview_conflict(pool
     server.abort();
 }
 
+async fn publication_check_task(
+    state: &AppState,
+    pool: &PgPool,
+    actor: Uuid,
+    path: &str,
+    status: &str,
+    issues: &Value,
+) -> Value {
+    let (code, task) = full_call(state, actor, "POST", &format!("{path}/assistant-tasks"),
+        json!({"request_id":Uuid::now_v7(),"base_revision":3,"target_locale":"en-GB","medium_locale":"zh-Hans"})).await;
+    assert_eq!(code, StatusCode::OK, "{task}");
+    let id: Uuid = serde_json::from_value(task["task_id"].clone()).unwrap();
+    sqlx::query("UPDATE lexicon_next.entry_assistant_tasks SET status=$2,stage='publication_check',issues=$3 WHERE id=$1")
+        .bind(id).bind(status).bind(issues).execute(pool).await.unwrap();
+    task["task_id"].clone()
+}
+
+#[sqlx::test]
+async fn assistant_editor_can_read_and_submit_only_current_confirmation_refs(pool: PgPool) {
+    let actor = publisher(&pool).await;
+    let (mut state, calls, server) = semantic_state(&pool, false, None).await;
+    enable_semantic_review(&mut state);
+    state.lexicon_next_entry_assistant_enabled = true;
+    let (path, _, mut example, sentence) = review_fixture(&state, &pool, actor).await;
+    let (status, preview) = negotiated(&state, actor, &path, false).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let task = publication_check_task(
+        &state,
+        &pool,
+        actor,
+        &path,
+        "needs_review",
+        &preview["issues"],
+    )
+    .await;
+    sqlx::query(
+        "DELETE FROM admin_permission_grants WHERE admin_id=$1 AND permission_key='words.publish'",
+    )
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .unwrap();
+    example["translations"][0]["content"]["text"] = json!("我们坐在河岸上。");
+    edit_example(&state, actor, sentence, 1, &example).await;
+    let (status, latest) = full_call(
+        &state,
+        actor,
+        "GET",
+        &format!("{path}/assistant-tasks/latest"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{latest}");
+    assert_eq!(latest["task"]["task_id"], task);
+    assert_eq!(latest["task"]["status"], "needs_review", "{latest}");
+    let issues = latest["task"]["issues"].as_array().unwrap();
+    assert_eq!(issues.len(), 1);
+    let usage = &issues[0];
+    assert_eq!(usage["field"], "sentence_usage_review");
+    let confirm_path = format!(
+        "{path}/review-items/{}/confirm",
+        usage["review_item_id"].as_str().unwrap()
+    );
+    let (status, response) = full_call(&state, actor, "POST", &confirm_path,
+        json!({"request_id":Uuid::now_v7(),"base_revision":3,"content_version":usage["content_version"]})).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert_eq!(
+        negotiated(&state, actor, &path, false).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        full_call(
+            &state,
+            actor,
+            "POST",
+            &format!("{path}/publications"),
+            command(&preview)
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    server.abort();
+}
+
 #[sqlx::test]
 async fn recovery_replay_and_read_only_status_keep_state_without_legacy_fields(pool: PgPool) {
     use std::collections::BTreeMap;
@@ -397,6 +477,8 @@ async fn recovery_replay_and_read_only_status_keep_state_without_legacy_fields(p
     enable_semantic_review(&mut state);
     let rows = Arc::new(Mutex::new(BTreeMap::<String, Value>::new()));
     let recovered = Arc::new(AtomicUsize::new(0));
+    let requests = Arc::new(AtomicUsize::new(0));
+    let observed = requests.clone();
     let recorded = rows.clone();
     let counter = recovered.clone();
     let router = axum::Router::new()
@@ -409,8 +491,9 @@ async fn recovery_replay_and_read_only_status_keep_state_without_legacy_fields(p
             }
         }))
         .route("/v2/lexicon/entry-assistant/direct/review-examples-v2", axum::routing::post(move |headers: axum::http::HeaderMap, axum::Json(body): axum::Json<Value>| {
-            let rows = rows.clone(); let count = counter.clone();
+            let rows = rows.clone(); let count = counter.clone(); let observed = observed.clone();
             async move {
+                observed.fetch_add(1, Ordering::SeqCst);
                 let mut rows = rows.lock().unwrap();
                 let results: Vec<_> = body["items"].as_array().unwrap().iter().map(|item| {
                     let key = item["review_key"].as_str().unwrap();
@@ -435,6 +518,16 @@ async fn recovery_replay_and_read_only_status_keep_state_without_legacy_fields(p
     let (path, _, _, _) = review_fixture(&state, &pool, actor).await;
     let (status, first) = negotiated(&state, actor, &path, false).await;
     assert_eq!(status, StatusCode::OK, "{first}");
+    state.lexicon_next_entry_assistant_enabled = true;
+    let task_id = publication_check_task(
+        &state,
+        &pool,
+        actor,
+        &path,
+        "needs_attention",
+        &first["issues"],
+    )
+    .await;
     let target = first["issues"]
         .as_array()
         .unwrap()
@@ -496,6 +589,249 @@ async fn recovery_replay_and_read_only_status_keep_state_without_legacy_fields(p
         StatusCode::OK
     );
     assert_eq!(recovered.load(Ordering::SeqCst), 1);
+    let writes = requests.load(Ordering::SeqCst);
+    let (status, latest) = full_call(
+        &state,
+        actor,
+        "GET",
+        &format!("{path}/assistant-tasks/latest"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{latest}");
+    assert_eq!(latest["task"]["task_id"], task_id);
+    let issues = latest["task"]["issues"].as_array().unwrap();
+    assert!(
+        issues
+            .iter()
+            .all(|issue| !issue["message"].as_str().unwrap().contains(reference)),
+        "{latest}"
+    );
+    let remaining = issues
+        .iter()
+        .find(|issue| issue["field"] == "sentence_review_recoverable")
+        .unwrap();
+    let remaining = remaining["message"]
+        .as_str()
+        .unwrap()
+        .split_once('（')
+        .unwrap()
+        .1
+        .trim_end_matches('）');
+    assert_eq!(recovered.load(Ordering::SeqCst), 1);
+    assert_eq!(requests.load(Ordering::SeqCst), writes);
+    assert_eq!(
+        request(
+            &state,
+            actor,
+            "POST",
+            &url,
+            &original,
+            &[("x-tsz-example-review-recover", remaining)]
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (status, latest) = full_call(
+        &state,
+        actor,
+        "GET",
+        &format!("{path}/assistant-tasks/latest"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{latest}");
+    assert_eq!(latest["task"]["status"], "ready", "{latest}");
+    assert_eq!(latest["task"]["issues"], json!([]));
+    assert_eq!(recovered.load(Ordering::SeqCst), 2);
+    assert_eq!(requests.load(Ordering::SeqCst), writes + 1);
+    let task_id: Uuid = serde_json::from_value(task_id).unwrap();
+    let (model, persisted_status): (String, String) =
+        sqlx::query_as("SELECT model,status FROM lexicon_next.entry_assistant_tasks WHERE id=$1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(model, "deepseek-api-v1");
+    assert_eq!(
+        persisted_status, "needs_attention",
+        "latest is only a projection"
+    );
+    sqlx::query("UPDATE lexicon_next.entry_assistant_tasks SET model='legacy' WHERE id=$1")
+        .bind(task_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, legacy) = full_call(
+        &state,
+        actor,
+        "GET",
+        &format!("{path}/assistant-tasks/latest"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(legacy["task"]["status"], "needs_attention");
+    assert_eq!(
+        legacy["task"]["issues"][0]["field"],
+        "assistant_configuration_conflict"
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), writes + 1);
+    server.abort();
+}
+
+#[sqlx::test]
+async fn semantic_review_saves_unchanged_translation_with_new_inherited_obligation(pool: PgPool) {
+    let actor = publisher(&pool).await;
+    let gate = Arc::new(Gate {
+        call: 1,
+        ..Gate::default()
+    });
+    let (mut state, calls, server) = semantic_state(&pool, false, Some(gate.clone())).await;
+    enable_semantic_review(&mut state);
+    let (path, _, mut example, sentence) = review_fixture(&state, &pool, actor).await;
+    let (status, first) = negotiated(&state, actor, &path, false).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let disputed = first["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["field"] == "sentence_translation_review")
+        .unwrap();
+    let disputed_id = disputed["review_item_id"]
+        .as_str()
+        .unwrap()
+        .parse::<Uuid>()
+        .unwrap();
+    let replacement = translation("我们坐在河岸上。");
+    example["translations"]
+        .as_array_mut()
+        .unwrap()
+        .push(replacement.clone());
+    edit_example(&state, actor, sentence, 1, &example).await;
+    let pending = tokio::spawn({
+        let state = state.clone();
+        let path = path.clone();
+        async move { negotiated(&state, actor, &path, false).await }
+    });
+    tokio::time::timeout(Duration::from_secs(3), gate.entered.notified())
+        .await
+        .unwrap();
+    example["translations"] = json!([replacement]);
+    edit_example(&state, actor, sentence, 2, &example).await;
+    gate.resume.notify_one();
+    let response = pending.await.unwrap();
+    let (status, current) = negotiated(&state, actor, &path, true).await;
+    assert_eq!(status, StatusCode::OK, "{current}");
+    assert!(
+        current["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["field"] == "sentence_translation_review"
+                && row["translation_id"] == replacement["id"]
+                && row["review_item_id"].is_string()
+                && row["content_version"].is_string()),
+        "{current}"
+    );
+    assert_eq!(response.0, StatusCode::CONFLICT, "{}", response.1);
+    let superseded: bool =
+        sqlx::query_scalar("SELECT superseded FROM lexicon_next.example_review_items WHERE id=$1")
+            .bind(disputed_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(superseded);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    server.abort();
+}
+
+#[sqlx::test]
+async fn semantic_review_cannot_write_back_to_a_sealed_test_run(pool: PgPool) {
+    use tsz_rust::{platform::storage::ObjectStorageConfig, test_resources::TestResourcesConfig};
+    let actor = publisher(&pool).await;
+    let gate = Arc::new(Gate::default());
+    let (mut state, _, server) = semantic_state(&pool, false, Some(gate.clone())).await;
+    enable_semantic_review(&mut state);
+    let (path, _, _, _) = review_fixture(&state, &pool, actor).await;
+    let entry = path.rsplit('/').next().unwrap().parse::<Uuid>().unwrap();
+    let run = "review-seal-regression";
+    let storage = ObjectStorageConfig::from_pairs(
+        [
+            ("OBJECT_STORAGE_SPACES", "audio"),
+            ("OBJECT_STORAGE_AUDIO_BACKEND", "oss"),
+            (
+                "OBJECT_STORAGE_AUDIO_OSS_ENDPOINT",
+                "https://storage.invalid",
+            ),
+            ("OBJECT_STORAGE_AUDIO_OSS_REGION", "local"),
+            ("OBJECT_STORAGE_AUDIO_OSS_BUCKET", "test-bucket"),
+            ("OBJECT_STORAGE_AUDIO_OSS_ROOT", "/audio"),
+            ("OBJECT_STORAGE_AUDIO_OSS_ACCESS_KEY_ID", "test-id"),
+            ("OBJECT_STORAGE_AUDIO_OSS_ACCESS_KEY_SECRET", "test-secret"),
+            ("OBJECT_STORAGE_AUDIO_PRIVACY", "private"),
+            ("OBJECT_STORAGE_AUDIO_MAX_OBJECT_SIZE_BYTES", "1024"),
+            ("OBJECT_STORAGE_AUDIO_PRESIGN_TTL_SECONDS", "60"),
+            ("OBJECT_STORAGE_AUDIO_CACHE_CONTROL", "none"),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned())),
+    )
+    .unwrap();
+    state.test_resources = TestResourcesConfig::from_pairs(
+        &[
+            (
+                "TEST_RESOURCES_OSS_ENDPOINT".into(),
+                "https://storage.invalid".into(),
+            ),
+            ("TEST_RESOURCES_OSS_REGION".into(), "local".into()),
+            ("TEST_RESOURCES_OSS_ACCESS_KEY_ID".into(), "test-id".into()),
+            (
+                "TEST_RESOURCES_OSS_ACCESS_KEY_SECRET".into(),
+                "test-secret".into(),
+            ),
+            ("TEST_RESOURCES_ADMIN_IDS".into(), actor.to_string()),
+        ],
+        &storage,
+    )
+    .unwrap()
+    .map(Arc::new);
+    sqlx::query("INSERT INTO lexicon_next.test_resource_runs(run_id,actor_id) VALUES($1,$2)")
+        .bind(run)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO lexicon_next.test_resource_entries(run_id,entry_id,actor_id) VALUES($1,$2,$3)",
+    )
+    .bind(run)
+    .bind(entry)
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let pending = tokio::spawn(async move {
+        request(
+            &state,
+            actor,
+            "POST",
+            &format!("{path}/publication-preview"),
+            &json!({"base_revision":3,"base_lifecycle_revision":1}),
+            &[("X-TSZ-Test-Run", run)],
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(3), gate.entered.notified())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE lexicon_next.test_resource_runs SET purge_request_id=$2,purge_request='{}' WHERE run_id=$1")
+        .bind(run).bind(Uuid::now_v7()).execute(&pool).await.unwrap();
+    gate.resume.notify_one();
+    let (status, response) = pending.await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{response}");
+    let state: (i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM lexicon_next.example_review_items), (SELECT count(*) FROM lexicon_next.example_review_leases)")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(state, (0, 0));
     server.abort();
 }
 

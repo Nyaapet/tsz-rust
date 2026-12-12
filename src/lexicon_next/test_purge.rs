@@ -376,6 +376,18 @@ async fn prepare(
     {
         return Err(conflict("测试 purge 只允许清理当前批次已归档词条"));
     }
+    // The list-writer lock prevents a new claim until the cleanup fence is committed.
+    let review_in_flight: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM lexicon_next.example_review_leases
+         WHERE entry_id=ANY($1) AND expires_at>clock_timestamp())",
+    )
+    .bind(entry_ids)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(AppError::internal)?;
+    if review_in_flight {
+        return Err(conflict("测试资源仍在进行例句复核，请稍后重试"));
+    }
     ensure_no_external_references(conn, entry_ids, sentence_ids).await?;
 
     let publication_ids: Vec<Uuid> = sqlx::query_scalar(

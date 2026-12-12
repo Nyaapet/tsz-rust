@@ -411,6 +411,21 @@ async fn direct_and_inline_sentences_require_their_exact_batch_to_purge(pool: Pg
     other_owner
         .call(Method::POST, PURGE, input.clone(), StatusCode::CONFLICT)
         .await;
+    sqlx::query("INSERT INTO lexicon_next.example_review_leases(entry_id,claim_id,expires_at) VALUES($1,$2,clock_timestamp()+interval '90 seconds')")
+        .bind(entry_id).bind(Uuid::now_v7()).execute(&pool).await.unwrap();
+    owner
+        .call(Method::POST, PURGE, input.clone(), StatusCode::CONFLICT)
+        .await;
+    let sealed: bool = sqlx::query_scalar(
+        "SELECT purge_request_id IS NOT NULL FROM lexicon_next.test_resource_runs WHERE run_id=$1",
+    )
+    .bind(RUN)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!sealed);
+    sqlx::query("UPDATE lexicon_next.example_review_leases SET expires_at=clock_timestamp() WHERE entry_id=$1")
+        .bind(entry_id).execute(&pool).await.unwrap();
     let receipt = owner
         .call(Method::POST, PURGE, input.clone(), StatusCode::OK)
         .await;

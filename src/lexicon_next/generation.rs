@@ -679,13 +679,20 @@ async fn send(
     request.send().await.map_err(|_| unavailable())
 }
 
-async fn decode<T: DeserializeOwned>(mut response: Response) -> Result<T, AppError> {
+async fn decode<T: DeserializeOwned>(response: Response) -> Result<T, AppError> {
     if !response.status().is_success() {
         return Err(unavailable());
     }
+    decode_body(response, 300_000).await
+}
+
+async fn decode_body<T: DeserializeOwned>(
+    mut response: Response,
+    limit: usize,
+) -> Result<T, AppError> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
-        if bytes.len() + chunk.len() > 300_000 {
+        if bytes.len() + chunk.len() > limit {
             return Err(unavailable());
         }
         bytes.extend_from_slice(&chunk);
@@ -828,15 +835,36 @@ pub(super) async fn advance_assistant(
         .send()
         .await
         .map_err(|_| unavailable())?;
-    if response.status() == StatusCode::CONFLICT {
-        return Err(AppError::conflict(
-            ErrorCode::IdempotencyConflict,
-            None,
-            "生成服务已拒绝原任务范围，请重新生成",
-        ));
-    }
     if !super::example_review_agent::has_profile(response.headers()) {
         return Err(unavailable());
+    }
+    if response.status() == StatusCode::CONFLICT {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct ProblemDetails {
+            #[serde(rename = "type")]
+            problem_type: String,
+            #[serde(rename = "title")]
+            _title: String,
+            status: u16,
+            #[serde(rename = "detail")]
+            _detail: String,
+            code: String,
+        }
+
+        let problem: ProblemDetails = decode_body(response, 4096).await?;
+        return if problem.status == 409
+            && problem.code == "run_scope_changed"
+            && problem.problem_type == "urn:tsz-agent:problem:run_scope_changed"
+        {
+            Err(AppError::conflict(
+                ErrorCode::IdempotencyConflict,
+                None,
+                "生成服务已拒绝原任务范围，请重新生成",
+            ))
+        } else {
+            Err(unavailable())
+        };
     }
     let mut output = decode(response).await?;
     validate_binding(&output, input)?;

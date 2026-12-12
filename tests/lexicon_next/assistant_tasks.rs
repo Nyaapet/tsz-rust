@@ -147,14 +147,20 @@ enum FakeOutcome {
     Failed,
     LostResponse,
     ScopeChanged,
+    UntrustedConflict(usize),
     WrongProfile,
     WrongRun,
     UnknownGeneration,
     InputLimit,
+    BudgetExhausted,
     OldAgent,
     FieldsOnly,
     Regional,
     NoChanges,
+}
+
+fn generation_problem(code: &str) -> Value {
+    json!({"type":format!("urn:tsz-agent:problem:{code}"),"title":"Conflict","status":409,"detail":code,"code":code})
 }
 
 async fn fake_agent(
@@ -183,11 +189,26 @@ async fn fake_agent(
                 return StatusCode::BAD_GATEWAY.into_response();
             }
             if outcome == FakeOutcome::ScopeChanged && (seen.len() == 1 || previous > 0) {
-                return (StatusCode::CONFLICT,axum::Json(json!({"code":"run_scope_changed"}))).into_response();
+                return (StatusCode::CONFLICT, [("x-tsz-entry-assistant-profile", "deepseek-api-v1"), ("content-type", "application/problem+json")], generation_problem("run_scope_changed").to_string()).into_response();
+            }
+            if let FakeOutcome::UntrustedConflict(case) = outcome && seen.len() == 1 {
+                let (profile, problem) = match case {
+                    0 => (None, generation_problem("run_scope_changed").to_string()),
+                    1 => (Some("other"), generation_problem("run_scope_changed").to_string()),
+                    2 => (Some("deepseek-api-v1"), generation_problem("review_conflict").to_string()),
+                    3 => (Some("deepseek-api-v1"), "{\"code\":\"run_scope_changed\"}".into()),
+                    _ => (Some("deepseek-api-v1"), format!("{}{}", generation_problem("run_scope_changed"), " ".repeat(300_001))),
+                };
+                let mut response = (StatusCode::CONFLICT, [("content-type", "application/problem+json")], problem).into_response();
+                if let Some(profile) = profile {
+                    response.headers_mut().insert("x-tsz-entry-assistant-profile", profile.parse().unwrap());
+                }
+                return response;
             }
             let example_error=match outcome {
                 FakeOutcome::UnknownGeneration => "result_unknown",
                 FakeOutcome::InputLimit => "entry_assistant_input_limit",
+                FakeOutcome::BudgetExhausted => "entry_assistant_budget_exhausted",
                 _ => "",
             };
             let done=failure || previous>0 || !example_error.is_empty();
@@ -683,6 +704,47 @@ async fn assistant_input_limit_cannot_start_another_run_after_draft_edit(pool: P
 }
 
 #[sqlx::test]
+async fn assistant_budget_exhaustion_preserves_run_and_refuses_retry(pool: PgPool) {
+    let actor = admin(&pool, GRANTS).await;
+    let mut state = AppState::for_test(pool.clone());
+    let (calls, server) = fake_agent(&mut state, FakeOutcome::BudgetExhausted).await;
+    let entry = create(&state, actor).await;
+    let id = start_job(&state, actor, &entry).await;
+    assert!(run_once(&state).await.unwrap());
+    let (status, error) = task_request(
+        &state,
+        actor,
+        &entry,
+        &format!("/assistant-tasks/{id}/retry"),
+        "POST",
+        json!({"request_id":Uuid::now_v7(),"base_revision":entry["revision"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    let (_, latest) = task_request(
+        &state,
+        actor,
+        &entry,
+        "/assistant-tasks/latest",
+        "GET",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        latest["task"]["issues"][0]["field"], "assistant_budget_exhausted",
+        "{latest}"
+    );
+    let stored: (Uuid, bool) = sqlx::query_as("SELECT run_id,agent_result IS NOT NULL FROM lexicon_next.entry_assistant_tasks WHERE id=$1")
+        .bind(id).fetch_one(&pool).await.unwrap();
+    assert!(!run_once(&state).await.unwrap());
+    let requests = calls.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(json!(stored.0), requests[0]["scope"]["run_id"]);
+    assert!(stored.1);
+    server.abort();
+}
+
+#[sqlx::test]
 async fn assistant_unknown_result_cannot_restart_same_paid_input(pool: PgPool) {
     let actor = admin(&pool, GRANTS).await;
     let mut state = AppState::for_test(pool);
@@ -723,6 +785,52 @@ async fn assistant_unknown_result_cannot_restart_same_paid_input(pool: PgPool) {
     assert_eq!(status, StatusCode::CONFLICT, "{error}");
     assert_eq!(calls.lock().unwrap().len(), 1);
     server.abort();
+}
+
+#[sqlx::test]
+async fn assistant_untrusted_conflict_can_only_retry_the_original_run(pool: PgPool) {
+    let actor = admin(&pool, GRANTS).await;
+    for case in 0..5 {
+        let mut state = AppState::for_test(pool.clone());
+        let (calls, server) = fake_agent(&mut state, FakeOutcome::UntrustedConflict(case)).await;
+        let entry = create(&state, actor).await;
+        let id = start_job(&state, actor, &entry).await;
+        assert!(run_once(&state).await.unwrap());
+        let (_, latest) = task_request(
+            &state,
+            actor,
+            &entry,
+            "/assistant-tasks/latest",
+            "GET",
+            Value::Null,
+        )
+        .await;
+        assert_eq!(latest["task"]["status"], "failed", "case {case}: {latest}");
+        let (status, receipt) = task_request(
+            &state,
+            actor,
+            &entry,
+            &format!("/assistant-tasks/{id}/retry"),
+            "POST",
+            json!({"request_id":Uuid::now_v7(),"base_revision":entry["revision"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "case {case}: {receipt}");
+        assert!(run_once(&state).await.unwrap());
+        {
+            let requests = calls.lock().unwrap();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[0], requests[1]);
+        }
+        sqlx::query(
+            "UPDATE lexicon_next.entry_assistant_tasks SET next_run_at='infinity' WHERE id=$1",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        server.abort();
+    }
 }
 
 #[sqlx::test]

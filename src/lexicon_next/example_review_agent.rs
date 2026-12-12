@@ -10,6 +10,8 @@ use std::{collections::BTreeMap, time::Duration};
 use uuid::Uuid;
 
 pub(super) const BATCH_SIZE: usize = 12;
+pub(super) const STATUS_BATCH_SIZE: usize = 256;
+pub(super) const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 // Leave headroom in the 64 KiB Agent request budget for the review instruction.
 pub(super) const BATCH_BODY_LIMIT: usize = 60 * 1024;
 const BATCH_HEADER: &str = "x-tsz-review-batch";
@@ -83,7 +85,7 @@ struct Response {
     items: Vec<Outcome>,
 }
 
-fn unavailable() -> AppError {
+pub(super) fn unavailable() -> AppError {
     AppError::unavailable(
         ErrorCode::ServiceUnavailable,
         "例句语义检查未完成，请重新检查",
@@ -107,7 +109,7 @@ pub(super) async fn statuses(
     let agent = state.vocabulary_agent.as_ref().ok_or_else(unavailable)?;
     let load = async {
         let mut results = BTreeMap::new();
-        for chunk in keys.chunks(256) {
+        for chunk in keys.chunks(STATUS_BATCH_SIZE) {
             let request = agent
                 .client
                 .post(format!(
@@ -149,7 +151,7 @@ pub(super) async fn statuses(
         }
         Ok(results)
     };
-    tokio::time::timeout(Duration::from_secs(10), load)
+    tokio::time::timeout(STATUS_TIMEOUT, load)
         .await
         .map_err(|_| unavailable())?
 }
