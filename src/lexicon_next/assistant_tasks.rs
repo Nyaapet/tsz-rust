@@ -3,7 +3,7 @@ use super::{
     assistant_audio::{self, AudioPlan},
     assistant_contract::{
         EntryAssistantIssue, EntryAssistantLatest, EntryAssistantLocale, EntryAssistantRetry,
-        EntryAssistantStart, EntryAssistantStatus, EntryAssistantTask,
+        EntryAssistantStage, EntryAssistantStart, EntryAssistantStatus, EntryAssistantTask,
     },
     assistant_draft::{self, Basis},
     generation, language,
@@ -28,7 +28,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use std::{sync::Arc, time::Duration};
 use uuid::Uuid;
 
-const MODEL: &str = super::example_review_agent::MODEL;
+use super::example_review_agent::PROFILE;
 const MAX_ADVANCES: i32 = 32;
 
 fn unavailable() -> AppError {
@@ -154,8 +154,20 @@ async fn basis(
 }
 
 macro_rules! task_view {
-    ($suffix:literal) => { concat!("SELECT jsonb_build_object('task_id',id,'entry_id',entry_id,'base_revision',base_revision,'target_locale',target_locale,
-    'medium_locale',medium_locale,'status',status,'stage',stage,'audio_ready',audio_ready,'audio_total',audio_total,'issues',issues) FROM lexicon_next.entry_assistant_tasks", $suffix) };
+    // The active-task poll does not need to transfer the saved draft snapshot.
+    (snapshot $suffix:literal) => { task_view!(",CASE WHEN status IN ('ready','needs_review','needs_attention') THEN basis ELSE 'null'::jsonb END AS basis,preview_token,model", $suffix) };
+    ($suffix:literal) => { task_view!("", $suffix) };
+    ($extra:literal, $suffix:literal) => { concat!("SELECT jsonb_build_object('task_id',id,'entry_id',entry_id,'base_revision',base_revision,'target_locale',target_locale,
+    'medium_locale',medium_locale,'status',status,'stage',stage,'audio_ready',audio_ready,'audio_total',audio_total,'issues',issues) AS view", $extra,
+    " FROM lexicon_next.entry_assistant_tasks", $suffix) };
+}
+
+#[derive(sqlx::FromRow)]
+struct TaskSnapshot {
+    view: Value,
+    basis: Value,
+    preview_token: Option<String>,
+    model: String,
 }
 
 fn from<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, AppError> {
@@ -173,6 +185,15 @@ async fn task(conn: &mut PgConnection, id: Uuid) -> Result<EntryAssistantTask, A
         .map_err(AppError::internal)?
         .ok_or_else(unknown)?;
     from(row)
+}
+
+async fn task_snapshot(conn: &mut PgConnection, id: Uuid) -> Result<TaskSnapshot, AppError> {
+    sqlx::query_as::<_, TaskSnapshot>(task_view!(snapshot " WHERE id=$1"))
+        .bind(id)
+        .fetch_optional(conn)
+        .await
+        .map_err(AppError::internal)?
+        .ok_or_else(unknown)
 }
 
 async fn replay(
@@ -209,8 +230,8 @@ async fn record(
 async fn active(
     conn: &mut PgConnection,
     entry: Uuid,
-) -> Result<Option<(Uuid, Uuid, i64, String)>, AppError> {
-    sqlx::query_as("SELECT id,actor_id,base_revision,target_locale FROM lexicon_next.entry_assistant_tasks WHERE entry_id=$1 AND status IN ('queued','running')")
+) -> Result<Option<(Uuid, Uuid, i64, String, String)>, AppError> {
+    sqlx::query_as("SELECT id,actor_id,base_revision,target_locale,model FROM lexicon_next.entry_assistant_tasks WHERE entry_id=$1 AND status IN ('queued','running')")
         .bind(entry).fetch_optional(conn).await.map_err(AppError::internal)
 }
 
@@ -241,7 +262,7 @@ pub async fn start(
         input.medium_locale
     ]);
     if let Some(id) = replay(&mut tx, auth.subject, input.request_id, &payload).await? {
-        let view = task(&mut tx, id).await?;
+        let view = task_snapshot(&mut tx, id).await?;
         tx.commit().await.map_err(AppError::internal)?;
         return Ok(Json(
             check_ready_view(&state, &auth, run.as_deref(), view).await?,
@@ -255,8 +276,23 @@ pub async fn start(
         &access,
     )
     .await?;
-    let id = if let Some((id, actor, revision, selected)) = active(&mut tx, entry).await? {
-        if actor != auth.subject || revision != input.base_revision || selected != target {
+    // Only release incompatible work that no worker currently owns. An existing
+    // request ID was handled above and still refers to its original task.
+    let stale = issue(
+        entry,
+        "assistant_configuration_conflict",
+        "任务使用旧版配置，草稿已保留，请新建任务",
+    );
+    sqlx::query("UPDATE lexicon_next.entry_assistant_tasks SET status='conflict',issues=$3,lease_id=NULL,lease_until=NULL
+        WHERE entry_id=$1 AND model<>$2 AND status IN ('queued','running')
+        AND (lease_until IS NULL OR lease_until<=clock_timestamp())")
+        .bind(entry).bind(PROFILE).bind(to([stale])?).execute(&mut *tx).await.map_err(AppError::internal)?;
+    let id = if let Some((id, actor, revision, selected, profile)) = active(&mut tx, entry).await? {
+        if actor != auth.subject
+            || revision != input.base_revision
+            || selected != target
+            || profile != PROFILE
+        {
             return Err(conflict());
         }
         id
@@ -265,7 +301,7 @@ pub async fn start(
         sqlx::query("INSERT INTO lexicon_next.entry_assistant_tasks(id,entry_id,actor_id,security_version,session_id,base_revision,target_locale,medium_locale,model,test_run,status,stage,basis,run_id)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'queued','generate',$11,$12)")
             .bind(id).bind(entry).bind(auth.subject).bind(auth.security_version).bind(auth.session_id).bind(input.base_revision).bind(target).bind(&input.medium_locale)
-            .bind(MODEL).bind(run).bind(to(basis)?).bind(Uuid::now_v7()).execute(&mut *tx).await.map_err(AppError::internal)?;
+            .bind(PROFILE).bind(run).bind(to(basis)?).bind(Uuid::now_v7()).execute(&mut *tx).await.map_err(AppError::internal)?;
         id
     };
     record(&mut tx, auth.subject, input.request_id, id, &payload).await?;
@@ -297,16 +333,15 @@ pub async fn latest(
     let mut conn = state.pool.acquire().await.map_err(AppError::internal)?;
     let registered = test_resources::entry_run(&mut conn, entry).await?;
     test_resources::require_same_run(run.as_deref(), registered.as_deref())?;
-    let row = sqlx::query_scalar::<_, Value>(task_view!(
+    let row = sqlx::query_as::<_, TaskSnapshot>(task_view!(snapshot
         " WHERE entry_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1"
     ))
     .bind(entry)
     .fetch_optional(&mut *conn)
     .await
     .map_err(AppError::internal)?;
-    let view: Option<EntryAssistantTask> = row.map(from).transpose()?;
     drop(conn);
-    let task = match view {
+    let task = match row {
         Some(view) => Some(check_ready_view(&state, &auth, run.as_deref(), view).await?),
         None => None,
     };
@@ -317,32 +352,89 @@ async fn check_ready_view(
     state: &AppState,
     auth: &AdminAuth,
     run: Option<&str>,
-    mut view: EntryAssistantTask,
+    snapshot: TaskSnapshot,
 ) -> Result<EntryAssistantTask, AppError> {
-    if matches!(view.status, EntryAssistantStatus::Ready) {
-        let (saved, token): (Value, Option<String>) = sqlx::query_as(
-            "SELECT basis,preview_token FROM lexicon_next.entry_assistant_tasks WHERE id=$1",
+    let TaskSnapshot {
+        view,
+        basis,
+        preview_token,
+        model: profile,
+    } = snapshot;
+    let mut view: EntryAssistantTask = from(view)?;
+    let review_attention = matches!(view.stage, EntryAssistantStage::PublicationCheck)
+        && matches!(view.status, EntryAssistantStatus::NeedsAttention)
+        && view
+            .issues
+            .iter()
+            .any(|issue| review_attention_field(&issue.field));
+    if !review_attention
+        && !matches!(
+            view.status,
+            EntryAssistantStatus::Ready | EntryAssistantStatus::NeedsReview
         )
-        .bind(view.task_id)
-        .fetch_one(&state.pool)
-        .await
-        .map_err(AppError::internal)?;
-        let saved: Basis = from(saved)?;
-        // Recompute read-only so shared edits or missing assets invalidate readiness.
+    {
+        return Ok(view);
+    }
+    let saved: Basis = from(basis)?;
+    let mut read_confirmations = matches!(view.status, EntryAssistantStatus::NeedsReview);
+    if !read_confirmations
+        && (profile == PROFILE
+            || !review_attention && matches!(view.status, EntryAssistantStatus::Ready))
+    {
         match check(state, auth, &saved, run, true).await {
+            Ok(current) if review_attention => {
+                // Recovery can change the evidence without changing the task row. Do not wake the worker.
+                if current.can_publish {
+                    view.status = EntryAssistantStatus::Ready;
+                } else if only_confirmations(&current) {
+                    view.status = EntryAssistantStatus::NeedsReview;
+                }
+                view.issues = from(to(current.issues)?)?;
+                return Ok(view);
+            }
             Ok(current)
                 if current.can_publish
-                    && token.as_deref() == Some(current.preview_token.as_str()) => {}
-            _ => {
-                view.status = EntryAssistantStatus::NeedsAttention;
-                view.issues = vec![issue(
-                    view.entry_id,
-                    "assistant_readiness_stale",
-                    "保存内容或发布条件已变化，请重新检查任务",
-                )];
+                    && preview_token.as_deref() == Some(current.preview_token.as_str()) =>
+            {
+                return Ok(view);
             }
+            Err(error) if review_attention && error.status_code() == StatusCode::FORBIDDEN => {
+                // Editors can confirm the recovered result even if they cannot publish it.
+                read_confirmations = true;
+            }
+            _ => {}
         }
     }
+    if profile == PROFILE
+        && read_confirmations
+        && let Ok(issues) = super::review_items::confirmable(
+            state,
+            auth,
+            saved.entry.id,
+            saved.entry.revision,
+            saved.lifecycle,
+            &headers(run)?,
+        )
+        .await
+        && !issues.is_empty()
+    {
+        view.status = EntryAssistantStatus::NeedsReview;
+        view.issues = from(to(issues)?)?;
+        return Ok(view);
+    }
+    view.status = EntryAssistantStatus::NeedsAttention;
+    let (field, message) = if profile != PROFILE {
+        (
+            "assistant_configuration_conflict",
+            "旧任务待确认状态已过期，请在当前草稿执行发布检查",
+        )
+    } else {
+        (
+            "assistant_readiness_stale",
+            "保存内容或发布条件已变化，请重新检查任务",
+        )
+    };
+    view.issues = vec![issue(view.entry_id, field, message)];
     Ok(view)
 }
 
@@ -363,7 +455,20 @@ pub async fn retry(
     let (_, run) = test_resources::scoped_write(&state, &headers, auth.subject)?;
     let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
     let access = bind_entry(&mut tx, &auth, entry, run.as_deref()).await?;
-    let (actor, status, medium, prior, has_plan, stage, can_resume_generation): (
+    let (
+        actor,
+        status,
+        medium,
+        prior,
+        has_plan,
+        stage,
+        can_resume_generation,
+        profile,
+        config_conflict,
+        input_limit,
+        result_unknown,
+        budget_exhausted,
+    ): (
         Uuid,
         String,
         String,
@@ -371,9 +476,21 @@ pub async fn retry(
         bool,
         String,
         bool,
+        String,
+        bool,
+        bool,
+        bool,
+        bool,
     ) = sqlx::query_as(
         "SELECT actor_id,status,medium_locale,basis,save_plan IS NOT NULL,stage,
-        agent_request IS NOT NULL AND NOT COALESCE((agent_result->>'done')::boolean,false)
+        agent_request IS NOT NULL AND NOT COALESCE((agent_result->>'done')::boolean,false),model,
+        issues @> '[{\"field\":\"assistant_configuration_conflict\"}]'::jsonb,
+        (issues @> '[{\"field\":\"assistant_input_limit\"}]'::jsonb OR
+         COALESCE((agent_result->'steps') @> '[{\"error\":\"entry_assistant_input_limit\"}]'::jsonb, false)),
+        (issues @> '[{\"field\":\"assistant_usage_unknown\"}]'::jsonb OR
+         COALESCE((agent_result->'steps') @> '[{\"error\":\"result_unknown\"}]'::jsonb, false)),
+         (issues @> '[{\"field\":\"assistant_budget_exhausted\"}]'::jsonb OR
+          COALESCE((agent_result->>'done')::boolean AND (agent_result->'steps') @> '[{\"error\":\"entry_assistant_budget_exhausted\"}]'::jsonb, false))
         FROM lexicon_next.entry_assistant_tasks WHERE entry_id=$1 AND id=$2 FOR UPDATE",
     )
     .bind(entry)
@@ -390,11 +507,14 @@ pub async fn retry(
     }
     let payload = json!(["retry", entry, id, input.base_revision]);
     if let Some(receipt) = replay(&mut tx, actor, input.request_id, &payload).await? {
-        let view = task(&mut tx, receipt).await?;
+        let view = task_snapshot(&mut tx, receipt).await?;
         tx.commit().await.map_err(AppError::internal)?;
         return Ok(Json(
             check_ready_view(&state, &auth, run.as_deref(), view).await?,
         ));
+    }
+    if profile != PROFILE || config_conflict {
+        return Err(conflict());
     }
     let latest: Uuid = sqlx::query_scalar("SELECT id FROM lexicon_next.entry_assistant_tasks WHERE entry_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1")
         .bind(entry).fetch_one(&mut *tx).await.map_err(AppError::internal)?;
@@ -419,6 +539,35 @@ pub async fn retry(
         && prior.lifecycle == basis.lifecycle
         && prior.entry.owner_id == basis.entry.owner_id
         && revisions(&prior) == revisions(&basis);
+    let resume_original = status == "failed"
+        && stage == "generate"
+        && unchanged
+        && can_resume_generation
+        && !result_unknown;
+    // The saved envelope is evidence that a request may have been dispatched,
+    // even when no upstream result arrived. Never replace an unresolved run.
+    if stage == "generate" && (result_unknown || (can_resume_generation && !resume_original)) {
+        return Err(AppError::conflict(
+            ErrorCode::RevisionConflict,
+            None,
+            "原模型调用结果尚未确认，不能开启新的付费运行，请核对原调用回执",
+        ));
+    }
+    // A different draft is not proof that the failed stage now fits the model budget.
+    if input_limit {
+        return Err(AppError::conflict(
+            ErrorCode::RevisionConflict,
+            None,
+            "原任务因模型输入超限停止，请缩减相关内容后明确发起新任务",
+        ));
+    }
+    if budget_exhausted {
+        return Err(AppError::conflict(
+            ErrorCode::RevisionConflict,
+            None,
+            "原任务的模型调用预算已耗尽，不能通过重试重置预算，请明确发起新任务",
+        ));
+    }
     if post_save {
         sqlx::query("UPDATE lexicon_next.entry_assistant_tasks SET status='queued',stage='audio',basis=$2,base_revision=$3,
             security_version=$4,session_id=$5,issues='[]',preview_token=NULL,save_plan=NULL,
@@ -432,7 +581,7 @@ pub async fn retry(
         sqlx::query("UPDATE lexicon_next.entry_assistant_tasks SET status='queued',stage='save',security_version=$2,session_id=$3,issues='[]',
             next_run_at=clock_timestamp(),lease_id=NULL,lease_until=NULL WHERE id=$1")
             .bind(id).bind(auth.security_version).bind(auth.session_id).execute(&mut *tx).await.map_err(AppError::internal)?;
-    } else if status == "failed" && stage == "generate" && unchanged && can_resume_generation {
+    } else if resume_original {
         // An unacknowledged advance may have saved its candidates upstream.
         sqlx::query("UPDATE lexicon_next.entry_assistant_tasks SET status='queued',security_version=$2,session_id=$3,
             generated_calls=0,issues='[]',next_run_at=clock_timestamp(),lease_id=NULL,lease_until=NULL WHERE id=$1")
@@ -643,6 +792,25 @@ async fn check(
     Ok(preview)
 }
 
+fn review_attention_field(field: &str) -> bool {
+    matches!(
+        field,
+        "sentence_review_unknown"
+            | "sentence_review_failed"
+            | "sentence_review_input_limit"
+            | "sentence_review_recoverable"
+            | "sentence_review_status_unavailable"
+    )
+}
+
+fn only_confirmations(preview: &NextPublicationPreview) -> bool {
+    !preview.issues.is_empty()
+        && preview
+            .issues
+            .iter()
+            .all(|issue| issue.review_item_id.is_some() && issue.content_version.is_some())
+}
+
 async fn publication_step(
     state: &AppState,
     auth: &AdminAuth,
@@ -658,6 +826,18 @@ async fn publication_step(
     let preview = check(state, auth, saved, job.test_run.as_deref(), poll).await?;
     let status = if preview.can_publish && preview.issues.is_empty() {
         "ready"
+    } else if preview
+        .issues
+        .iter()
+        .any(|issue| issue.field == "sentence_review_queued")
+    {
+        "running"
+    } else if preview
+        .issues
+        .iter()
+        .any(|issue| review_attention_field(&issue.field))
+    {
+        "needs_attention"
     } else if preview.issues.iter().any(|issue| {
         matches!(
             issue.field.as_str(),
@@ -665,12 +845,7 @@ async fn publication_step(
         )
     }) {
         "running"
-    } else if !preview.issues.is_empty()
-        && preview
-            .issues
-            .iter()
-            .all(|issue| issue.review_item_id.is_some() && issue.content_version.is_some())
-    {
+    } else if only_confirmations(&preview) {
         "needs_review"
     } else {
         "needs_attention"
@@ -721,8 +896,12 @@ fn issue(entry: Uuid, field: &str, message: &str) -> EntryAssistantIssue {
 }
 
 async fn work(state: &AppState, job: &Claim) -> Result<(), AppError> {
-    if job.model != MODEL {
-        return Err(unavailable());
+    if job.model != PROFILE {
+        return Err(AppError::conflict(
+            ErrorCode::IdempotencyConflict,
+            None,
+            "旧模型配置已停止",
+        ));
     }
     let auth = AdminAuth {
         subject: job.actor_id,
@@ -809,7 +988,17 @@ async fn work(state: &AppState, job: &Claim) -> Result<(), AppError> {
         wire.clone()
     } else {
         let request = generation::assistant_request(state, &auth, job.entry_id, &input).await?;
-        serde_json::from_str(&request).map_err(AppError::internal)?
+        let mut wire: Value = serde_json::from_str(&request).map_err(AppError::internal)?;
+        let hints = assistant_draft::example_sense_hints(
+            &saved,
+            job.actor_id,
+            &job.target_locale,
+            &job.medium_locale,
+        );
+        if !hints.is_empty() {
+            wire["scope"]["example_sense_hints"] = json!(hints);
+        }
+        wire
     };
     // Persist the exact upstream envelope before any external call, and renew the
     // lease for more than the bounded upstream request timeout.
@@ -863,11 +1052,43 @@ async fn work(state: &AppState, job: &Claim) -> Result<(), AppError> {
         None
     };
     let issues = if failed {
-        vec![issue(
-            job.entry_id,
-            "assistant_generation_failed",
-            "部分生成步骤失败，未写入草稿，请重试",
-        )]
+        if result
+            .steps
+            .iter()
+            .any(|step| step.error == "result_unknown")
+        {
+            vec![issue(
+                job.entry_id,
+                "assistant_usage_unknown",
+                "模型调用结果待结算，未重新付费生成",
+            )]
+        } else if result
+            .steps
+            .iter()
+            .any(|step| step.error == "entry_assistant_input_limit")
+        {
+            vec![issue(
+                job.entry_id,
+                "assistant_input_limit",
+                "生成所需的词义或例句超过输入上限，请缩减本词条的上下文后重新开始",
+            )]
+        } else if result
+            .steps
+            .iter()
+            .any(|step| step.error == "entry_assistant_budget_exhausted")
+        {
+            vec![issue(
+                job.entry_id,
+                "assistant_budget_exhausted",
+                "原任务的模型调用预算已耗尽，草稿已保留",
+            )]
+        } else {
+            vec![issue(
+                job.entry_id,
+                "assistant_generation_failed",
+                "部分生成步骤失败，未写入草稿",
+            )]
+        }
     } else {
         vec![]
     };
@@ -895,15 +1116,18 @@ pub async fn run_once(state: &AppState) -> Result<bool, AppError> {
                 .bind(job.id).bind(job.lease_id).execute(&state.pool).await.map_err(AppError::internal)?;
             return Ok(true);
         }
-        let agent_scope_changed =
-            job.stage == "generate" && error.code() == ErrorCode::IdempotencyConflict;
+        let agent_scope_changed = job.model != PROFILE
+            || (job.stage == "generate" && error.code() == ErrorCode::IdempotencyConflict);
         let stale = agent_scope_changed
             || matches!(
                 error.code(),
                 ErrorCode::RevisionConflict | ErrorCode::EntryArchived
             );
         let (field, message) = if agent_scope_changed {
-            ("assistant_conflict", "生成服务的任务范围已变化，请重新生成")
+            (
+                "assistant_configuration_conflict",
+                "生成服务配置或任务范围已变化，草稿已保留，请新建任务",
+            )
         } else if stale {
             (
                 "assistant_conflict",

@@ -47,14 +47,22 @@ pub(crate) async fn lock_run(
 ) -> Result<(), AppError> {
     sqlx::query("INSERT INTO lexicon_next.test_resource_runs(run_id,actor_id) VALUES ($1,$2) ON CONFLICT DO NOTHING")
         .bind(run).bind(actor).execute(&mut *conn).await.map_err(AppError::internal)?;
-    let (owner, purge): (Uuid, Option<Uuid>) = sqlx::query_as(
+    lock_registered_run(conn, actor, run).await
+}
+
+pub(crate) async fn lock_registered_run(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    run: &str,
+) -> Result<(), AppError> {
+    let batch: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
         "SELECT actor_id,purge_request_id FROM lexicon_next.test_resource_runs WHERE run_id=$1 FOR SHARE",
     )
     .bind(run)
-    .fetch_one(conn)
+    .fetch_optional(conn)
     .await
     .map_err(AppError::internal)?;
-    if owner != actor || purge.is_some() {
+    if batch != Some((actor, None)) {
         return Err(scope_conflict());
     }
     Ok(())

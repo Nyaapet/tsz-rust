@@ -112,6 +112,36 @@ fn untranslated<'a>(
         .collect()
 }
 
+/// Associate the exact untranslated sentence order with the Agent's existing sense indexes.
+pub(super) fn example_sense_hints(
+    basis: &Basis,
+    actor: Uuid,
+    target: &str,
+    medium: &str,
+) -> Vec<Value> {
+    let entry = &basis.entry;
+    let senses = origins(entry, medium);
+    let linked: std::collections::HashMap<_, _> = entry
+        .draft
+        .senses
+        .iter()
+        .map(|sense| (sense.id, &sense.sentence_ids))
+        .collect();
+    untranslated(entry, actor, target, medium)
+        .iter()
+        .enumerate()
+        .filter_map(|(example, (sentence, _))| {
+            let indexes: Vec<_> = senses
+                .iter()
+                .enumerate()
+                .filter(|(_, (id, _))| linked[id].iter().flatten().any(|id| *id == sentence.id))
+                .map(|(index, _)| index)
+                .collect();
+            (!indexes.is_empty()).then(|| json!({"example":example,"senses":indexes}))
+        })
+        .collect()
+}
+
 pub(super) fn input(
     basis: &Basis,
     actor: Uuid,
