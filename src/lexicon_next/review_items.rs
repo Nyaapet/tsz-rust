@@ -332,6 +332,7 @@ pub(super) struct ReviewDiagnostic {
     key: String,
     version: String,
     issue: NextPublicationIssue,
+    other_window_members: Vec<(String, String)>,
 }
 
 impl Check {
@@ -340,6 +341,7 @@ impl Check {
             key: self.key.clone(),
             version: self.version.clone(),
             issue: self.issue(field, message),
+            other_window_members: Vec::new(),
         }
     }
 }
@@ -515,11 +517,17 @@ pub(super) async fn poll(
                 diagnostic(check, &item.review_key, known.get(&item.review_key)?)
             })),
             Err(_) => {
-                if let Some(check) = window.iter().find(|check| project(check).is_some()) {
-                    issues.push(check.diagnostic(
+                let mut requested = window.iter().filter(|check| project(check).is_some());
+                if let Some(first) = requested.next() {
+                    let mut issue = first.diagnostic(
                         "sentence_review_status_unavailable",
                         "部分例句复核状态未能刷新，请稍后重试",
-                    ));
+                    );
+                    // The warning belongs to the window, even if its display anchor changes.
+                    issue.other_window_members = requested
+                        .map(|check| (check.key.clone(), check.version.clone()))
+                        .collect();
+                    issues.push(issue);
                 }
             }
         }
@@ -532,22 +540,36 @@ pub(super) fn current_issues(
     pending: &[Check],
     precise: bool,
 ) -> Vec<NextPublicationIssue> {
+    if issues.is_empty() {
+        return Vec::new();
+    }
+    let pending: BTreeMap<_, _> = pending
+        .iter()
+        .map(|check| (check.key.as_str(), check))
+        .collect();
+    let matching = |key: &str, version: &str| {
+        pending
+            .get(key)
+            .copied()
+            .filter(|check| check.version == version)
+    };
     issues
         .into_iter()
-        .filter(|item| {
-            pending
+        .filter_map(|item| {
+            if matching(&item.key, &item.version).is_some() {
+                return Some(item.issue);
+            }
+            let anchor = item
+                .other_window_members
                 .iter()
-                .any(|check| check.key == item.key && check.version == item.version)
+                .find_map(|(key, version)| matching(key, version))?;
+            Some(anchor.issue(&item.issue.field, &item.issue.message))
         })
-        .map(|item| {
+        .map(|issue| {
             if precise {
-                item.issue
+                issue
             } else {
-                NextPublicationIssue::new(
-                    item.issue.node_id,
-                    &item.issue.field,
-                    &item.issue.message,
-                )
+                NextPublicationIssue::new(issue.node_id, &issue.field, &issue.message)
             }
         })
         .collect()
@@ -1127,6 +1149,36 @@ mod batch_tests {
         );
         assert_eq!(issues[1].key, pending[256].key);
         assert_eq!(issues[1].issue.field, "sentence_review_status_unavailable");
+        assert_eq!(writes.load(Ordering::SeqCst), 0);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn failed_window_stays_visible_while_any_member_matches_current_version() {
+        let split = example_review_agent::STATUS_BATCH_SIZE;
+        let (state, server, writes) = with_failed_status_window(Vec::new()).await;
+        for changed in 0..=2 {
+            let mut pending: Vec<_> = (0..split + 2)
+                .map(|index| check(format!("translation {index}")))
+                .collect();
+            for check in &mut pending[split..] {
+                check.variant = Uuid::now_v7();
+            }
+            let issues = poll(&state, &pending, None).await;
+            // The status read failed for both items. A shared example can change
+            // before the next prepare reloads these pending checks.
+            for check in &mut pending[split..split + changed] {
+                check.version = "edited after read".into();
+            }
+            let visible = current_issues(issues, &pending, true);
+            if changed == 2 {
+                assert!(visible.is_empty(), "no old item still matches");
+            } else {
+                assert_eq!(visible.len(), 1, "one warning per failed window");
+                assert_eq!(visible[0].field, "sentence_review_status_unavailable");
+                assert_eq!(visible[0].node_id, pending[split + changed].variant);
+            }
+        }
         assert_eq!(writes.load(Ordering::SeqCst), 0);
         server.abort();
     }
