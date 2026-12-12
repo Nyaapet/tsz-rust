@@ -469,6 +469,134 @@ async fn assistant_editor_can_read_and_submit_only_current_confirmation_refs(poo
 }
 
 #[sqlx::test]
+async fn assistant_editor_can_read_confirmation_refs_after_recovery(pool: PgPool) {
+    let actor = publisher(&pool).await;
+    let (mut state, calls, server) = semantic_state(&pool, false, None).await;
+    enable_semantic_review(&mut state);
+    state.lexicon_next_entry_assistant_enabled = true;
+    let (path, _, _, _) = review_fixture(&state, &pool, actor).await;
+    let (status, preview) = negotiated(&state, actor, &path, false).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    // A recovery wrote the confirmation evidence, but the task row still has its earlier diagnostic.
+    let pending = json!([{"node_id":Uuid::now_v7(), "field":"sentence_review_recoverable", "message":"retry reference"}]);
+    let task =
+        publication_check_task(&state, &pool, actor, &path, "needs_attention", &pending).await;
+    sqlx::query(
+        "DELETE FROM admin_permission_grants WHERE admin_id=$1 AND permission_key='words.publish'",
+    )
+    .bind(actor)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, latest) = full_call(
+        &state,
+        actor,
+        "GET",
+        &format!("{path}/assistant-tasks/latest"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{latest}");
+    assert_eq!(latest["task"]["task_id"], task);
+    assert_eq!(latest["task"]["status"], "needs_review", "{latest}");
+    let issues = latest["task"]["issues"].as_array().unwrap();
+    assert_eq!(issues.len(), 2, "{latest}");
+    assert!(
+        issues.iter().all(
+            |issue| issue["review_item_id"].is_string() && issue["content_version"].is_string()
+        )
+    );
+    let usage = &issues[0];
+    let path_to_confirm = format!(
+        "{path}/review-items/{}/confirm",
+        usage["review_item_id"].as_str().unwrap()
+    );
+    assert_eq!(full_call(&state, actor, "POST", &path_to_confirm,
+        json!({"request_id":Uuid::now_v7(),"base_revision":3,"content_version":usage["content_version"]})).await.0, StatusCode::OK);
+    assert_eq!(
+        negotiated(&state, actor, &path, false).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    server.abort();
+}
+
+#[sqlx::test]
+async fn assistant_latest_keeps_one_task_snapshot_during_concurrent_retry(pool: PgPool) {
+    let actor = publisher(&pool).await;
+    let (mut state, calls, server) = semantic_state(&pool, false, None).await;
+    enable_semantic_review(&mut state);
+    state.lexicon_next_entry_assistant_enabled = true;
+    let (path, draft, _, _) = review_fixture(&state, &pool, actor).await;
+    let (status, preview) = negotiated(&state, actor, &path, false).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let task_id: Uuid = serde_json::from_value(
+        publication_check_task(
+            &state,
+            &pool,
+            actor,
+            &path,
+            "needs_review",
+            &preview["issues"],
+        )
+        .await,
+    )
+    .unwrap();
+    let (status, changed) = full_call(
+        &state,
+        actor,
+        "PUT",
+        &path,
+        json!({"expected_revision":3,"draft":draft}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    assert_eq!(changed["revision"], 4);
+    // A gate on the view column pauses the SELECT after it has chosen its MVCC snapshot.
+    // The old implementation then runs a second SELECT for the refreshed task's basis.
+    sqlx::raw_sql("ALTER TABLE lexicon_next.entry_assistant_tasks RENAME TO fixture_tasks;
+        CREATE FUNCTION lexicon_next.fixture_task_status(observed text) RETURNS text LANGUAGE plpgsql AS $$
+        BEGIN PERFORM pg_advisory_xact_lock(445510); RETURN observed; END; $$;
+        CREATE VIEW lexicon_next.entry_assistant_tasks AS SELECT id,entry_id,base_revision,target_locale,
+            medium_locale,lexicon_next.fixture_task_status(status) AS status,stage,audio_ready,audio_total,issues,
+            basis,preview_token,model,created_at FROM lexicon_next.fixture_tasks;")
+        .execute(&pool).await.unwrap();
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(445510)")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let latest = tokio::spawn({
+        let state = state.clone();
+        let url = format!("{path}/assistant-tasks/latest");
+        async move { full_call(&state, actor, "GET", &url, Value::Null).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND objid=445510 AND NOT granted)")
+                .fetch_one(&pool).await.unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }).await.unwrap();
+    sqlx::query("UPDATE lexicon_next.fixture_tasks SET base_revision=4,basis=jsonb_set(basis,'{entry,revision}','4') WHERE id=$1")
+        .bind(task_id).execute(&pool).await.unwrap();
+    held.commit().await.unwrap();
+    let (status, observed) = latest.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{observed}");
+    assert_eq!(observed["task"]["base_revision"], 3);
+    assert_eq!(observed["task"]["status"], "needs_attention", "{observed}");
+    assert_eq!(
+        observed["task"]["issues"][0]["field"],
+        "assistant_readiness_stale"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    server.abort();
+}
+
+#[sqlx::test]
 async fn recovery_replay_and_read_only_status_keep_state_without_legacy_fields(pool: PgPool) {
     use std::collections::BTreeMap;
     use std::sync::Mutex;

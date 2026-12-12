@@ -990,7 +990,7 @@ pub async fn preview(
             .as_ref()
             .is_none_or(|initial: &Vec<_>| sentence_versions().eq(initial.iter().copied()));
         if let Some((claim, _, mut checks)) = evaluation.take() {
-            let write_error = checks.write_error.take();
+            let after_save_error = checks.after_save_error.take();
             let saved =
                 review_items::save(&mut tx, id, claim, &prepared.pending_reviews, checks).await?;
             tx.commit().await.map_err(AppError::internal)?;
@@ -1001,7 +1001,7 @@ pub async fn preview(
             {
                 return Err(conflict("词条或例句版本已变化，请重新加载并检查发布"));
             }
-            if let Some(error) = write_error {
+            if let Some(error) = after_save_error {
                 return Err(error);
             }
             continue;
@@ -1016,9 +1016,8 @@ pub async fn preview(
             crate::test_resources::require_same_run(run.as_deref(), registered.as_deref())?;
             tx.commit().await.map_err(AppError::internal)?;
             polled = true;
-            review_issues = review_items::poll(&state, &prepared.pending_reviews, run.as_deref())
-                .await
-                .unwrap_or_default();
+            review_issues =
+                review_items::poll(&state, &prepared.pending_reviews, run.as_deref()).await;
             continue;
         }
         let mut visible = review_items::current_issues(

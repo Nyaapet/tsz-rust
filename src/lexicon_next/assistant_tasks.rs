@@ -154,8 +154,20 @@ async fn basis(
 }
 
 macro_rules! task_view {
-    ($suffix:literal) => { concat!("SELECT jsonb_build_object('task_id',id,'entry_id',entry_id,'base_revision',base_revision,'target_locale',target_locale,
-    'medium_locale',medium_locale,'status',status,'stage',stage,'audio_ready',audio_ready,'audio_total',audio_total,'issues',issues) FROM lexicon_next.entry_assistant_tasks", $suffix) };
+    // The active-task poll does not need to transfer the saved draft snapshot.
+    (snapshot $suffix:literal) => { task_view!(",CASE WHEN status IN ('ready','needs_review','needs_attention') THEN basis ELSE 'null'::jsonb END AS basis,preview_token,model", $suffix) };
+    ($suffix:literal) => { task_view!("", $suffix) };
+    ($extra:literal, $suffix:literal) => { concat!("SELECT jsonb_build_object('task_id',id,'entry_id',entry_id,'base_revision',base_revision,'target_locale',target_locale,
+    'medium_locale',medium_locale,'status',status,'stage',stage,'audio_ready',audio_ready,'audio_total',audio_total,'issues',issues) AS view", $extra,
+    " FROM lexicon_next.entry_assistant_tasks", $suffix) };
+}
+
+#[derive(sqlx::FromRow)]
+struct TaskSnapshot {
+    view: Value,
+    basis: Value,
+    preview_token: Option<String>,
+    model: String,
 }
 
 fn from<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, AppError> {
@@ -173,6 +185,15 @@ async fn task(conn: &mut PgConnection, id: Uuid) -> Result<EntryAssistantTask, A
         .map_err(AppError::internal)?
         .ok_or_else(unknown)?;
     from(row)
+}
+
+async fn task_snapshot(conn: &mut PgConnection, id: Uuid) -> Result<TaskSnapshot, AppError> {
+    sqlx::query_as::<_, TaskSnapshot>(task_view!(snapshot " WHERE id=$1"))
+        .bind(id)
+        .fetch_optional(conn)
+        .await
+        .map_err(AppError::internal)?
+        .ok_or_else(unknown)
 }
 
 async fn replay(
@@ -241,7 +262,7 @@ pub async fn start(
         input.medium_locale
     ]);
     if let Some(id) = replay(&mut tx, auth.subject, input.request_id, &payload).await? {
-        let view = task(&mut tx, id).await?;
+        let view = task_snapshot(&mut tx, id).await?;
         tx.commit().await.map_err(AppError::internal)?;
         return Ok(Json(
             check_ready_view(&state, &auth, run.as_deref(), view).await?,
@@ -312,16 +333,15 @@ pub async fn latest(
     let mut conn = state.pool.acquire().await.map_err(AppError::internal)?;
     let registered = test_resources::entry_run(&mut conn, entry).await?;
     test_resources::require_same_run(run.as_deref(), registered.as_deref())?;
-    let row = sqlx::query_scalar::<_, Value>(task_view!(
+    let row = sqlx::query_as::<_, TaskSnapshot>(task_view!(snapshot
         " WHERE entry_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1"
     ))
     .bind(entry)
     .fetch_optional(&mut *conn)
     .await
     .map_err(AppError::internal)?;
-    let view: Option<EntryAssistantTask> = row.map(from).transpose()?;
     drop(conn);
-    let task = match view {
+    let task = match row {
         Some(view) => Some(check_ready_view(&state, &auth, run.as_deref(), view).await?),
         None => None,
     };
@@ -332,8 +352,15 @@ async fn check_ready_view(
     state: &AppState,
     auth: &AdminAuth,
     run: Option<&str>,
-    mut view: EntryAssistantTask,
+    snapshot: TaskSnapshot,
 ) -> Result<EntryAssistantTask, AppError> {
+    let TaskSnapshot {
+        view,
+        basis,
+        preview_token,
+        model: profile,
+    } = snapshot;
+    let mut view: EntryAssistantTask = from(view)?;
     let review_attention = matches!(view.stage, EntryAssistantStage::PublicationCheck)
         && matches!(view.status, EntryAssistantStatus::NeedsAttention)
         && view
@@ -348,16 +375,39 @@ async fn check_ready_view(
     {
         return Ok(view);
     }
-    let (saved, token, profile): (Value, Option<String>, String) = sqlx::query_as(
-        "SELECT basis,preview_token,model FROM lexicon_next.entry_assistant_tasks WHERE id=$1",
-    )
-    .bind(view.task_id)
-    .fetch_one(&state.pool)
-    .await
-    .map_err(AppError::internal)?;
-    let saved: Basis = from(saved)?;
-    if profile == PROFILE && matches!(view.status, EntryAssistantStatus::NeedsReview) {
-        if let Ok(issues) = super::review_items::confirmable(
+    let saved: Basis = from(basis)?;
+    let mut read_confirmations = matches!(view.status, EntryAssistantStatus::NeedsReview);
+    if !read_confirmations
+        && (profile == PROFILE
+            || !review_attention && matches!(view.status, EntryAssistantStatus::Ready))
+    {
+        match check(state, auth, &saved, run, true).await {
+            Ok(current) if review_attention => {
+                // Recovery can change the evidence without changing the task row. Do not wake the worker.
+                if current.can_publish {
+                    view.status = EntryAssistantStatus::Ready;
+                } else if only_confirmations(&current) {
+                    view.status = EntryAssistantStatus::NeedsReview;
+                }
+                view.issues = from(to(current.issues)?)?;
+                return Ok(view);
+            }
+            Ok(current)
+                if current.can_publish
+                    && preview_token.as_deref() == Some(current.preview_token.as_str()) =>
+            {
+                return Ok(view);
+            }
+            Err(error) if review_attention && error.status_code() == StatusCode::FORBIDDEN => {
+                // Editors can confirm the recovered result even if they cannot publish it.
+                read_confirmations = true;
+            }
+            _ => {}
+        }
+    }
+    if profile == PROFILE
+        && read_confirmations
+        && let Ok(issues) = super::review_items::confirmable(
             state,
             auth,
             saved.entry.id,
@@ -366,28 +416,11 @@ async fn check_ready_view(
             &headers(run)?,
         )
         .await
-            && !issues.is_empty()
-        {
-            view.issues = from(to(issues)?)?;
-            return Ok(view);
-        }
-    } else if (profile == PROFILE
-        || !review_attention && matches!(view.status, EntryAssistantStatus::Ready))
-        && let Ok(current) = check(state, auth, &saved, run, true).await
+        && !issues.is_empty()
     {
-        if review_attention {
-            // Recovery can change the evidence without changing the task row. Do not wake the worker.
-            if current.can_publish {
-                view.status = EntryAssistantStatus::Ready;
-            } else if only_confirmations(&current) {
-                view.status = EntryAssistantStatus::NeedsReview;
-            }
-            view.issues = from(to(current.issues)?)?;
-            return Ok(view);
-        }
-        if current.can_publish && token.as_deref() == Some(current.preview_token.as_str()) {
-            return Ok(view);
-        }
+        view.status = EntryAssistantStatus::NeedsReview;
+        view.issues = from(to(issues)?)?;
+        return Ok(view);
     }
     view.status = EntryAssistantStatus::NeedsAttention;
     let (field, message) = if profile != PROFILE {
@@ -474,7 +507,7 @@ pub async fn retry(
     }
     let payload = json!(["retry", entry, id, input.base_revision]);
     if let Some(receipt) = replay(&mut tx, actor, input.request_id, &payload).await? {
-        let view = task(&mut tx, receipt).await?;
+        let view = task_snapshot(&mut tx, receipt).await?;
         tx.commit().await.map_err(AppError::internal)?;
         return Ok(Json(
             check_ready_view(&state, &auth, run.as_deref(), view).await?,
@@ -766,6 +799,7 @@ fn review_attention_field(field: &str) -> bool {
             | "sentence_review_failed"
             | "sentence_review_input_limit"
             | "sentence_review_recoverable"
+            | "sentence_review_status_unavailable"
     )
 }
 

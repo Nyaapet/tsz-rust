@@ -348,7 +348,7 @@ impl Check {
 pub(super) struct Evaluation {
     checks: Vec<(Check, Verdict, String)>,
     issues: Vec<ReviewDiagnostic>,
-    pub(super) write_error: Option<AppError>,
+    pub(super) after_save_error: Option<AppError>,
 }
 
 fn review_batch(
@@ -487,19 +487,44 @@ async fn statuses(
     example_review_agent::statuses(state, &keys, test_run).await
 }
 
+async fn window_statuses(
+    state: &AppState,
+    checks: &[Check],
+    test_run: Option<&str>,
+    deadline: tokio::time::Instant,
+) -> Result<BTreeMap<String, Outcome>, AppError> {
+    if tokio::time::Instant::now() >= deadline {
+        return Err(example_review_agent::unavailable());
+    }
+    tokio::time::timeout_at(deadline, statuses(state, checks, test_run))
+        .await
+        .map_err(|_| example_review_agent::unavailable())?
+}
+
 pub(super) async fn poll(
     state: &AppState,
     pending: &[Check],
     test_run: Option<&str>,
-) -> Result<Vec<ReviewDiagnostic>, AppError> {
-    let known = statuses(state, pending, test_run).await?;
-    Ok(pending
-        .iter()
-        .filter_map(|check| {
-            let item = project(check)?;
-            diagnostic(check, &item.review_key, known.get(&item.review_key)?)
-        })
-        .collect())
+) -> Vec<ReviewDiagnostic> {
+    let deadline = tokio::time::Instant::now() + example_review_agent::STATUS_TIMEOUT;
+    let mut issues = Vec::new();
+    for window in pending.chunks(example_review_agent::STATUS_BATCH_SIZE) {
+        match window_statuses(state, window, test_run, deadline).await {
+            Ok(known) => issues.extend(window.iter().filter_map(|check| {
+                let item = project(check)?;
+                diagnostic(check, &item.review_key, known.get(&item.review_key)?)
+            })),
+            Err(_) => {
+                if let Some(check) = window.iter().find(|check| project(check).is_some()) {
+                    issues.push(check.diagnostic(
+                        "sentence_review_status_unavailable",
+                        "部分例句复核状态未能刷新，请稍后重试",
+                    ));
+                }
+            }
+        }
+    }
+    issues
 }
 
 pub(super) fn current_issues(
@@ -538,26 +563,22 @@ async fn next_batch(
     let mut items = Vec::new();
     let mut remaining = pending.into_iter().peekable();
     let deadline = tokio::time::Instant::now() + example_review_agent::STATUS_TIMEOUT;
-    let mut checked = false;
     let mut error = None;
     while remaining.peek().is_some() {
         let window: Vec<_> = remaining
             .by_ref()
             .take(example_review_agent::STATUS_BATCH_SIZE)
             .collect();
-        let mut known =
-            match tokio::time::timeout_at(deadline, statuses(state, &window, test_run)).await {
-                Ok(Ok(known)) => known,
-                Ok(Err(failure)) => {
-                    error = Some(failure);
-                    continue;
-                }
-                Err(_) => {
-                    error = Some(example_review_agent::unavailable());
+        let mut known = match window_statuses(state, &window, test_run, deadline).await {
+            Ok(known) => known,
+            Err(failure) => {
+                error = Some(failure);
+                if tokio::time::Instant::now() >= deadline {
                     break;
                 }
-            };
-        checked = true;
+                continue;
+            }
+        };
         // Only a successful status read can authorize a key missing from its reply.
         for check in window {
             let found = project(&check).and_then(|item| known.remove(&item.review_key));
@@ -591,8 +612,14 @@ async fn next_batch(
             break;
         }
     }
-    if !checked && let Some(error) = error {
-        return Err(error);
+    if items.is_empty()
+        && let Some(error) = error
+    {
+        if evaluation.checks.is_empty() {
+            return Err(error);
+        }
+        // Persist the already validated verdicts, then surface the status failure.
+        evaluation.after_save_error = Some(error);
     }
     Ok((selected, items))
 }
@@ -638,7 +665,7 @@ pub(super) async fn evaluate(
         }
         // The status read independently validated these checks. Save them under
         // the original lease before returning the separate write error.
-        Err(error) if !evaluation.checks.is_empty() => evaluation.write_error = Some(error),
+        Err(error) if !evaluation.checks.is_empty() => evaluation.after_save_error = Some(error),
         Err(error) => return Err(error),
     }
     Ok(evaluation)
@@ -805,6 +832,10 @@ pub async fn confirm(
 #[cfg(test)]
 mod batch_tests {
     use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     fn check(text: String) -> Check {
         Check {
@@ -913,7 +944,7 @@ mod batch_tests {
                 client: reqwest::Client::new(),
             },
         ));
-        assert_eq!(poll(&state, &pending, None).await.unwrap().len(), 4);
+        assert_eq!(poll(&state, &pending, None).await.len(), 4);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         let result = evaluate(&state, pending, None, None).await.unwrap();
         assert_eq!(result.checks.len(), 1);
@@ -982,13 +1013,122 @@ mod batch_tests {
             let result = evaluate(&state, pending, None, None).await.unwrap();
             assert_eq!(result.checks.len(), if write_fails { 1 } else { 13 });
             assert_eq!(
-                result.write_error.map(|error| error.status_code()),
+                result.after_save_error.map(|error| error.status_code()),
                 write_fails.then_some(axum::http::StatusCode::SERVICE_UNAVAILABLE)
             );
             assert_eq!(result.issues[0].issue.field, "sentence_review_queued");
             assert_eq!(status_calls.load(Ordering::SeqCst), 1);
             server.abort();
         }
+    }
+
+    async fn with_failed_status_window(
+        known: Vec<serde_json::Value>,
+    ) -> (AppState, tokio::task::JoinHandle<()>, Arc<AtomicUsize>) {
+        use axum::response::IntoResponse;
+        let writes = Arc::new(AtomicUsize::new(0));
+        let observed = writes.clone();
+        let upstream = axum::Router::new()
+            .route(
+                "/v2/lexicon/entry-assistant/direct/review-status-v2",
+                axum::routing::post(move |Json(body): Json<Value>| {
+                    let known = known.clone();
+                    async move {
+                        if body["keys"].as_array().unwrap().len()
+                            == example_review_agent::STATUS_BATCH_SIZE
+                        {
+                            return (
+                                [("x-tsz-entry-assistant-profile", "deepseek-api-v1")],
+                                Json(json!({"items":known})),
+                            )
+                                .into_response();
+                        }
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response()
+                    }
+                }),
+            )
+            .route(
+                "/v2/lexicon/entry-assistant/direct/review-examples-v2",
+                axum::routing::post(move || {
+                    observed.fetch_add(1, Ordering::SeqCst);
+                    async { axum::http::StatusCode::SERVICE_UNAVAILABLE }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+        let pool = sqlx::PgPool::connect_lazy("postgres://127.0.0.1/unused").unwrap();
+        let mut state = AppState::for_test(pool);
+        state.vocabulary_agent = Some(std::sync::Arc::new(
+            crate::question_bank::worker::AgentConfig {
+                base_url: format!("http://{address}"),
+                outbound_token: "fixture-service-token".repeat(2),
+                client: reqwest::Client::new(),
+            },
+        ));
+        (state, server, writes)
+    }
+
+    #[tokio::test]
+    async fn preview_reports_status_failure_without_authorized_items() {
+        for has_verdict in [false, true] {
+            let pending: Vec<_> = (0..257)
+                .map(|i| check(format!("translation {i}")))
+                .collect();
+            let mut known: Vec<_> = pending[..256].iter().map(|item| json!({
+                "review_key":project(item).unwrap().review_key,"state":"dispatching","attempt_id":Uuid::now_v7(),
+            })).collect();
+            if has_verdict {
+                known[0] = json!({"review_key":known[0]["review_key"],"state":"succeeded",
+                    "attempt_id":Uuid::now_v7(),"verdict":"consistent","reported_model":"deepseek-flash"});
+            }
+            let (state, server, writes) = with_failed_status_window(known).await;
+            let response = evaluate(&state, pending, None, None).await;
+            if has_verdict {
+                let evidence = response.unwrap();
+                assert_eq!(evidence.checks.len(), 1);
+                assert_eq!(
+                    evidence.after_save_error.unwrap().status_code(),
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE
+                );
+            } else {
+                assert_eq!(
+                    response
+                        .err()
+                        .expect("failed status cannot be ordinary waiting")
+                        .status_code(),
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE
+                );
+            }
+            assert_eq!(writes.load(Ordering::SeqCst), 0);
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn readonly_status_keeps_recovery_when_another_window_fails() {
+        let pending: Vec<_> = (0..257)
+            .map(|i| check(format!("translation {i}")))
+            .collect();
+        let key = project(&pending[0]).unwrap().review_key;
+        let attempt = Uuid::now_v7();
+        let (state, server, writes) = with_failed_status_window(vec![json!({
+            "review_key":key,"state":"not_sent","attempt_id":attempt,"reason":"example_review_not_sent","recoverable":true,
+        })]).await;
+        let issues = poll(&state, &pending, None).await;
+        assert_eq!(issues.len(), 2);
+        assert_eq!(issues[0].key, pending[0].key);
+        assert_eq!(issues[0].issue.field, "sentence_review_recoverable");
+        assert!(
+            issues[0]
+                .issue
+                .message
+                .contains(&format!("{key}:{attempt}"))
+        );
+        assert_eq!(issues[1].key, pending[256].key);
+        assert_eq!(issues[1].issue.field, "sentence_review_status_unavailable");
+        assert_eq!(writes.load(Ordering::SeqCst), 0);
+        server.abort();
     }
 
     #[tokio::test]
