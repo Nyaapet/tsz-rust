@@ -147,6 +147,11 @@ enum FakeOutcome {
     Failed,
     LostResponse,
     ScopeChanged,
+    WrongProfile,
+    WrongRun,
+    UnknownGeneration,
+    InputLimit,
+    OldAgent,
     FieldsOnly,
     Regional,
     NoChanges,
@@ -162,23 +167,32 @@ async fn fake_agent(
     let no_changes = outcome == FakeOutcome::NoChanges;
     let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
     let observed = calls.clone();
-    let router=axum::Router::new().route("/v2/lexicon/entry-assistant/advance",axum::routing::post(move |axum::Json(body):axum::Json<Value>| {
+    let router=axum::Router::new().route("/v2/lexicon/entry-assistant/direct/advance",axum::routing::post(move |headers: axum::http::HeaderMap, axum::Json(body):axum::Json<Value>| {
         let observed=observed.clone();
         async move {
+            assert_eq!(headers["x-tsz-entry-assistant-profile"], "deepseek-api-v1");
             let scope=&body["scope"];
             assert_eq!(scope["target"],"en-GB");
             let mut seen=observed.lock().unwrap();
             let previous=seen.iter().filter(|v|v["scope"]["run_id"]==scope["run_id"]).count();
             seen.push(body.clone());
+            if outcome == FakeOutcome::OldAgent {
+                return StatusCode::NOT_FOUND.into_response();
+            }
             if outcome == FakeOutcome::LostResponse && seen.len() == 1 {
                 return StatusCode::BAD_GATEWAY.into_response();
             }
             if outcome == FakeOutcome::ScopeChanged && (seen.len() == 1 || previous > 0) {
                 return (StatusCode::CONFLICT,axum::Json(json!({"code":"run_scope_changed"}))).into_response();
             }
-            let done=failure || previous>0;
+            let example_error=match outcome {
+                FakeOutcome::UnknownGeneration => "result_unknown",
+                FakeOutcome::InputLimit => "entry_assistant_input_limit",
+                _ => "",
+            };
+            let done=failure || previous>0 || !example_error.is_empty();
             let steps:Vec<_>=scope["sections"].as_array().unwrap().iter().map(|section|json!({"section":section,
-                "state":if failure && section=="examples" {"failed"} else if done||section=="forms" {"completed"}else{"pending"},"error":""})).collect();
+                "state":if (failure || !example_error.is_empty()) && section=="examples" {"failed"} else if done||section=="forms" {"completed"}else{"pending"},"error":if section=="examples" {example_error} else {""}})).collect();
             let next_sense=scope["senses"].as_array().unwrap().len();
             let next_example=scope["examples"].as_array().unwrap().len();
             let mut translations=vec![json!({"example":next_example,"text":"活动中心提供晚课。"})];
@@ -204,13 +218,23 @@ async fn fake_agent(
             }
             if no_changes { for rows in proposals.as_object_mut().unwrap().values_mut() {*rows=json!([]);} }
             if fields_only { for name in ["examples","translations"] {proposals[name]=json!([]);} }
-            axum::Json(json!({"run_id":scope["run_id"],"base_revision":scope["base_revision"],"snapshot_id":scope["snapshot_id"],
-              "done":done,"requires_human_review":true,"steps":steps,"proposals":proposals,"sources":[]})).into_response()
+            let profile = if outcome == FakeOutcome::WrongProfile { "other" } else { "deepseek-api-v1" };
+            let run = if outcome == FakeOutcome::WrongRun {json!(Uuid::nil())} else {scope["run_id"].clone()};
+            ([("x-tsz-entry-assistant-profile", profile)], axum::Json(json!({"run_id":run,"base_revision":scope["base_revision"],"snapshot_id":scope["snapshot_id"],
+              "done":done,"requires_human_review":true,"steps":steps,"proposals":proposals,"sources":[]}))).into_response()
         }
-    })).route("/v2/lexicon/entry-assistant/review-examples",axum::routing::post(|axum::Json(body):axum::Json<Value>| async move {
-        let checks:Vec<_>=body["items"].as_array().unwrap().iter().map(|row|json!({"index":row["index"],"verdict":
-            if row["kind"]=="usage" && row["example"].as_str().unwrap().contains("doubt") {"mismatch"} else {"consistent"}})).collect();
-        axum::Json(json!({"checks":checks,"model":"opencode/opencode/deepseek-v4.1-flash-free"}))
+    })).route("/v2/lexicon/entry-assistant/direct/review-examples-v2",axum::routing::post(|headers: axum::http::HeaderMap, axum::Json(body):axum::Json<Value>| async move {
+        let checks:Vec<_>=body["items"].as_array().unwrap().iter().map(|row|json!({"review_key":row["review_key"],"state":"succeeded","attempt_id":Uuid::now_v7(),"reported_model":"deepseek-flash","verdict":
+            if row["content"]["kind"]=="usage" && row["content"]["example"].as_str().unwrap().contains("doubt") {"mismatch"} else {"consistent"}})).collect();
+        ([("x-tsz-entry-assistant-profile", "deepseek-api-v1")], axum::Json(json!({"profile":"deepseek-api-v1","batch_key":headers["x-tsz-review-batch"].to_str().unwrap(),"items":checks})))
+    })).route("/v2/lexicon/entry-assistant/direct/review-status-v2",axum::routing::post(|| async {
+        ([("x-tsz-entry-assistant-profile", "deepseek-api-v1")], axum::Json(json!({"items":[]})))
+    })).route("/v2/lexicon/entry-assistant/advance", axum::routing::post({
+        let calls = calls.clone();
+        move || async move {
+            calls.lock().unwrap().push(json!("unexpected legacy fallback"));
+            StatusCode::SERVICE_UNAVAILABLE
+        }
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -265,6 +289,94 @@ async fn due(pool: &PgPool, id: Uuid) {
 }
 
 #[sqlx::test]
+async fn assistant_rejects_wrong_profile_and_never_falls_back(pool: PgPool) {
+    let actor = admin(&pool, GRANTS).await;
+    for outcome in [
+        FakeOutcome::WrongProfile,
+        FakeOutcome::WrongRun,
+        FakeOutcome::OldAgent,
+    ] {
+        let mut state = AppState::for_test(pool.clone());
+        let (calls, server) = fake_agent(&mut state, outcome).await;
+        let (draft, _, _) = existing_example(&state, actor).await;
+        let id = start_job(&state, actor, &draft).await;
+        assert!(run_once(&state).await.unwrap());
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        let stored: (String, bool) = sqlx::query_as("SELECT status, save_plan IS NOT NULL FROM lexicon_next.entry_assistant_tasks WHERE id=$1")
+            .bind(id).fetch_one(&pool).await.unwrap();
+        assert_eq!(stored, ("failed".into(), false));
+        let (status, reread) = super::publications::full_call(
+            &state,
+            actor,
+            "GET",
+            &format!("/entries/{}", draft["id"].as_str().unwrap()),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{reread}");
+        assert_eq!(reread["draft"], draft["draft"]);
+        server.abort();
+    }
+}
+
+#[sqlx::test]
+async fn legacy_assistant_task_does_not_switch_models(pool: PgPool) {
+    let actor = admin(&pool, GRANTS).await;
+    let mut state = AppState::for_test(pool.clone());
+    let (calls, server) = fake_agent(&mut state, FakeOutcome::Draft).await;
+    let (draft, _, _) = existing_example(&state, actor).await;
+    let id = start_job(&state, actor, &draft).await;
+    sqlx::query("UPDATE lexicon_next.entry_assistant_tasks SET model=$2 WHERE id=$1")
+        .bind(id)
+        .bind("opencode/opencode/deepseek-v4.1-flash-free")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(run_once(&state).await.unwrap());
+    assert!(calls.lock().unwrap().is_empty());
+    let (status, _) = task_request(
+        &state,
+        actor,
+        &draft,
+        &format!("/assistant-tasks/{id}/retry"),
+        "POST",
+        json!({"request_id":Uuid::now_v7(),"base_revision":draft["revision"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    server.abort();
+}
+
+#[sqlx::test]
+async fn new_start_never_replays_an_incompatible_legacy_active_task(pool: PgPool) {
+    let actor = admin(&pool, GRANTS).await;
+    let mut state = AppState::for_test(pool.clone());
+    let (calls, server) = fake_agent(&mut state, FakeOutcome::Draft).await;
+    let entry = create(&state, actor).await;
+    let old = start_job(&state, actor, &entry).await;
+    sqlx::query("UPDATE lexicon_next.entry_assistant_tasks SET model='legacy',status='needs_review' WHERE id=$1")
+        .bind(old).execute(&pool).await.unwrap();
+    let (_, latest) = task_request(
+        &state,
+        actor,
+        &entry,
+        "/assistant-tasks/latest",
+        "GET",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(latest["task"]["status"], "needs_attention");
+    sqlx::query("UPDATE lexicon_next.entry_assistant_tasks SET status='queued' WHERE id=$1")
+        .bind(old)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_ne!(start_job(&state, actor, &entry).await, old);
+    assert!(calls.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[sqlx::test]
 async fn assistant_tasks_resume_and_save_examples_once_without_browser_polling(pool: PgPool) {
     use super::publications::full_call;
     let actor = admin(&pool, GRANTS).await;
@@ -280,6 +392,14 @@ async fn assistant_tasks_resume_and_save_examples_once_without_browser_polling(p
     {
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 2);
+        assert_eq!(
+            calls[0]["scope"]["examples"],
+            json!(["Put the cup in the centre."])
+        );
+        assert_eq!(
+            calls[0]["scope"]["example_sense_hints"],
+            json!([{"example":0,"senses":[0]}])
+        );
         assert_eq!(calls[0], calls[1]);
     }
     due(&pool, id).await;
@@ -442,8 +562,171 @@ async fn assistant_tasks_retry_resumes_the_run_after_a_lost_response(pool: PgPoo
     server.abort();
 }
 
+async fn save_draft_for_retry(state: &AppState, actor: Uuid, entry: &Value, draft: Value) -> Value {
+    let path = format!("/entries/{}", entry["id"].as_str().unwrap());
+    let (status, updated) = super::publications::full_call(
+        state,
+        actor,
+        "PUT",
+        &path,
+        json!({"expected_revision":entry["revision"],"draft":draft}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_ne!(updated["revision"], entry["revision"]);
+    updated
+}
+
 #[sqlx::test]
-async fn assistant_tasks_retry_starts_fresh_after_agent_rejects_the_run_scope(pool: PgPool) {
+async fn assistant_lost_response_cannot_switch_run_after_resave(pool: PgPool) {
+    let actor = admin(&pool, GRANTS).await;
+    let mut state = AppState::for_test(pool);
+    let (calls, server) = fake_agent(&mut state, FakeOutcome::LostResponse).await;
+    let entry = create(&state, actor).await;
+    let id = start_job(&state, actor, &entry).await;
+    assert!(run_once(&state).await.unwrap());
+    let saved = save_draft_for_retry(&state, actor, &entry, entry["draft"].clone()).await;
+    let (status, error) = task_request(
+        &state,
+        actor,
+        &saved,
+        &format!("/assistant-tasks/{id}/retry"),
+        "POST",
+        json!({"request_id":Uuid::now_v7(),"base_revision":saved["revision"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert!(!run_once(&state).await.unwrap());
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    server.abort();
+}
+
+#[sqlx::test]
+async fn assistant_unknown_run_cannot_be_replaced_even_if_draft_changes_and_returns(pool: PgPool) {
+    let actor = admin(&pool, GRANTS).await;
+    let mut state = AppState::for_test(pool);
+    let (calls, server) = fake_agent(&mut state, FakeOutcome::UnknownGeneration).await;
+    let entry = create(&state, actor).await;
+    let id = start_job(&state, actor, &entry).await;
+    assert!(run_once(&state).await.unwrap());
+    let original = entry["draft"].clone();
+    let mut different = original.clone();
+    different["headword"] = json!("color");
+    let changed = save_draft_for_retry(&state, actor, &entry, different).await;
+    let (status, error) = task_request(
+        &state,
+        actor,
+        &changed,
+        &format!("/assistant-tasks/{id}/retry"),
+        "POST",
+        json!({"request_id":Uuid::now_v7(),"base_revision":changed["revision"]}),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "unknown A must not be erased by B: {error}"
+    );
+    let restored = save_draft_for_retry(&state, actor, &changed, original).await;
+    let (status, error) = task_request(
+        &state,
+        actor,
+        &restored,
+        &format!("/assistant-tasks/{id}/retry"),
+        "POST",
+        json!({"request_id":Uuid::now_v7(),"base_revision":restored["revision"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert!(!run_once(&state).await.unwrap());
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    server.abort();
+}
+
+#[sqlx::test]
+async fn assistant_input_limit_cannot_start_another_run_after_draft_edit(pool: PgPool) {
+    let actor = admin(&pool, GRANTS).await;
+    let mut state = AppState::for_test(pool);
+    let (calls, server) = fake_agent(&mut state, FakeOutcome::InputLimit).await;
+    let (entry, _, _) = existing_example(&state, actor).await;
+    let id = start_job(&state, actor, &entry).await;
+    assert!(run_once(&state).await.unwrap());
+    let (_, latest) = task_request(
+        &state,
+        actor,
+        &entry,
+        "/assistant-tasks/latest",
+        "GET",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        latest["task"]["issues"][0]["field"], "assistant_input_limit",
+        "{latest}"
+    );
+    let mut draft = entry["draft"].clone();
+    draft["headword"] = json!("color");
+    let saved = save_draft_for_retry(&state, actor, &entry, draft).await;
+    let (status, error) = task_request(
+        &state,
+        actor,
+        &saved,
+        &format!("/assistant-tasks/{id}/retry"),
+        "POST",
+        json!({"request_id":Uuid::now_v7(),"base_revision":saved["revision"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert!(!run_once(&state).await.unwrap());
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    server.abort();
+}
+
+#[sqlx::test]
+async fn assistant_unknown_result_cannot_restart_same_paid_input(pool: PgPool) {
+    let actor = admin(&pool, GRANTS).await;
+    let mut state = AppState::for_test(pool);
+    let (calls, server) = fake_agent(&mut state, FakeOutcome::UnknownGeneration).await;
+    let entry = create(&state, actor).await;
+    let id = start_job(&state, actor, &entry).await;
+    assert!(run_once(&state).await.unwrap());
+    let (status, _) = task_request(
+        &state,
+        actor,
+        &entry,
+        &format!("/assistant-tasks/{id}/retry"),
+        "POST",
+        json!({"request_id":Uuid::now_v7(),"base_revision":entry["revision"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let path = format!("/entries/{}", entry["id"].as_str().unwrap());
+    let (status, saved) = super::publications::full_call(
+        &state,
+        actor,
+        "PUT",
+        &path,
+        json!({"expected_revision":entry["revision"], "draft":entry["draft"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_ne!(entry["revision"], saved["revision"]);
+    let (status, error) = task_request(
+        &state,
+        actor,
+        &saved,
+        &format!("/assistant-tasks/{id}/retry"),
+        "POST",
+        json!({"request_id":Uuid::now_v7(),"base_revision":saved["revision"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    server.abort();
+}
+
+#[sqlx::test]
+async fn assistant_tasks_requires_new_task_after_agent_rejects_run_scope(pool: PgPool) {
     let actor = admin(&pool, GRANTS).await;
     let mut state = AppState::for_test(pool);
     let (calls, server) = fake_agent(&mut state, FakeOutcome::ScopeChanged).await;
@@ -459,7 +742,9 @@ async fn assistant_tasks_retry_starts_fresh_after_agent_rejects_the_run_scope(po
         json!({"request_id":Uuid::now_v7(),"base_revision":entry["revision"]}),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    assert_ne!(start_job(&state, actor, &entry).await, id);
     assert!(run_once(&state).await.unwrap());
     let calls = calls.lock().unwrap();
     assert_eq!(calls.len(), 2);

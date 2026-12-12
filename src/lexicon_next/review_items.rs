@@ -1,7 +1,7 @@
 //! Current example evidence and explicit, version-bound editorial confirmations.
 use super::{
     assistant_contract::{EntryAssistantConfirm, EntryAssistantConfirmed, EntryAssistantLocale},
-    example_review_agent::{self, Verdict},
+    example_review_agent::{self, Item, Outcome, Recover, ReviewState, Verdict},
     model::NextEntry,
     publication_model::NextPublicationIssue,
     sentence_model::NextSentence,
@@ -22,6 +22,8 @@ use uuid::Uuid;
 
 pub(super) const HEADER: &str = "x-tsz-next-sentence-review-items";
 const REVIEW_RULES: &str = "example-review-v1";
+const LEGACY_MODEL: &str = "opencode/opencode/deepseek-v4.1-flash-free";
+pub(super) const RECOVER_HEADER: &str = "x-tsz-example-review-recover";
 
 pub(super) fn required(state: &AppState) -> bool {
     state.lexicon_next_example_review_required || super::assistant_tasks::enabled(state)
@@ -51,12 +53,30 @@ pub(super) struct Check {
     family: String,
     inherits: Option<Uuid>,
     version: String,
+    legacy_versions: [String; 2],
     body: Value,
     sense: Uuid,
     sentence: Uuid,
     variant: Uuid,
     locale: EntryAssistantLocale,
     translation: Option<Uuid>,
+}
+
+impl Check {
+    fn matches_version(&self, version: &str) -> bool {
+        self.version == version || self.legacy_versions.iter().any(|legacy| legacy == version)
+    }
+
+    fn issue(&self, field: &str, message: &str) -> NextPublicationIssue {
+        let mut issue =
+            NextPublicationIssue::new(self.translation.unwrap_or(self.variant), field, message);
+        issue.sense_id = Some(self.sense);
+        issue.sentence_id = Some(self.sentence);
+        issue.variant_id = Some(self.variant);
+        issue.target_locale = Some(self.locale);
+        issue.translation_id = self.translation;
+        issue
+    }
 }
 
 fn checks(entry: &NextEntry, sentences: &[NextSentence]) -> BTreeMap<String, Check> {
@@ -97,12 +117,9 @@ fn checks(entry: &NextEntry, sentences: &[NextSentence]) -> BTreeMap<String, Che
                     |translation: Option<Uuid>, body: Value, full_meanings: Option<&str>| {
                         let key = hash(json!([sense.id, id, variant.id, translation]));
                         let family = hash(json!([sense.id, id, variant.id, translation.is_some()]));
-                        let version = hash(json!([
-                            REVIEW_RULES,
-                            example_review_agent::MODEL,
-                            body,
-                            full_meanings
-                        ]));
+                        let version = hash(json!([REVIEW_RULES, body, full_meanings]));
+                        let legacy_versions = [LEGACY_MODEL, example_review_agent::PROFILE]
+                            .map(|model| hash(json!([REVIEW_RULES, model, body, full_meanings])));
                         output.insert(
                             key.clone(),
                             Check {
@@ -110,6 +127,7 @@ fn checks(entry: &NextEntry, sentences: &[NextSentence]) -> BTreeMap<String, Che
                                 family,
                                 inherits: None,
                                 version,
+                                legacy_versions,
                                 body,
                                 sense: sense.id,
                                 sentence: *id,
@@ -179,6 +197,7 @@ struct Stored {
 #[derive(Default)]
 pub(super) struct Review {
     pub pending: Vec<Check>,
+    pub settled: Vec<Check>,
     pub issues: Vec<NextPublicationIssue>,
     pub evidence: Vec<(String, String, bool)>,
 }
@@ -215,7 +234,7 @@ pub(super) async fn inspect(
     for (key, mut check) in current {
         let Some(row) = stored
             .get(&key)
-            .filter(|row| row.checked_version == check.version)
+            .filter(|row| check.matches_version(&row.checked_version))
         else {
             if check.translation.is_some()
                 && stored.get(&key).is_none_or(|row| !row.needs_confirmation)
@@ -228,8 +247,10 @@ pub(super) async fn inspect(
             continue;
         };
         let accepted =
-            !row.needs_confirmation || row.confirmed_version.as_ref() == Some(&check.version);
-        review.evidence.push((key, check.version.clone(), accepted));
+            !row.needs_confirmation || row.confirmed_version.as_ref() == Some(&row.checked_version);
+        review
+            .evidence
+            .push((key, row.checked_version.clone(), accepted));
         if !accepted {
             let (field, what) = if check.translation.is_some() {
                 ("sentence_translation_review", "例句译文")
@@ -241,20 +262,12 @@ pub(super) async fn inspect(
                 "unclear" => format!("无法确定{what}，请核对并确认"),
                 _ => format!("{what}已重新检查，请核对当前内容并确认"),
             };
-            let mut issue = NextPublicationIssue::new(
-                check.translation.unwrap_or(check.variant),
-                field,
-                &message,
-            );
-            issue.sense_id = Some(check.sense);
-            issue.sentence_id = Some(check.sentence);
-            issue.variant_id = Some(check.variant);
-            issue.target_locale = Some(check.locale);
-            issue.translation_id = check.translation;
+            let mut issue = check.issue(field, &message);
             issue.review_item_id = Some(row.id);
-            issue.content_version = Some(check.version);
+            issue.content_version = Some(row.checked_version.clone());
             review.issues.push(issue);
         }
+        review.settled.push(check);
     }
     if !review.pending.is_empty() {
         review.issues.push(NextPublicationIssue::new(
@@ -267,9 +280,9 @@ pub(super) async fn inspect(
 }
 
 pub(super) async fn claim(conn: &mut PgConnection, entry: Uuid) -> Result<Option<Uuid>, AppError> {
-    sqlx::query_scalar("INSERT INTO lexicon_next.example_review_leases(entry_id,claim_id,expires_at) VALUES($1,$2,now()+interval '60 seconds')
+    sqlx::query_scalar("INSERT INTO lexicon_next.example_review_leases(entry_id,claim_id,expires_at) VALUES($1,$2,clock_timestamp()+interval '90 seconds')
         ON CONFLICT(entry_id) DO UPDATE SET claim_id=EXCLUDED.claim_id,expires_at=EXCLUDED.expires_at
-        WHERE lexicon_next.example_review_leases.expires_at<=now() RETURNING claim_id")
+        WHERE lexicon_next.example_review_leases.expires_at<=clock_timestamp() RETURNING claim_id")
         .bind(entry).bind(Uuid::now_v7()).fetch_optional(conn).await.map_err(AppError::internal)
 }
 
@@ -292,20 +305,279 @@ pub(super) async fn abandon(state: &AppState, entry: Uuid, claim_id: Uuid) -> Re
     Ok(())
 }
 
+fn project(check: &Check) -> Option<Item> {
+    let mut content = check.body.clone();
+    // Keep complete terms, translations and examples. Bound only auxiliary context.
+    if content.to_string().len() > 24 * 1024 {
+        content.as_object_mut()?.remove("references");
+        while content.to_string().len() > 24 * 1024 {
+            let Some(meanings) = content.get_mut("meanings").and_then(Value::as_array_mut) else {
+                break;
+            };
+            if meanings.len() <= 1 {
+                break;
+            }
+            meanings.pop();
+        }
+    }
+    let item = Item {
+        review_key: hash(json!(["tsz-example-review-item-v2", check.key, content])),
+        content,
+    };
+    (serde_json::to_string(&item).ok()?.len() + 16 <= example_review_agent::BATCH_BODY_LIMIT)
+        .then_some(item)
+}
+
+pub(super) struct ReviewDiagnostic {
+    key: String,
+    version: String,
+    issue: NextPublicationIssue,
+}
+
+impl Check {
+    fn diagnostic(&self, field: &str, message: &str) -> ReviewDiagnostic {
+        ReviewDiagnostic {
+            key: self.key.clone(),
+            version: self.version.clone(),
+            issue: self.issue(field, message),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Evaluation {
+    checks: Vec<(Check, Verdict, String)>,
+    issues: Vec<ReviewDiagnostic>,
+}
+
+fn review_batch(
+    pending: Vec<Check>,
+    recovery: Option<&Recover>,
+) -> (Vec<Check>, Vec<Item>, Vec<ReviewDiagnostic>) {
+    let mut selected = Vec::new();
+    let mut items = Vec::new();
+    let mut issues = Vec::new();
+    let mut bytes = 16;
+    for check in pending {
+        let Some(item) = project(&check) else {
+            if recovery.is_none() {
+                issues.push(check.diagnostic(
+                    "sentence_review_input_limit",
+                    "例句复核单项超出输入上限，请缩短必要内容",
+                ));
+            }
+            continue;
+        };
+        if recovery.is_some_and(|recover| recover.review_key != item.review_key) {
+            continue;
+        }
+        let next = bytes
+            + usize::from(!items.is_empty())
+            + serde_json::to_string(&item)
+                .expect("review item serializable")
+                .len();
+        if items.len() == example_review_agent::BATCH_SIZE
+            || next > example_review_agent::BATCH_BODY_LIMIT
+        {
+            issues.push(check.diagnostic("sentence_review_queued", "本批已满，尚有新例句等待检查"));
+            break;
+        }
+        bytes = next;
+        selected.push(check);
+        items.push(item);
+    }
+    (selected, items, issues)
+}
+
+pub(super) fn recovery(headers: &HeaderMap) -> Result<Option<Recover>, AppError> {
+    let Some(value) = headers.get(RECOVER_HEADER) else {
+        return Ok(None);
+    };
+    let (key, id) = value
+        .to_str()
+        .ok()
+        .and_then(|s| s.split_once(':'))
+        .ok_or_else(conflict)?;
+    if key.len() != 64
+        || !key
+            .bytes()
+            .all(|ch| ch.is_ascii_digit() || (b'a'..=b'f').contains(&ch))
+    {
+        return Err(conflict());
+    }
+    let attempt_id = Uuid::parse_str(id).map_err(|_| conflict())?;
+    Ok(Some(Recover {
+        review_key: key.to_owned(),
+        attempt_id,
+    }))
+}
+
+fn diagnostic(check: &Check, key: &str, outcome: &Outcome) -> Option<ReviewDiagnostic> {
+    let (field, message) = match outcome.state {
+        ReviewState::Succeeded => return None,
+        ReviewState::Dispatching => ("sentence_review_pending", "例句检查仍在进行".to_owned()),
+        ReviewState::NotSent
+            if outcome.reason.as_deref() == Some("entry_assistant_input_limit") =>
+        {
+            (
+                "sentence_review_input_limit",
+                "例句复核单项超出输入上限，请缩短必要内容".to_owned(),
+            )
+        }
+        ReviewState::NotSent if outcome.reason.is_none() => {
+            ("sentence_review_pending", "例句正在等待检查".to_owned())
+        }
+        ReviewState::NotSent | ReviewState::FailedUnbilled if outcome.recoverable => {
+            let attempt = outcome.attempt_id.expect("validated recovery reference");
+            (
+                "sentence_review_recoverable",
+                format!("未发生供应商计费，可显式恢复（{key}:{attempt}）"),
+            )
+        }
+        ReviewState::NotSent | ReviewState::FailedUnbilled => (
+            "sentence_review_failed",
+            "例句复核未派发，当前版本不能再次恢复".to_owned(),
+        ),
+        ReviewState::Unknown => (
+            "sentence_review_unknown",
+            "复核结果未知，未重复调用模型，请核对调用回执".to_owned(),
+        ),
+        ReviewState::FailedObserved => (
+            "sentence_review_failed",
+            "模型未返回可用的判定，本版本不会自动再次付费检查".to_owned(),
+        ),
+    };
+    Some(check.diagnostic(field, &message))
+}
+
+fn apply_outcome(evaluation: &mut Evaluation, check: Check, outcome: Outcome) {
+    if outcome.state == ReviewState::Succeeded {
+        evaluation.checks.push((
+            check,
+            outcome.verdict.expect("validated"),
+            outcome.reported_model.expect("validated"),
+        ));
+    } else if let Some(issue) = diagnostic(&check, &outcome.review_key, &outcome) {
+        evaluation.issues.push(issue);
+    }
+}
+
+async fn statuses(
+    state: &AppState,
+    checks: &[Check],
+    test_run: Option<&str>,
+) -> Result<BTreeMap<String, Outcome>, AppError> {
+    let keys: Vec<_> = checks
+        .iter()
+        .filter_map(project)
+        .map(|item| item.review_key)
+        .collect();
+    example_review_agent::statuses(state, &keys, test_run).await
+}
+
+pub(super) async fn poll(
+    state: &AppState,
+    pending: &[Check],
+    test_run: Option<&str>,
+) -> Result<Vec<ReviewDiagnostic>, AppError> {
+    let known = statuses(state, pending, test_run).await?;
+    Ok(pending
+        .iter()
+        .filter_map(|check| {
+            let item = project(check)?;
+            diagnostic(check, &item.review_key, known.get(&item.review_key)?)
+        })
+        .collect())
+}
+
+pub(super) fn current_issues(
+    issues: Vec<ReviewDiagnostic>,
+    pending: &[Check],
+    precise: bool,
+) -> Vec<NextPublicationIssue> {
+    issues
+        .into_iter()
+        .filter(|item| {
+            pending
+                .iter()
+                .any(|check| check.key == item.key && check.version == item.version)
+        })
+        .map(|item| {
+            if precise {
+                item.issue
+            } else {
+                NextPublicationIssue::new(
+                    item.issue.node_id,
+                    &item.issue.field,
+                    &item.issue.message,
+                )
+            }
+        })
+        .collect()
+}
+
 pub(super) async fn evaluate(
     state: &AppState,
     pending: Vec<Check>,
-) -> Result<Vec<(Check, Verdict)>, AppError> {
-    let pending: Vec<_> = pending
-        .into_iter()
-        .take(example_review_agent::BATCH_SIZE)
-        .collect();
-    let decisions = example_review_agent::review(
-        state,
-        pending.iter().map(|check| check.body.clone()).collect(),
-    )
-    .await?;
-    Ok(pending.into_iter().zip(decisions).collect())
+    recovery: Option<&Recover>,
+    test_run: Option<&str>,
+) -> Result<Evaluation, AppError> {
+    let mut evaluation = Evaluation::default();
+    let mut fresh = Vec::new();
+    if recovery.is_some() {
+        fresh = pending;
+    } else {
+        let mut known = statuses(state, &pending, test_run).await?;
+        for check in pending {
+            let found = project(&check).and_then(|item| known.remove(&item.review_key));
+            match found {
+                // The write endpoint settles the recorded attempt before considering new items.
+                Some(outcome)
+                    if outcome.state == ReviewState::Dispatching
+                        && outcome.attempt_id.is_some()
+                        && outcome.reason.as_deref()
+                            == Some("example_review_settlement_pending") =>
+                {
+                    fresh.push(check);
+                }
+                Some(outcome)
+                    if outcome.state != ReviewState::NotSent
+                        || outcome.attempt_id.is_some()
+                        || outcome.reason.is_some() =>
+                {
+                    apply_outcome(&mut evaluation, check, outcome);
+                }
+                _ => fresh.push(check),
+            }
+        }
+    }
+    let (pending, items, issues) = review_batch(fresh, recovery);
+    evaluation.issues.extend(issues);
+    if items.is_empty() {
+        return if recovery.is_some() {
+            Err(conflict())
+        } else {
+            Ok(evaluation)
+        };
+    }
+    let mut digest = Sha256::new();
+    digest.update("tsz-example-review-batch-v2\n");
+    digest.update(example_review_agent::PROFILE);
+    for item in &items {
+        digest.update(b"\n");
+        digest.update(&item.review_key);
+    }
+    let batch_key = digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let outcomes =
+        example_review_agent::review(state, &batch_key, &items, recovery, test_run).await?;
+    for (check, outcome) in pending.into_iter().zip(outcomes) {
+        apply_outcome(&mut evaluation, check, outcome);
+    }
+    Ok(evaluation)
 }
 
 pub(super) async fn save(
@@ -313,32 +585,33 @@ pub(super) async fn save(
     entry: Uuid,
     claim_id: Uuid,
     pending: &[Check],
-    checks: Vec<(Check, Verdict)>,
-) -> Result<bool, AppError> {
-    if !release(conn, entry, claim_id).await?
-        || !checks.iter().all(|(check, _)| {
-            pending.iter().any(|v| {
-                v.key == check.key && v.version == check.version && v.inherits == check.inherits
-            })
-        })
-    {
-        return Ok(false);
+    evaluation: Evaluation,
+) -> Result<Option<Vec<ReviewDiagnostic>>, AppError> {
+    let valid: Option<bool> = sqlx::query_scalar("DELETE FROM lexicon_next.example_review_leases WHERE entry_id=$1 AND claim_id=$2 RETURNING expires_at>clock_timestamp()")
+        .bind(entry).bind(claim_id).fetch_optional(&mut *conn).await.map_err(AppError::internal)?;
+    if valid != Some(true) {
+        return Ok(None);
     }
-    for (check, verdict) in checks {
+    for (check, verdict, model) in evaluation.checks {
+        if !pending.iter().any(|v| {
+            v.key == check.key && v.version == check.version && v.inherits == check.inherits
+        }) {
+            continue;
+        }
         sqlx::query("INSERT INTO lexicon_next.example_review_items(id,entry_id,item_key,family_key,checked_version,verdict,needs_confirmation,model)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8)
           ON CONFLICT(entry_id,item_key) DO UPDATE SET checked_version=EXCLUDED.checked_version,
           verdict=EXCLUDED.verdict,model=EXCLUDED.model,confirmed_version=NULL,superseded=false,
           needs_confirmation=lexicon_next.example_review_items.needs_confirmation OR EXCLUDED.needs_confirmation")
           .bind(Uuid::now_v7()).bind(entry).bind(&check.key).bind(&check.family).bind(&check.version).bind(verdict.code())
-          .bind(check.inherits.is_some() || !matches!(verdict,Verdict::Consistent)).bind(example_review_agent::MODEL)
+          .bind(check.inherits.is_some() || !matches!(verdict,Verdict::Consistent)).bind(&model)
           .execute(&mut *conn).await.map_err(AppError::internal)?;
         if let Some(previous) = check.inherits {
             sqlx::query("UPDATE lexicon_next.example_review_items SET superseded=true WHERE entry_id=$1 AND id=$2")
                 .bind(entry).bind(previous).execute(&mut *conn).await.map_err(AppError::internal)?;
         }
     }
-    Ok(true)
+    Ok(Some(evaluation.issues))
 }
 
 #[utoipa::path(post, path="/api/v1/admin/lexicon-next/entries/{id}/review-items/{review_item_id}/confirm",
@@ -397,7 +670,7 @@ pub async fn confirm(
         || stored.checked_version != input.content_version
         || current
             .get(&stored.item_key)
-            .is_none_or(|check| check.version != input.content_version)
+            .is_none_or(|check| !check.matches_version(&input.content_version))
     {
         return Err(conflict());
     }
@@ -423,4 +696,161 @@ pub async fn confirm(
         content_version: input.content_version,
         confirmed: true,
     }))
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+
+    fn check(text: String) -> Check {
+        Check {
+            key: Uuid::now_v7().to_string(),
+            family: "family".into(),
+            inherits: None,
+            version: "v1".into(),
+            legacy_versions: ["old".into(), "direct".into()],
+            body: json!({"translation": text}),
+            sense: Uuid::nil(),
+            sentence: Uuid::nil(),
+            variant: Uuid::nil(),
+            locale: EntryAssistantLocale::BritishEnglish,
+            translation: None,
+        }
+    }
+
+    #[test]
+    fn large_chinese_batch_sends_a_bounded_prefix() {
+        let pending = (0..12).map(|_| check("译".repeat(2000))).collect();
+        let (selected, items, issues) = review_batch(pending, None);
+        assert_eq!(selected.len(), 10);
+        assert_eq!(issues[0].issue.field, "sentence_review_queued");
+        assert!(
+            json!({"items": items}).to_string().len() <= example_review_agent::BATCH_BODY_LIMIT
+        );
+    }
+
+    #[test]
+    fn oversize_item_does_not_block_other_items() {
+        let (selected, items, issues) = review_batch(
+            vec![check("译".repeat(25_000)), check("normal".into())],
+            None,
+        );
+        assert_eq!(selected.len(), 1);
+        assert_eq!(items[0].content["translation"], "normal");
+        assert_eq!(issues[0].issue.field, "sentence_review_input_limit");
+        assert_eq!(issues[0].issue.sentence_id, Some(Uuid::nil()));
+    }
+
+    #[test]
+    fn payment_key_does_not_include_business_version_or_trimmed_material() {
+        let mut check = check("normal".into());
+        check.body["meanings"] = json!(["词".repeat(5000), "义".repeat(5000), "removed"]);
+        let item = project(&check).unwrap();
+        check.version = "new content version".into();
+        check.body["meanings"][2] = json!("removed but edited");
+        assert_eq!(project(&check).unwrap().review_key, item.review_key);
+        assert!(check.matches_version("old"));
+        assert!(!check.matches_version("stale"));
+    }
+
+    #[tokio::test]
+    async fn preview_replays_only_inflight_items_with_persisted_settlement() {
+        let pending = vec![check("settling".into()), check("still in flight".into())];
+        let settling = project(&pending[0]).unwrap().review_key;
+        let active = project(&pending[1]).unwrap().review_key;
+        let attempt_id = Uuid::now_v7();
+        let known = json!([
+            {"review_key": settling, "state":"dispatching", "attempt_id":attempt_id, "reason":"example_review_settlement_pending"},
+            {"review_key": active, "state":"dispatching", "attempt_id":Uuid::now_v7()}
+        ]);
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = calls.clone();
+        let upstream = axum::Router::new()
+            .route("/v2/lexicon/entry-assistant/direct/review-status-v2", axum::routing::post(move || {
+                let known = known.clone();
+                async move { ([ ("x-tsz-entry-assistant-profile", "deepseek-api-v1") ], Json(json!({"items":known}))) }
+            }))
+            .route("/v2/lexicon/entry-assistant/direct/review-examples-v2", axum::routing::post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let settling = settling.clone();
+                let observed = observed.clone();
+                async move {
+                    observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let items = body["items"].as_array().unwrap();
+                    assert_eq!(items.len(), 1);
+                    assert_eq!(items[0]["review_key"], settling);
+                    assert_eq!(body["recover"], json!([]));
+                    ([ ("x-tsz-entry-assistant-profile", "deepseek-api-v1") ], Json(json!({
+                        "profile":"deepseek-api-v1", "batch_key":headers["x-tsz-review-batch"].to_str().unwrap(),
+                        "items":[{"review_key":settling,"attempt_id":attempt_id,"state":"succeeded","verdict":"consistent","reported_model":"deepseek-flash"}]
+                    })))
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+        let pool = sqlx::PgPool::connect_lazy("postgres://127.0.0.1/unused").unwrap();
+        let mut state = AppState::for_test(pool);
+        state.vocabulary_agent = Some(std::sync::Arc::new(
+            crate::question_bank::worker::AgentConfig {
+                base_url: format!("http://{address}"),
+                outbound_token: "test-token".repeat(4),
+                client: reqwest::Client::new(),
+            },
+        ));
+        assert_eq!(poll(&state, &pending, None).await.unwrap().len(), 2);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let result = evaluate(&state, pending, None, None).await.unwrap();
+        assert_eq!(result.checks.len(), 1);
+        assert_eq!(result.issues.len(), 1);
+        assert_eq!(result.issues[0].issue.field, "sentence_review_pending");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn thirteen_item_is_sent_after_twelve_terminal_items() {
+        let pending: Vec<_> = (0..13).map(|i| check(format!("translation {i}"))).collect();
+        let keys: Vec<_> = pending
+            .iter()
+            .map(|item| project(item).unwrap().review_key)
+            .collect();
+        let terminal: Vec<_> = keys[..12]
+            .iter()
+            .map(|key| json!({"review_key":key,"state":"failed_observed"}))
+            .collect();
+        let remaining = keys[12].clone();
+        let upstream = axum::Router::new()
+            .route("/v2/lexicon/entry-assistant/direct/review-status-v2", axum::routing::post(move || {
+                let terminal = terminal.clone();
+                async move { ([("x-tsz-entry-assistant-profile", "deepseek-api-v1")], Json(json!({"items":terminal}))) }
+            }))
+            .route("/v2/lexicon/entry-assistant/direct/review-examples-v2", axum::routing::post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let remaining = remaining.clone();
+                async move {
+                    let items = body["items"].as_array().unwrap();
+                    assert_eq!(items.len(), 1);
+                    assert_eq!(items[0]["review_key"], remaining);
+                    ([("x-tsz-entry-assistant-profile", "deepseek-api-v1")], Json(json!({
+                        "profile":"deepseek-api-v1", "batch_key":headers["x-tsz-review-batch"].to_str().unwrap(),
+                        "items":[{"review_key":remaining,"state":"succeeded","verdict":"consistent","attempt_id":Uuid::now_v7(),"reported_model":"deepseek-flash"}]
+                    })))
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+        let pool = sqlx::PgPool::connect_lazy("postgres://127.0.0.1/unused").unwrap();
+        let mut state = AppState::for_test(pool);
+        state.vocabulary_agent = Some(std::sync::Arc::new(
+            crate::question_bank::worker::AgentConfig {
+                base_url: format!("http://{address}"),
+                outbound_token: "unit-test".into(),
+                client: reqwest::Client::new(),
+            },
+        ));
+        let result = evaluate(&state, pending, None, None).await.unwrap();
+        assert_eq!(result.checks.len(), 1);
+        assert_eq!(result.issues.len(), 12);
+        task.abort();
+    }
 }

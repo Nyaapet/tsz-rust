@@ -213,6 +213,7 @@ struct Prepared {
     assets: BTreeMap<Uuid, Uuid>,
     recording_objects: Vec<RecordingObject>,
     pending_reviews: Vec<Check>,
+    settled_reviews: Vec<Check>,
     taxonomies: BTreeSet<Uuid>,
 }
 
@@ -223,6 +224,7 @@ async fn prepare(
     base: &NextPublicationBase,
     state: &AppState,
     include_reviews: bool,
+    refresh_revision: bool,
 ) -> Result<Prepared, AppError> {
     let require_sentence_publication =
         state.lexicon_next_sentence_publication_required || review_items::required(state);
@@ -241,9 +243,17 @@ async fn prepare(
             "归档词条不能发布，请先恢复",
         ));
     }
-    if revision != base.base_revision || lifecycle != base.base_lifecycle_revision {
+    if !refresh_revision
+        && (revision != base.base_revision || lifecycle != base.base_lifecycle_revision)
+    {
         return Err(conflict("词条版本已变化，请重新加载并检查发布"));
     }
+    let current = NextPublicationBase {
+        base_revision: revision,
+        base_lifecycle_revision: lifecycle,
+        poll_only: base.poll_only,
+    };
+    let base = if refresh_revision { &current } else { base };
     // Writers hold the list lock, so the document cannot change between this read and commit.
     let mut entry = super::repository::get_on(tx, id).await?;
     language::validate(&entry.target_language, &entry.draft)?;
@@ -584,6 +594,7 @@ async fn prepare(
         assets,
         recording_objects,
         pending_reviews: review.pending,
+        settled_reviews: review.settled,
         taxonomies,
     })
 }
@@ -929,7 +940,10 @@ pub async fn preview(
 ) -> Result<Json<NextPublicationPreview>, AppError> {
     let mut poll_only = base.poll_only;
     let mut reviewed = false;
+    let mut polled = false;
+    let recovery = review_items::recovery(&headers)?;
     let mut evaluation = None;
+    let mut review_issues = Vec::new();
     loop {
         let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
         let prepared = async {
@@ -940,6 +954,7 @@ pub async fn preview(
                 &base,
                 &state,
                 review_items::negotiated(&headers),
+                evaluation.is_some(),
             )
             .await?;
             if evaluation.is_some() {
@@ -962,12 +977,39 @@ pub async fn preview(
             let saved =
                 review_items::save(&mut tx, id, claim, &prepared.pending_reviews, checks).await?;
             tx.commit().await.map_err(AppError::internal)?;
-            if !saved {
-                return Err(conflict("例句或词义已变化，请重新检查发布"));
+            review_issues = saved.ok_or_else(|| conflict("复核租约已失效，请重新检查发布"))?;
+            if prepared.preview.revision != base.base_revision
+                || prepared.preview.lifecycle_revision != base.base_lifecycle_revision
+            {
+                return Err(conflict("词条版本已变化，请重新加载并检查发布"));
             }
             continue;
         }
-        if !reviewed && !poll_only && !prepared.pending_reviews.is_empty() {
+        if poll_only && !polled && !reviewed && !prepared.pending_reviews.is_empty() {
+            let (_, run) =
+                crate::test_resources::scoped_state(&state, &headers, auth.subject, true)?;
+            let registered = crate::test_resources::entry_run(&mut tx, id).await?;
+            crate::test_resources::require_same_run(run.as_deref(), registered.as_deref())?;
+            tx.commit().await.map_err(AppError::internal)?;
+            polled = true;
+            review_issues = review_items::poll(&state, &prepared.pending_reviews, run.as_deref())
+                .await
+                .unwrap_or_default();
+            continue;
+        }
+        let mut visible = review_items::current_issues(
+            std::mem::take(&mut review_issues),
+            &prepared.pending_reviews,
+            review_items::negotiated(&headers),
+        );
+        if !visible.is_empty() {
+            prepared.preview.can_publish = false;
+            prepared.preview.issues.append(&mut visible);
+        }
+        if !reviewed && recovery.is_some() && poll_only {
+            return Err(conflict("只读检查不能恢复例句复核"));
+        }
+        if !reviewed && !poll_only && (!prepared.pending_reviews.is_empty() || recovery.is_some()) {
             let (_, run) = crate::test_resources::scoped_write(&state, &headers, auth.subject)?;
             let registered = crate::test_resources::entry_run(&mut tx, id).await?;
             crate::test_resources::require_same_run(run.as_deref(), registered.as_deref())?;
@@ -977,7 +1019,19 @@ pub async fn preview(
             if let Some(claim) = review_items::claim(&mut tx, id).await? {
                 tx.commit().await.map_err(AppError::internal)?;
                 reviewed = true;
-                match review_items::evaluate(&state, prepared.pending_reviews).await {
+                if recovery.is_some() {
+                    prepared
+                        .pending_reviews
+                        .append(&mut prepared.settled_reviews);
+                }
+                match review_items::evaluate(
+                    &state,
+                    prepared.pending_reviews,
+                    recovery.as_ref(),
+                    run.as_deref(),
+                )
+                .await
+                {
                     Ok(checks) => evaluation = Some((claim, checks)),
                     Err(error) => {
                         review_items::abandon(&state, id, claim).await?;
@@ -985,6 +1039,8 @@ pub async fn preview(
                     }
                 }
                 continue;
+            } else if recovery.is_some() {
+                return Err(conflict("例句复核正在进行，恢复请求尚未受理，请稍后重试"));
             }
         }
         // Do inexpensive editorial checks before starting paid synthesis.
@@ -1114,6 +1170,7 @@ pub async fn publish(
                 base_lifecycle_revision: input.base_lifecycle_revision,
             },
             &state,
+            false,
             false,
         )
         .await?;

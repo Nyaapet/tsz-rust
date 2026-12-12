@@ -10,51 +10,60 @@ struct Gate {
 
 async fn semantic_state(
     pool: &PgPool,
-    wrong_model_on_first_call: bool,
+    wrong_profile_on_first_call: bool,
     gate: Option<Arc<Gate>>,
 ) -> (AppState, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
     let mut state = strict(with_storage(pool).0);
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
     let upstream = axum::Router::new().route(
-        "/v2/lexicon/entry-assistant/review-examples",
-        axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
-            let count = count.clone();
-            let gate = gate.clone();
-            async move {
-                let call = count.fetch_add(1, Ordering::SeqCst);
-                if call == 0
-                    && let Some(gate) = gate
-                {
-                    gate.entered.notify_one();
-                    gate.resume.notified().await;
+        "/v2/lexicon/entry-assistant/direct/review-examples-v2",
+        axum::routing::post(
+            move |headers: axum::http::HeaderMap, axum::Json(body): axum::Json<Value>| {
+                let count = count.clone();
+                let gate = gate.clone();
+                async move {
+                    let call = count.fetch_add(1, Ordering::SeqCst);
+                    if call == 0
+                        && let Some(gate) = gate
+                    {
+                        gate.entered.notify_one();
+                        gate.resume.notified().await;
+                    }
+                    assert_eq!(headers["x-tsz-entry-assistant-profile"], "deepseek-api-v1");
+                    assert_eq!(headers["x-tsz-review-batch"].as_bytes().len(), 64);
+                    let profile = if call == 0 && wrong_profile_on_first_call {
+                        "unexpected-profile"
+                    } else {
+                        "deepseek-api-v1"
+                    };
+                    let checks: Vec<_> = body["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|row| {
+                            assert!(row.get("entry_id").is_none() && row.get("sense_id").is_none());
+                            let verdict = if matches!(
+                                row["content"]["translation"].as_str(),
+                                Some("我们坐在河岸上。" | "我们在河岸边坐着。")
+                            ) {
+                                "consistent"
+                            } else {
+                                "mismatch"
+                            };
+                            json!({"review_key":row["review_key"],"state":"succeeded","verdict":verdict,"reported_model":"deepseek-flash","attempt_id":Uuid::now_v7()})
+                        })
+                        .collect();
+                    (
+                        [("x-tsz-entry-assistant-profile", profile)],
+                        axum::Json(json!({"profile":"deepseek-api-v1","batch_key":if call == 0 && wrong_profile_on_first_call {"wrong-batch"} else {headers["x-tsz-review-batch"].to_str().unwrap()},"items":checks})),
+                    )
                 }
-                let model = if call == 0 && wrong_model_on_first_call {
-                    "unexpected-model"
-                } else {
-                    "opencode/opencode/deepseek-v4.1-flash-free"
-                };
-                let checks: Vec<_> = body["items"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|row| {
-                        assert!(row.get("entry_id").is_none() && row.get("sense_id").is_none());
-                        let verdict = if matches!(
-                            row["translation"].as_str(),
-                            Some("我们坐在河岸上。" | "我们在河岸边坐着。")
-                        ) {
-                            "consistent"
-                        } else {
-                            "mismatch"
-                        };
-                        json!({"index":row["index"],"verdict":verdict})
-                    })
-                    .collect();
-                axum::Json(json!({"checks":checks,"model":model}))
-            }
-        }),
-    );
+            },
+        ),
+    ).route("/v2/lexicon/entry-assistant/direct/review-status-v2", axum::routing::post(|| async {
+        ([("x-tsz-entry-assistant-profile", "deepseek-api-v1")], axum::Json(json!({"items":[]})))
+    }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
@@ -111,7 +120,7 @@ async fn review_fixture(
 }
 
 #[sqlx::test]
-async fn semantic_review_rejects_wrong_model_then_allows_explicit_retry(pool: PgPool) {
+async fn semantic_review_rejects_wrong_profile_then_allows_explicit_retry(pool: PgPool) {
     let actor = publisher(&pool).await;
     let (mut state, calls, server) = semantic_state(&pool, true, None).await;
     enable_semantic_review(&mut state);
@@ -125,6 +134,12 @@ async fn semantic_review_rejects_wrong_model_then_allows_explicit_retry(pool: Pg
     assert_eq!(status, StatusCode::OK, "{errors}");
     assert_eq!(errors["issues"].as_array().unwrap().len(), 2);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let recorded: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT model FROM lexicon_next.example_review_items")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(recorded, ["deepseek-flash"]);
     server.abort();
 }
 
@@ -315,12 +330,212 @@ async fn semantic_review_deduplicates_inflight_checks_and_discards_stale_results
     example["translations"][0]["content"]["text"] = json!("我们坐在河岸上。");
     edit_example(&state, actor, sentence, 1, &example).await;
     gate.resume.notify_one();
-    assert_eq!(first.await.unwrap().0, StatusCode::CONFLICT);
+    let (status, first_result) = first.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{first_result}");
+    assert!(
+        first_result["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["field"] == "sentence_review_pending")
+    );
+    let saved: Vec<String> =
+        sqlx::query_scalar("SELECT verdict FROM lexicon_next.example_review_items")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(saved, ["mismatch"], "only the unchanged usage is saved");
     let (status, reviewed) = negotiated(&state, actor, &path, false).await;
     assert_eq!(status, StatusCode::OK, "{reviewed}");
     assert_eq!(reviewed["issues"].as_array().unwrap().len(), 1);
     assert_eq!(reviewed["issues"][0]["field"], "sentence_usage_review");
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+    server.abort();
+}
+
+#[sqlx::test]
+async fn semantic_review_saves_unchanged_item_before_stale_preview_conflict(pool: PgPool) {
+    let actor = publisher(&pool).await;
+    let gate = Arc::new(Gate::default());
+    let (mut state, _, server) = semantic_state(&pool, false, Some(gate.clone())).await;
+    enable_semantic_review(&mut state);
+    let (path, mut draft, _, _) = review_fixture(&state, &pool, actor).await;
+    let first = tokio::spawn({
+        let state = state.clone();
+        let path = path.clone();
+        async move { negotiated(&state, actor, &path, false).await }
+    });
+    tokio::time::timeout(Duration::from_secs(3), gate.entered.notified())
+        .await
+        .unwrap();
+    draft["senses"][0]["definitions"][0]["text"] = json!("a different meaning");
+    let (status, body) = full_call(
+        &state,
+        actor,
+        "PUT",
+        &path,
+        json!({"expected_revision":3,"draft":draft}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    gate.resume.notify_one();
+    assert_eq!(first.await.unwrap().0, StatusCode::CONFLICT);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM lexicon_next.example_review_items")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1, "the unchanged translation is still committed");
+    server.abort();
+}
+
+#[sqlx::test]
+async fn recovery_replay_and_read_only_status_keep_state_without_legacy_fields(pool: PgPool) {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+    let actor = publisher(&pool).await;
+    let mut state = strict(with_storage(&pool).0);
+    enable_semantic_review(&mut state);
+    let rows = Arc::new(Mutex::new(BTreeMap::<String, Value>::new()));
+    let recovered = Arc::new(AtomicUsize::new(0));
+    let recorded = rows.clone();
+    let counter = recovered.clone();
+    let router = axum::Router::new()
+        .route("/v2/lexicon/entry-assistant/direct/review-status-v2", axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+            let recorded = recorded.clone();
+            async move {
+                let rows = recorded.lock().unwrap();
+                let results: Vec<_> = body["keys"].as_array().unwrap().iter().filter_map(|key| rows.get(key.as_str().unwrap()).cloned()).collect();
+                ([("x-tsz-entry-assistant-profile", "deepseek-api-v1")], axum::Json(json!({"items":results})))
+            }
+        }))
+        .route("/v2/lexicon/entry-assistant/direct/review-examples-v2", axum::routing::post(move |headers: axum::http::HeaderMap, axum::Json(body): axum::Json<Value>| {
+            let rows = rows.clone(); let count = counter.clone();
+            async move {
+                let mut rows = rows.lock().unwrap();
+                let results: Vec<_> = body["items"].as_array().unwrap().iter().map(|item| {
+                    let key = item["review_key"].as_str().unwrap();
+                    let row = rows.entry(key.to_owned()).or_insert_with(|| json!({"review_key":key,"state":"not_sent","attempt_id":Uuid::now_v7(),"reason":"example_review_not_sent","recoverable":true}));
+                    if body["recover"].as_array().unwrap().iter().any(|request| request["review_key"] == key) && row["state"] != "succeeded" {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        *row = json!({"review_key":key,"state":"succeeded","attempt_id":Uuid::now_v7(),"verdict":"consistent","reported_model":"deepseek-flash"});
+                    }
+                    row.clone()
+                }).collect();
+                ([("x-tsz-entry-assistant-profile", "deepseek-api-v1")], axum::Json(json!({"profile":"deepseek-api-v1","batch_key":headers["x-tsz-review-batch"].to_str().unwrap(),"items":results})))
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    state.vocabulary_agent = Some(Arc::new(tsz_rust::question_bank::worker::AgentConfig {
+        base_url: format!("http://{address}"),
+        outbound_token: "unit-test".into(),
+        client: reqwest::Client::new(),
+    }));
+    let (path, _, _, _) = review_fixture(&state, &pool, actor).await;
+    let (status, first) = negotiated(&state, actor, &path, false).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let target = first["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["field"] == "sentence_review_recoverable")
+        .unwrap();
+    let reference = target["message"]
+        .as_str()
+        .unwrap()
+        .split_once('（')
+        .unwrap()
+        .1
+        .trim_end_matches('）');
+    let url = format!("{path}/publication-preview");
+    let original = json!({"base_revision":3,"base_lifecycle_revision":1});
+    let (_, refresh) = request(
+        &state,
+        actor,
+        "POST",
+        &url,
+        &json!({"base_revision":3,"base_lifecycle_revision":1,"poll_only":true}),
+        &[],
+    )
+    .await;
+    let pending = refresh["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["field"] == "sentence_review_recoverable")
+        .unwrap();
+    assert!(pending["message"].as_str().unwrap().contains(reference));
+    assert_eq!(pending.as_object().unwrap().len(), 3);
+    let entry = Uuid::parse_str(path.rsplit('/').next().unwrap()).unwrap();
+    sqlx::query("INSERT INTO lexicon_next.example_review_leases(entry_id,claim_id,expires_at) VALUES($1,$2,now()+interval '10 seconds')")
+        .bind(entry).bind(Uuid::now_v7()).execute(&pool).await.unwrap();
+    let header = [("x-tsz-example-review-recover", reference)];
+    assert_eq!(
+        request(&state, actor, "POST", &url, &original, &header)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(recovered.load(Ordering::SeqCst), 0);
+    sqlx::query("DELETE FROM lexicon_next.example_review_leases WHERE entry_id=$1")
+        .bind(entry)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        request(&state, actor, "POST", &url, &original, &header)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(&state, actor, "POST", &url, &original, &header)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(recovered.load(Ordering::SeqCst), 1);
+    server.abort();
+}
+
+#[sqlx::test]
+async fn semantic_review_preserves_unchanged_legacy_confirmation(pool: PgPool) {
+    use sha2::{Digest, Sha256};
+    let actor = publisher(&pool).await;
+    let (mut state, calls, server) = semantic_state(&pool, false, None).await;
+    enable_semantic_review(&mut state);
+    let (path, draft, example, _) = review_fixture(&state, &pool, actor).await;
+    let (status, preview) = negotiated(&state, actor, &path, false).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let translation = preview["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|issue| issue["field"] == "sentence_translation_review")
+        .unwrap();
+    let id = Uuid::parse_str(translation["review_item_id"].as_str().unwrap()).unwrap();
+    let body = json!({"kind":"translation","headword":draft["headword"],"target_locale":"en-GB",
+        "medium_locale":"zh-Hans","example":example["content"]["text"],
+        "translation":example["translations"][0]["content"]["text"]});
+    let previous = json!([
+        "example-review-v1",
+        "opencode/opencode/deepseek-v4.1-flash-free",
+        body,
+        null
+    ]);
+    let version: String = Sha256::digest(previous.to_string())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    sqlx::query("UPDATE lexicon_next.example_review_items SET checked_version=$2,confirmed_version=$2 WHERE id=$1")
+        .bind(id).bind(&version).execute(&pool).await.unwrap();
+    let (status, replay) = negotiated(&state, actor, &path, false).await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    let issues = replay["issues"].as_array().unwrap();
+    assert_eq!(issues.len(), 1, "{replay}");
+    assert_eq!(issues[0]["field"], "sentence_usage_review");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     server.abort();
 }
 

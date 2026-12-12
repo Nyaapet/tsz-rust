@@ -811,21 +811,32 @@ pub(super) async fn advance_assistant(
     medium: &str,
 ) -> Result<NextAgentResult, AppError> {
     let config = state.vocabulary_agent.as_deref().ok_or_else(unavailable)?;
-    let response = send(
-        config,
-        "entry-assistant/advance",
-        wire,
-        Duration::from_secs(46),
-        false,
-        false,
-    )
-    .await?;
+    let response = config
+        .client
+        .post(format!(
+            "{}/v2/lexicon/entry-assistant/direct/advance",
+            config.base_url
+        ))
+        .bearer_auth(&config.outbound_token)
+        .header("Content-Type", "application/json")
+        .header(
+            super::example_review_agent::PROFILE_HEADER,
+            super::example_review_agent::PROFILE,
+        )
+        .body(wire.to_owned())
+        .timeout(Duration::from_secs(46))
+        .send()
+        .await
+        .map_err(|_| unavailable())?;
     if response.status() == StatusCode::CONFLICT {
         return Err(AppError::conflict(
             ErrorCode::IdempotencyConflict,
             None,
             "生成服务已拒绝原任务范围，请重新生成",
         ));
+    }
+    if !super::example_review_agent::has_profile(response.headers()) {
+        return Err(unavailable());
     }
     let mut output = decode(response).await?;
     validate_binding(&output, input)?;

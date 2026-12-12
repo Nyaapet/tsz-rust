@@ -380,6 +380,39 @@ async fn assistant_audio_reuses_manual_recording_and_waits_for_human_review(pool
     assert!(speech.calls.lock().unwrap().is_empty());
     let issue = &pending["issues"][0];
     assert_eq!(issue["field"], "sentence_usage_review");
+    // A task saved under an old execution profile must direct editors to the current draft,
+    // even when the underlying confirmation still exists.
+    let profile: String =
+        sqlx::query_scalar("SELECT model FROM lexicon_next.entry_assistant_tasks WHERE id=$1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE lexicon_next.entry_assistant_tasks SET model='legacy' WHERE id=$1")
+        .bind(task_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, legacy) = full_call(
+        &state,
+        actor,
+        "GET",
+        &format!("{path}/assistant-tasks/latest"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{legacy}");
+    assert_eq!(legacy["task"]["status"], "needs_attention");
+    assert_eq!(
+        legacy["task"]["issues"][0]["field"],
+        "assistant_configuration_conflict"
+    );
+    sqlx::query("UPDATE lexicon_next.entry_assistant_tasks SET model=$2 WHERE id=$1")
+        .bind(task_id)
+        .bind(profile)
+        .execute(&pool)
+        .await
+        .unwrap();
     let confirm = format!(
         "{path}/review-items/{}/confirm",
         issue["review_item_id"].as_str().unwrap()
