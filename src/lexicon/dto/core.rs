@@ -175,6 +175,14 @@ pub struct LiaisonBowl {
     )]
     #[schema(default = 0, minimum = -100, maximum = 100)]
     pub curve_pct: i8,
+    /// 弧顶在可移动范围内的水平偏移，负值向左，正值向右。
+    #[serde(
+        default,
+        deserialize_with = "deserialize_liaison_offset",
+        skip_serializing_if = "liaison_adjustment_is_zero"
+    )]
+    #[schema(default = 0, minimum = -100, maximum = 100)]
+    pub apex_pct: i8,
     #[serde(
         default,
         deserialize_with = "deserialize_liaison_offset",
