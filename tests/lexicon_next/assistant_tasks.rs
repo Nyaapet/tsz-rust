@@ -293,13 +293,13 @@ async fn existing_example(state: &AppState, actor: Uuid) -> (Value, Uuid, Value)
     (saved, id, variant)
 }
 
-async fn start_job(state: &AppState, actor: Uuid, entry: &Value) -> Uuid {
+pub(crate) async fn start_job(state: &AppState, actor: Uuid, entry: &Value) -> Uuid {
     let (status,json)=task_request(state,actor,entry,"/assistant-tasks","POST",json!({"request_id":Uuid::now_v7(),"base_revision":entry["revision"],"target_locale":"en-GB","medium_locale":"zh-Hans"})).await;
     assert_eq!(status, StatusCode::OK, "{json}");
     serde_json::from_value(json["task_id"].clone()).unwrap()
 }
 
-async fn due(pool: &PgPool, id: Uuid) {
+pub(crate) async fn due(pool: &PgPool, id: Uuid) {
     sqlx::query(
         "UPDATE lexicon_next.entry_assistant_tasks SET next_run_at=clock_timestamp() WHERE id=$1",
     )
@@ -1176,11 +1176,87 @@ async fn assistant_tasks_same_basis_retry_keeps_the_saved_plan_and_run(pool: PgP
     server.abort();
 }
 
-fn enable(state: &mut AppState) {
+pub(crate) fn enable(state: &mut AppState) {
     state.lexicon_next_entry_assistant_enabled = true;
     state.vocabulary_agent = Some(Arc::new(tsz_rust::question_bank::worker::AgentConfig {
         base_url: "http://127.0.0.1:1".into(),
         outbound_token: "test-".repeat(8),
         client: reqwest::Client::new(),
     }));
+}
+
+#[sqlx::test]
+async fn blocked_generation_allows_another_save_but_no_second_dispatch(pool: PgPool) {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    use tsz_rust::lexicon_next::assistant_tasks::run_until_stopped;
+    let mut state = AppState::for_test(pool.clone());
+    let actor = admin(&pool, GRANTS).await;
+    let (calls, server) = fake_agent(&mut state, FakeOutcome::Draft).await;
+    let (entry, _, _) = existing_example(&state, actor).await;
+    let save = start_job(&state, actor, &entry).await;
+    for _ in 0..2 {
+        due(&pool, save).await;
+        assert!(run_once(&state).await.unwrap());
+    }
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    server.abort();
+    let prepared=sqlx::query("UPDATE lexicon_next.entry_assistant_tasks SET next_run_at=now()+interval '1 hour' WHERE id=$1 AND stage='save' AND save_plan IS NOT NULL")
+        .bind(save).execute(&pool).await.unwrap();
+    assert_eq!(prepared.rows_affected(), 1);
+    // Keep the Agent socket open until shutdown. Only a database-only step may pass it.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    state.vocabulary_agent = Some(Arc::new(tsz_rust::question_bank::worker::AgentConfig {
+        base_url: format!("http://{}", listener.local_addr().unwrap()),
+        outbound_token: "fixture-".repeat(5),
+        client: reqwest::Client::new(),
+    }));
+    let slow = create(&state, actor).await;
+    start_job(&state, actor, &slow).await;
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let worker = tokio::spawn(run_until_stopped(state.clone(), rx));
+    let (socket, _) = timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let queued = start_job(&state, actor, &create(&state, actor).await).await;
+    due(&pool, save).await;
+    let landed = timeout(Duration::from_secs(3), async {
+        loop {
+            let stage: String = sqlx::query_scalar(
+                "SELECT stage FROM lexicon_next.entry_assistant_tasks WHERE id=$1",
+            )
+            .bind(save)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if stage == "audio" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    tx.send(true).unwrap();
+    assert!(!worker.is_finished());
+    drop(socket);
+    drop(listener);
+    timeout(Duration::from_secs(5), worker)
+        .await
+        .unwrap()
+        .unwrap();
+    landed.expect("short save blocked behind Agent");
+    let (status, read) = super::publications::full_call(
+        &state,
+        actor,
+        "GET",
+        &format!("/entries/{}", entry["id"].as_str().unwrap()),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(read["revision"], 3);
+    let idle:bool=sqlx::query_scalar("SELECT status='queued' AND lease_id IS NULL AND agent_request IS NULL FROM lexicon_next.entry_assistant_tasks WHERE id=$1")
+        .bind(queued).fetch_one(&pool).await.unwrap();
+    assert!(idle);
 }

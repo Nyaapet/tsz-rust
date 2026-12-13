@@ -52,6 +52,31 @@ async fn catalog_key(conn: &mut PgConnection) -> Result<String, AppError> {
     .map_err(AppError::internal)
 }
 
+/// A running receipt only authorizes another progress update. Any other
+/// state must go through the full preview, including the catalog check.
+pub(super) async fn running_progress(
+    conn: &mut PgConnection,
+    entry: Uuid,
+    revision: i64,
+    lifecycle: i64,
+) -> Result<Option<(Uuid, String)>, AppError> {
+    let key = catalog_key(conn).await?;
+    sqlx::query_as(
+        "SELECT COALESCE(progress_node_id,entry_id), COALESCE(progress,'正在准备词形配音')
+         FROM lexicon_next.form_audio_preparations
+         WHERE entry_id=$1 AND revision=$2 AND lifecycle_revision=$3 AND catalog_key=$4
+           AND state='running' AND heartbeat >= clock_timestamp() - interval '2 minutes'
+         FOR SHARE",
+    )
+    .bind(entry)
+    .bind(revision)
+    .bind(lifecycle)
+    .bind(key)
+    .fetch_optional(conn)
+    .await
+    .map_err(AppError::internal)
+}
+
 pub(super) async fn load(
     conn: &mut PgConnection,
     entry: Uuid,

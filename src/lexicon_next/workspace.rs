@@ -545,17 +545,6 @@ pub async fn command(
             }
             authorization.require_owned_action("words.publish", owner)?;
         }
-        if matches!(input.action, NextListAction::Archive) {
-            let referenced: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lexicon_next.entries e JOIN LATERAL (SELECT snapshot FROM lexicon_next.publications WHERE entry_id=e.id ORDER BY lifecycle_revision DESC LIMIT 1) p ON true CROSS JOIN LATERAL jsonb_array_elements(p.snapshot->'relation_targets') r WHERE e.status='published' AND e.id<>$1 AND r->>'entry_id'=$1::text)")
-                .bind(target.entry_id).fetch_one(&mut *tx).await.map_err(AppError::internal)?;
-            if referenced {
-                return Err(AppError::conflict(
-                    ErrorCode::RevisionConflict,
-                    None,
-                    "词条仍被已发布拓展词引用，请先更新引用方",
-                ));
-            }
-        }
         match input.action {
             NextListAction::Archive | NextListAction::Restore => {
                 let next = if matches!(input.action, NextListAction::Archive) {
@@ -607,6 +596,33 @@ pub async fn command(
         }
     }
     let entry_ids: Vec<_> = input.items.iter().map(|item| item.entry_id).collect();
+    if matches!(input.action, NextListAction::Archive) {
+        // Check only publications that remain effective after the whole batch.
+        // Draft references (including archived drafts) were checked separately above.
+        let referenced: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+                SELECT 1 FROM lexicon_next.entries e
+                JOIN LATERAL (
+                    SELECT snapshot FROM lexicon_next.publications
+                    WHERE entry_id=e.id ORDER BY lifecycle_revision DESC LIMIT 1
+                ) p ON true
+                CROSS JOIN LATERAL jsonb_array_elements(p.snapshot->'relation_targets') r
+                WHERE e.status='published'
+                  AND r->>'entry_id' IN (SELECT id::text FROM unnest($1::uuid[]) AS ids(id))
+            )",
+        )
+        .bind(&entry_ids)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(AppError::internal)?;
+        if referenced {
+            return Err(AppError::conflict(
+                ErrorCode::RevisionConflict,
+                None,
+                "词条仍被已发布拓展词引用，请先更新引用方",
+            ));
+        }
+    }
     if matches!(
         input.action,
         NextListAction::Archive | NextListAction::Delete

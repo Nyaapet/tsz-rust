@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 pub(super) const BATCH_SIZE: usize = 12;
 pub(super) const STATUS_BATCH_SIZE: usize = 256;
+pub(super) const REVIEW_TIMEOUT: Duration = Duration::from_secs(46);
 pub(super) const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 // Leave headroom in the 64 KiB Agent request budget for the review instruction.
 pub(super) const BATCH_BODY_LIMIT: usize = 60 * 1024;
@@ -192,7 +193,7 @@ pub(super) async fn review(
             agent.base_url
         ))
         .bearer_auth(&agent.outbound_token)
-        .timeout(Duration::from_secs(46))
+        .timeout(REVIEW_TIMEOUT)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .header(PROFILE_HEADER, PROFILE)
         .header(BATCH_HEADER, batch_key)

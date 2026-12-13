@@ -503,12 +503,18 @@ async fn window_statuses(
         .map_err(|_| example_review_agent::unavailable())?
 }
 
+fn status_deadline(work_until: Option<tokio::time::Instant>) -> tokio::time::Instant {
+    let limit = tokio::time::Instant::now() + example_review_agent::STATUS_TIMEOUT;
+    work_until.map_or(limit, |end| end.min(limit))
+}
+
 pub(super) async fn poll(
     state: &AppState,
     pending: &[Check],
     test_run: Option<&str>,
+    work_until: Option<tokio::time::Instant>,
 ) -> Vec<ReviewDiagnostic> {
-    let deadline = tokio::time::Instant::now() + example_review_agent::STATUS_TIMEOUT;
+    let deadline = status_deadline(work_until);
     let mut issues = Vec::new();
     for window in pending.chunks(example_review_agent::STATUS_BATCH_SIZE) {
         match window_statuses(state, window, test_run, deadline).await {
@@ -579,12 +585,13 @@ async fn next_batch(
     state: &AppState,
     pending: Vec<Check>,
     test_run: Option<&str>,
+    work_until: Option<tokio::time::Instant>,
     evaluation: &mut Evaluation,
 ) -> Result<(Vec<Check>, Vec<Item>), AppError> {
     let mut selected = Vec::new();
     let mut items = Vec::new();
     let mut remaining = pending.into_iter().peekable();
-    let deadline = tokio::time::Instant::now() + example_review_agent::STATUS_TIMEOUT;
+    let deadline = status_deadline(work_until);
     let mut error = None;
     while remaining.peek().is_some() {
         let window: Vec<_> = remaining
@@ -651,6 +658,7 @@ pub(super) async fn evaluate(
     pending: Vec<Check>,
     recovery: Option<&Recover>,
     test_run: Option<&str>,
+    work_until: Option<tokio::time::Instant>,
 ) -> Result<Evaluation, AppError> {
     let mut evaluation = Evaluation::default();
     let (pending, items) = if recovery.is_some() {
@@ -658,7 +666,7 @@ pub(super) async fn evaluate(
         evaluation.issues.extend(issues);
         (pending, items)
     } else {
-        next_batch(state, pending, test_run, &mut evaluation).await?
+        next_batch(state, pending, test_run, work_until, &mut evaluation).await?
     };
     if items.is_empty() {
         return if recovery.is_some() {
@@ -679,7 +687,17 @@ pub(super) async fn evaluate(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    match example_review_agent::review(state, &batch_key, &items, recovery, test_run).await {
+    // Do not launch a paid attempt (including recovery) if it may be cut
+    // short by this request. Still commit any verified status results below.
+    let outcome = if work_until.is_some_and(|end| {
+        end.saturating_duration_since(tokio::time::Instant::now())
+            < example_review_agent::REVIEW_TIMEOUT
+    }) {
+        Err(example_review_agent::unavailable())
+    } else {
+        example_review_agent::review(state, &batch_key, &items, recovery, test_run).await
+    };
+    match outcome {
         Ok(outcomes) => {
             for (check, outcome) in pending.into_iter().zip(outcomes) {
                 apply_outcome(&mut evaluation, check, outcome);
@@ -705,25 +723,47 @@ pub(super) async fn save(
     if valid != Some(true) {
         return Ok(None);
     }
-    for (check, verdict, model) in evaluation.checks {
-        let Some(check) = pending
-            .iter()
-            .find(|current| current.key == check.key && current.version == check.version)
+    // Only the current draft can tell us which confirmations a replacement
+    // translation inherits. A late verdict cannot overwrite a settled item.
+    let mut current: BTreeMap<_, _> = pending
+        .iter()
+        .map(|check| (check.key.as_str(), check))
+        .collect();
+    let mut rows = Vec::new();
+    let mut inherited = Vec::new();
+    for (submitted, verdict, model) in evaluation.checks {
+        let Some(check) = current
+            .remove(submitted.key.as_str())
+            .filter(|check| check.version == submitted.version)
         else {
             continue;
         };
-        sqlx::query("INSERT INTO lexicon_next.example_review_items(id,entry_id,item_key,family_key,checked_version,verdict,needs_confirmation,model)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8)
-          ON CONFLICT(entry_id,item_key) DO UPDATE SET checked_version=EXCLUDED.checked_version,
-          verdict=EXCLUDED.verdict,model=EXCLUDED.model,confirmed_version=NULL,superseded=false,
-          needs_confirmation=lexicon_next.example_review_items.needs_confirmation OR EXCLUDED.needs_confirmation")
-          .bind(Uuid::now_v7()).bind(entry).bind(&check.key).bind(&check.family).bind(&check.version).bind(verdict.code())
-          .bind(check.inherits.is_some() || !matches!(verdict,Verdict::Consistent)).bind(&model)
-          .execute(&mut *conn).await.map_err(AppError::internal)?;
+        rows.push(json!({
+            "id":Uuid::now_v7(), "item_key":check.key, "family_key":check.family,
+            "checked_version":check.version, "verdict":verdict.code(), "model":model,
+            "needs_confirmation":check.inherits.is_some() || !matches!(verdict, Verdict::Consistent),
+        }));
         if let Some(previous) = check.inherits {
-            sqlx::query("UPDATE lexicon_next.example_review_items SET superseded=true WHERE entry_id=$1 AND id=$2")
-                .bind(entry).bind(previous).execute(&mut *conn).await.map_err(AppError::internal)?;
+            inherited.push(previous);
         }
+    }
+    if !rows.is_empty() {
+        sqlx::query(
+            "INSERT INTO lexicon_next.example_review_items AS saved
+                (id,entry_id,item_key,family_key,checked_version,verdict,needs_confirmation,model)
+             SELECT id,$1,item_key,family_key,checked_version,verdict,needs_confirmation,model
+             FROM jsonb_to_recordset($2) AS r(id uuid,item_key text,family_key text,
+                checked_version text,verdict text,needs_confirmation boolean,model text)
+             ON CONFLICT(entry_id,item_key) DO UPDATE SET checked_version=EXCLUDED.checked_version,
+                verdict=EXCLUDED.verdict,model=EXCLUDED.model,confirmed_version=NULL,superseded=false,
+                needs_confirmation=saved.needs_confirmation OR EXCLUDED.needs_confirmation",
+        )
+        .bind(entry).bind(sqlx::types::Json(rows))
+        .execute(&mut *conn).await.map_err(AppError::internal)?;
+    }
+    if !inherited.is_empty() {
+        sqlx::query("UPDATE lexicon_next.example_review_items SET superseded=true WHERE entry_id=$1 AND id=ANY($2)")
+            .bind(entry).bind(&inherited).execute(conn).await.map_err(AppError::internal)?;
     }
     Ok(Some(evaluation.issues))
 }
@@ -966,9 +1006,9 @@ mod batch_tests {
                 client: reqwest::Client::new(),
             },
         ));
-        assert_eq!(poll(&state, &pending, None).await.len(), 4);
+        assert_eq!(poll(&state, &pending, None, None).await.len(), 4);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-        let result = evaluate(&state, pending, None, None).await.unwrap();
+        let result = evaluate(&state, pending, None, None, None).await.unwrap();
         assert_eq!(result.checks.len(), 1);
         assert_eq!(result.issues.len(), 3);
         assert_eq!(result.issues[0].issue.field, "sentence_review_pending");
@@ -1032,7 +1072,7 @@ mod batch_tests {
                 outbound_token: "test-token".into(),
                 client: reqwest::Client::new(),
             }));
-            let result = evaluate(&state, pending, None, None).await.unwrap();
+            let result = evaluate(&state, pending, None, None, None).await.unwrap();
             assert_eq!(result.checks.len(), if write_fails { 1 } else { 13 });
             assert_eq!(
                 result.after_save_error.map(|error| error.status_code()),
@@ -1092,6 +1132,31 @@ mod batch_tests {
     }
 
     #[tokio::test]
+    async fn limited_time_preserves_known_verdict_without_dispatching_new_items() {
+        let pending: Vec<_> = (0..example_review_agent::STATUS_BATCH_SIZE)
+            .map(|i| check(format!("translation {i}")))
+            .collect();
+        let known = json!({
+            "review_key":project(&pending[0]).unwrap().review_key, "state":"succeeded",
+            "attempt_id":Uuid::now_v7(),"verdict":"consistent","reported_model":"deepseek-flash"
+        });
+        let expected_key = pending[0].key.clone();
+        let (state, server, writes) = with_failed_status_window(vec![known]).await;
+        let end = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        let evidence = evaluate(&state, pending, None, None, Some(end))
+            .await
+            .unwrap();
+        assert_eq!(evidence.checks.len(), 1);
+        assert_eq!(evidence.checks[0].0.key, expected_key);
+        assert_eq!(
+            evidence.after_save_error.unwrap().status_code(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(writes.load(Ordering::SeqCst), 0);
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn preview_reports_status_failure_without_authorized_items() {
         for has_verdict in [false, true] {
             let pending: Vec<_> = (0..257)
@@ -1105,7 +1170,7 @@ mod batch_tests {
                     "attempt_id":Uuid::now_v7(),"verdict":"consistent","reported_model":"deepseek-flash"});
             }
             let (state, server, writes) = with_failed_status_window(known).await;
-            let response = evaluate(&state, pending, None, None).await;
+            let response = evaluate(&state, pending, None, None, None).await;
             if has_verdict {
                 let evidence = response.unwrap();
                 assert_eq!(evidence.checks.len(), 1);
@@ -1137,7 +1202,7 @@ mod batch_tests {
         let (state, server, writes) = with_failed_status_window(vec![json!({
             "review_key":key,"state":"not_sent","attempt_id":attempt,"reason":"example_review_not_sent","recoverable":true,
         })]).await;
-        let issues = poll(&state, &pending, None).await;
+        let issues = poll(&state, &pending, None, None).await;
         assert_eq!(issues.len(), 2);
         assert_eq!(issues[0].key, pending[0].key);
         assert_eq!(issues[0].issue.field, "sentence_review_recoverable");
@@ -1164,7 +1229,7 @@ mod batch_tests {
             for check in &mut pending[split..] {
                 check.variant = Uuid::now_v7();
             }
-            let issues = poll(&state, &pending, None).await;
+            let issues = poll(&state, &pending, None, None).await;
             // The status read failed for both items. A shared example can change
             // before the next prepare reloads these pending checks.
             for check in &mut pending[split..split + changed] {
@@ -1230,7 +1295,7 @@ mod batch_tests {
                 client: reqwest::Client::new(),
             },
         ));
-        let result = evaluate(&state, pending, None, None).await.unwrap();
+        let result = evaluate(&state, pending, None, None, None).await.unwrap();
         assert_eq!(result.checks.len(), 1);
         assert_eq!(result.issues.len(), 256);
         task.abort();

@@ -284,7 +284,7 @@ pub struct NextGenerationCandidates {
     pub candidate: Option<NextGenerationCandidate>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Clone, Copy)]
 pub struct GenerationCapability {
     pub generation: bool,
     #[serde(default)]
@@ -299,11 +299,42 @@ pub struct GenerationCapability {
     pub dictionary_refresh: bool,
 }
 
+#[derive(Default)]
+pub(crate) struct CapabilityProbe {
+    current: tokio::sync::Mutex<Option<InFlight>>,
+}
+
+struct InFlight {
+    agent: std::sync::Weak<AgentConfig>,
+    probe: std::sync::Weak<tokio::sync::OnceCell<GenerationCapability>>,
+}
+
 pub async fn capability(state: &AppState) -> GenerationCapability {
     let Some(config) = &state.vocabulary_agent else {
         return GenerationCapability::default();
     };
-    read_capability(config).await.unwrap_or_default()
+    // Share the remote read only. Each caller checks access and projects
+    // its own capability headers. No successful or failed probe is cached.
+    let agent = std::sync::Arc::downgrade(config);
+    let probe = {
+        let mut slot = state.lexicon_probe.current.lock().await;
+        if let Some(flight) = slot.as_ref()
+            && flight.agent.ptr_eq(&agent)
+            && let Some(active) = flight.probe.upgrade()
+        {
+            active
+        } else {
+            let active = std::sync::Arc::new(tokio::sync::OnceCell::new());
+            *slot = Some(InFlight {
+                agent,
+                probe: std::sync::Arc::downgrade(&active),
+            });
+            active
+        }
+    };
+    *probe
+        .get_or_init(|| async { read_capability(config).await.unwrap_or_default() })
+        .await
 }
 
 async fn read_capability(config: &AgentConfig) -> Result<GenerationCapability, AppError> {

@@ -101,16 +101,24 @@ struct Access {
     status: String,
 }
 
+async fn lock_editor(
+    tx: &mut Transaction<'_, Postgres>,
+    auth: &AdminAuth,
+) -> Result<permissions::AdminAuthorization, AppError> {
+    permissions::lock_session(tx, auth, "words.edit").await?;
+    let access = permissions::lock(tx, auth.subject).await?;
+    access.require("words.access")?;
+    access.require("sentences.access")?;
+    Ok(access)
+}
+
 async fn bind_entry(
     tx: &mut Transaction<'_, Postgres>,
     auth: &AdminAuth,
     entry: Uuid,
     run: Option<&str>,
 ) -> Result<Access, AppError> {
-    permissions::lock_session(tx, auth, "words.edit").await?;
-    let access = permissions::lock(tx, auth.subject).await?;
-    access.require("words.access")?;
-    access.require("sentences.access")?;
+    let access = lock_editor(tx, auth).await?;
     repository::lock_list_writers(tx).await?;
     let (owner,revision,lifecycle,status):(Uuid,i64,i64,String)=sqlx::query_as("SELECT owner_id,revision,lifecycle_revision,status FROM lexicon_next.entries WHERE id=$1 FOR UPDATE")
         .bind(entry).fetch_optional(&mut **tx).await.map_err(AppError::internal)?.ok_or_else(||AppError::not_found("entry not found"))?;
@@ -150,6 +158,7 @@ async fn basis(
     Ok(Basis {
         entry,
         lifecycle: access.lifecycle,
+        verified_audio: Default::default(),
     })
 }
 
@@ -619,14 +628,38 @@ struct Claim {
     audio_pending: Option<Value>,
     issues: Value,
     lease_id: Uuid,
+    queue_ms: i64,
+    age_ms: i64,
 }
 
-async fn claim(state: &AppState) -> Result<Option<Claim>, AppError> {
-    sqlx::query_as("WITH due AS (SELECT id FROM lexicon_next.entry_assistant_tasks WHERE status IN ('queued','running') AND next_run_at<=clock_timestamp()
-        AND (lease_until IS NULL OR lease_until<=clock_timestamp()) ORDER BY next_run_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
-      UPDATE lexicon_next.entry_assistant_tasks AS t SET status='running',lease_id=$1,lease_until=clock_timestamp()+interval '90 seconds'
-      FROM due WHERE t.id=due.id RETURNING t.*")
-        .bind(Uuid::now_v7()).fetch_optional(&state.pool).await.map_err(AppError::internal)
+#[derive(Clone, Copy, Debug)]
+enum Lane {
+    General,
+    SaveOnly,
+}
+
+async fn claim(state: &AppState, lane: Lane) -> Result<Option<Claim>, AppError> {
+    sqlx::query_as(
+        "WITH due AS (
+            SELECT id, greatest(next_run_at, lease_until) AS eligible_at
+            FROM lexicon_next.entry_assistant_tasks
+            WHERE status IN ('queued','running') AND next_run_at<=clock_timestamp()
+              AND (lease_until IS NULL OR lease_until<=clock_timestamp())
+              AND (NOT $2 OR (stage='save' AND save_plan IS NOT NULL))
+            ORDER BY next_run_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+         )
+         UPDATE lexicon_next.entry_assistant_tasks AS t
+         SET status='running',lease_id=$1,lease_until=clock_timestamp()+interval '90 seconds'
+         FROM due WHERE t.id=due.id
+         RETURNING t.*,
+            (extract(epoch FROM clock_timestamp()-due.eligible_at)*1000)::bigint AS queue_ms,
+            (extract(epoch FROM clock_timestamp()-t.created_at)*1000)::bigint AS age_ms",
+    )
+    .bind(Uuid::now_v7())
+    .bind(matches!(lane, Lane::SaveOnly))
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(AppError::internal)
 }
 
 async fn owner_is_current(
@@ -702,11 +735,13 @@ async fn audio_step(
         auth.subject,
         true,
     )?;
-    let inventory = assistant_audio::inventory(&scoped, &saved.entry, &job.medium_locale).await?;
+    let verified = job.audio_pending.is_none().then_some(&saved.verified_audio);
+    let inventory =
+        assistant_audio::inventory(&scoped, &saved.entry, &job.medium_locale, verified).await?;
     let Some(target) = inventory.first_missing else {
         let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
         current_basis(&mut tx, auth, job, saved).await?;
-        sqlx::query("UPDATE lexicon_next.entry_assistant_tasks SET stage='publication_check',audio_ready=$3,audio_total=$4,audio_pending=NULL,
+        sqlx::query("UPDATE lexicon_next.entry_assistant_tasks SET stage='publication_check',basis=basis-'verified_audio',audio_ready=$3,audio_total=$4,audio_pending=NULL,
           issues='[]',lease_id=NULL,lease_until=NULL,next_run_at=clock_timestamp()
           WHERE id=$1 AND lease_id=$2 AND lease_until>clock_timestamp()")
           .bind(job.id).bind(job.lease_id).bind(inventory.ready).bind(inventory.total).execute(&mut *tx).await.map_err(AppError::internal)?;
@@ -760,6 +795,7 @@ async fn audio_step(
     .await?;
     current.entry.sentence_resources =
         Some(super::sentence_drafts::resources(&mut tx, &current.entry.draft).await?);
+    current.verified_audio = inventory.verified;
     let updated=sqlx::query("UPDATE lexicon_next.entry_assistant_tasks SET basis=$3,audio_ready=$4,audio_total=$5,audio_pending=NULL,
         lease_id=NULL,lease_until=NULL,next_run_at=clock_timestamp() WHERE id=$1 AND lease_id=$2 AND lease_until>clock_timestamp()")
         .bind(job.id).bind(job.lease_id).bind(to(&current)?).bind(inventory.ready+1).bind(inventory.total)
@@ -777,19 +813,19 @@ async fn check(
     run: Option<&str>,
     poll_only: bool,
 ) -> Result<NextPublicationPreview, AppError> {
-    let Json(preview) = super::publications::preview(
-        State(state.clone()),
+    super::publications::preview_entry(
+        state.clone(),
         auth.clone(),
-        ApiPath(saved.entry.id),
+        saved.entry.id,
         headers(run)?,
-        ApiJson(NextPublicationBase {
+        NextPublicationBase {
             poll_only,
             base_revision: saved.entry.revision,
             base_lifecycle_revision: saved.lifecycle,
-        }),
+        },
+        None,
     )
-    .await?;
-    Ok(preview)
+    .await
 }
 
 fn review_attention_field(field: &str) -> bool {
@@ -811,18 +847,97 @@ fn only_confirmations(preview: &NextPublicationPreview) -> bool {
             .all(|issue| issue.review_item_id.is_some() && issue.content_version.is_some())
 }
 
+/// An in-flight synthesis has no publishable result. Fence the current
+/// editor and versions without serializing this wait with unrelated saves.
+async fn wait_for_form_audio(
+    state: &AppState,
+    auth: &AdminAuth,
+    job: &Claim,
+    saved: &Basis,
+) -> Result<bool, AppError> {
+    let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
+    let access = lock_editor(&mut tx, auth).await?;
+    // Without the list lock, follow the purge path's run-before-entry order.
+    let run = test_resources::entry_run(&mut tx, job.entry_id).await?;
+    test_resources::require_same_run(job.test_run.as_deref(), run.as_deref())?;
+    if let Some(run) = run.as_deref() {
+        test_resources::lock_registered_run(&mut tx, auth.subject, run).await?;
+    }
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT owner_id FROM lexicon_next.entries
+         WHERE id=$1 AND revision=$2 AND lifecycle_revision=$3
+           AND medium_locale=$4 AND status<>'archived' FOR SHARE",
+    )
+    .bind(job.entry_id)
+    .bind(saved.entry.revision)
+    .bind(saved.lifecycle)
+    .bind(&job.medium_locale)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(AppError::internal)?;
+    let owner = owner.ok_or_else(conflict)?;
+    access.require_owned_action("words.edit", owner)?;
+    access.require_owned_action("words.publish", owner)?;
+    lock_active_session(&mut tx, auth).await?;
+    let expected = revisions(saved);
+    if !expected.is_empty() {
+        let current: Vec<(Uuid, i64, Uuid)> = sqlx::query_as(
+            "SELECT id,revision,owner_id FROM lexicon_next.sentences WHERE id=ANY($1) ORDER BY id FOR SHARE",
+        )
+        .bind(expected.keys().copied().collect::<Vec<_>>())
+        .fetch_all(&mut *tx).await.map_err(AppError::internal)?;
+        if current.len() != expected.len() {
+            return Err(conflict());
+        }
+        for (id, revision, owner) in current {
+            if expected.get(&id) != Some(&revision) {
+                return Err(conflict());
+            }
+            access.require_owned_action("sentences.publish", owner)?;
+        }
+    }
+    let Some((node, message)) = super::form_audio_preparation::running_progress(
+        &mut tx,
+        job.entry_id,
+        saved.entry.revision,
+        saved.lifecycle,
+    )
+    .await?
+    else {
+        tx.rollback().await.map_err(AppError::internal)?;
+        return Ok(false);
+    };
+    let progress = issue(node, "form_audio_preparing", &message);
+    sqlx::query(
+        "UPDATE lexicon_next.entry_assistant_tasks
+         SET issues=$3,preview_token=NULL,lease_id=NULL,lease_until=NULL,
+             next_run_at=clock_timestamp()+interval '1 second'
+         WHERE id=$1 AND lease_id=$2 AND lease_until>clock_timestamp()",
+    )
+    .bind(job.id)
+    .bind(job.lease_id)
+    .bind(to([progress])?)
+    .execute(&mut *tx)
+    .await
+    .map_err(AppError::internal)?;
+    tx.commit().await.map_err(AppError::internal)?;
+    Ok(true)
+}
+
 async fn publication_step(
     state: &AppState,
     auth: &AdminAuth,
     job: &Claim,
     saved: &Basis,
 ) -> Result<(), AppError> {
+    let previous = job.issues.as_array().map(Vec::as_slice).unwrap_or_default();
+    let poll = previous
+        .iter()
+        .any(|issue| issue["field"] == "form_audio_preparing");
+    if poll && previous.len() == 1 && wait_for_form_audio(state, auth, job, saved).await? {
+        return Ok(());
+    }
     owner_is_current(state, auth, job, saved).await?;
-    let poll = job.issues.as_array().is_some_and(|issues| {
-        issues
-            .iter()
-            .any(|issue| issue["field"] == "form_audio_preparing")
-    });
     let preview = check(state, auth, saved, job.test_run.as_deref(), poll).await?;
     let status = if preview.can_publish && preview.issues.is_empty() {
         "ready"
@@ -863,11 +978,36 @@ async fn publication_step(
     permissions::lock(&mut tx, auth.subject)
         .await?
         .require_owned_action("words.publish", saved.entry.owner_id)?;
-    sqlx::query("UPDATE lexicon_next.entry_assistant_tasks SET status=$3,issues=$4,preview_token=$5,
-        lease_id=NULL,lease_until=NULL,next_run_at=clock_timestamp()+interval '1 second' WHERE id=$1 AND lease_id=$2 AND lease_until>clock_timestamp()")
-        .bind(job.id).bind(job.lease_id).bind(status).bind(to(issues)?).bind((status=="ready").then_some(preview.preview_token))
-        .execute(&mut *tx).await.map_err(AppError::internal)?;
-    tx.commit().await.map_err(AppError::internal)
+    let age_ms: Option<i64> = sqlx::query_scalar(
+        "UPDATE lexicon_next.entry_assistant_tasks SET status=$3,issues=$4,preview_token=$5,
+         lease_id=NULL,lease_until=NULL,next_run_at=clock_timestamp()+interval '1 second'
+         WHERE id=$1 AND lease_id=$2 AND lease_until>clock_timestamp()
+         RETURNING (extract(epoch FROM clock_timestamp()-created_at)*1000)::bigint",
+    )
+    .bind(job.id)
+    .bind(job.lease_id)
+    .bind(status)
+    .bind(to(&issues)?)
+    .bind((status == "ready").then_some(preview.preview_token))
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(AppError::internal)?;
+    tx.commit().await.map_err(AppError::internal)?;
+    if let Some(age_ms) = age_ms
+        && status != "running"
+    {
+        tracing::info!(
+            event = "lexicon_next_assistant_check",
+            status,
+            age_ms,
+            unknown_items = issues
+                .iter()
+                .filter(|issue| issue.field == "sentence_review_unknown")
+                .count(),
+            advances = job.generated_calls,
+        );
+    }
+    Ok(())
 }
 
 fn revisions(basis: &Basis) -> std::collections::BTreeMap<Uuid, i64> {
@@ -956,6 +1096,7 @@ async fn work(state: &AppState, job: &Claim) -> Result<(), AppError> {
             Basis {
                 entry,
                 lifecycle: saved.lifecycle,
+                verified_audio: Default::default(),
             }
         } else {
             current_basis(&mut tx, &auth, job, &saved).await?
@@ -973,7 +1114,7 @@ async fn work(state: &AppState, job: &Claim) -> Result<(), AppError> {
         }
         return tx.commit().await.map_err(AppError::internal);
     }
-    if job.generated_calls >= MAX_ADVANCES {
+    if job.stage != "generate" || job.generated_calls >= MAX_ADVANCES {
         return Err(unavailable());
     }
     owner_is_current(state, &auth, job, &saved).await?;
@@ -1092,10 +1233,23 @@ async fn work(state: &AppState, job: &Claim) -> Result<(), AppError> {
     } else {
         vec![]
     };
-    sqlx::query("UPDATE lexicon_next.entry_assistant_tasks SET agent_result=$3,save_plan=$4,status=$5,stage=$6,issues=$7,lease_until=NULL,lease_id=NULL,next_run_at=clock_timestamp()+interval '1 second'
-      WHERE id=$1 AND lease_id=$2 AND lease_until>clock_timestamp()")
-        .bind(job.id).bind(job.lease_id).bind(to(&result)?).bind(&plan).bind(if failed {"failed"} else {"running"})
-        .bind(if plan.is_some(){"save"}else{"generate"}).bind(to(issues)?).execute(&state.pool).await.map_err(AppError::internal)?;
+    let written = sqlx::query(
+        "UPDATE lexicon_next.entry_assistant_tasks SET agent_result=$3,save_plan=$4,status=$5,stage=$6,
+         issues=$7,lease_until=NULL,lease_id=NULL,next_run_at=clock_timestamp()+interval '1 second'
+         WHERE id=$1 AND lease_id=$2 AND lease_until>clock_timestamp()",
+    )
+    .bind(job.id).bind(job.lease_id).bind(to(&result)?).bind(&plan)
+    .bind(if failed {"failed"} else {"running"})
+    .bind(if plan.is_some(){"save"}else{"generate"}).bind(to(&issues)?)
+    .execute(&state.pool).await.map_err(AppError::internal)?;
+    if written.rows_affected() == 1
+        && let Some(problem) = issues.first()
+    {
+        tracing::info!(
+            event = "lexicon_next_assistant_generation_failed",
+            reason = problem.field.as_str()
+        );
+    }
     Ok(())
 }
 
@@ -1103,13 +1257,28 @@ async fn work(state: &AppState, job: &Claim) -> Result<(), AppError> {
 /// of HTTP clients; tests can drive it with an isolated database and Agent.
 #[doc(hidden)]
 pub async fn run_once(state: &AppState) -> Result<bool, AppError> {
+    run_step(state, Lane::General).await
+}
+
+async fn run_step(state: &AppState, lane: Lane) -> Result<bool, AppError> {
     if !enabled(state) {
         return Ok(false);
     }
-    let Some(job) = claim(state).await? else {
+    let Some(job) = claim(state, lane).await? else {
         return Ok(false);
     };
-    if let Err(error) = work(state, &job).await {
+    let started = std::time::Instant::now();
+    let result = work(state, &job).await;
+    tracing::info!(
+        event = "lexicon_next_assistant_step",
+        ?lane,
+        stage = job.stage.as_str(),
+        queue_ms = job.queue_ms,
+        task_age_ms = job.age_ms,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        error = ?result.as_ref().err().map(AppError::code),
+    );
+    if let Err(error) = result {
         if job.stage == "audio" && error.code() == ErrorCode::SpeechPreviewInProgress {
             sqlx::query("UPDATE lexicon_next.entry_assistant_tasks SET lease_id=NULL,lease_until=NULL,next_run_at=clock_timestamp()+interval '2 seconds'
                 WHERE id=$1 AND lease_id=$2 AND lease_until>clock_timestamp()")
@@ -1194,12 +1363,27 @@ pub(crate) fn run_worker(state: AppState, workers: &mut crate::deployment_worker
     if !enabled(&state) {
         return;
     }
-    workers.spawn("lexicon-entry-assistant", move |mut stop| async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(1));
-        while crate::deployment_workers::next(&mut stop, tick.tick()).await {
-            if run_once(&state).await.is_err() {
-                tracing::warn!(event = "entry_assistant_worker_step_failed");
-            }
-        }
+    workers.spawn("lexicon-entry-assistant", move |stop| {
+        run_until_stopped(state, stop)
     });
+}
+
+/// Keep exactly one lane capable of dispatching external work. A second
+/// lane can only commit already persisted save plans. Both drain on stop.
+#[doc(hidden)]
+pub async fn run_until_stopped(state: AppState, stop: tokio::sync::watch::Receiver<bool>) {
+    tokio::join!(
+        run_lane(&state, stop.clone(), Lane::General),
+        run_lane(&state, stop, Lane::SaveOnly),
+    );
+}
+
+async fn run_lane(state: &AppState, mut stop: tokio::sync::watch::Receiver<bool>, lane: Lane) {
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    while crate::deployment_workers::next(&mut stop, tick.tick()).await {
+        if run_step(state, lane).await.is_err() {
+            tracing::warn!(event = "entry_assistant_worker_step_failed", ?lane);
+        }
+    }
 }

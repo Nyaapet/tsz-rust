@@ -423,7 +423,15 @@ pub(super) async fn save_in_tx(
     )?;
     super::components::prepare(tx, draft, &previous).await?;
     let conn = &mut **tx;
-    super::relations::prepare(conn, id, draft, &previous, capabilities.relations).await?;
+    super::relations::prepare(
+        conn,
+        id,
+        draft,
+        &previous,
+        capabilities.relations,
+        registered.as_deref(),
+    )
+    .await?;
     language::validate(&language, draft)?;
     let taxonomy_refs = super::equivalents::prepare(
         conn,

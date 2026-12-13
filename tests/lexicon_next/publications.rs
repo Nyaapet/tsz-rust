@@ -1141,6 +1141,23 @@ async fn publication_binds_shared_sentence_versions_and_permissions(pool: PgPool
         published["snapshot"]["sentence_resources"][0]["revision"],
         2
     );
+    let summary_url = format!(
+        "/workspace/entry-states?entry_ids={}",
+        saved["id"].as_str().unwrap()
+    );
+    let stamps_url = format!("{summary_url}&include_sentences=true");
+    let (code, states) = full_call(&state, actor, "GET", &stamps_url, Value::Null).await;
+    assert_eq!(code, StatusCode::OK, "{states}");
+    let summary = &states["items"][0];
+    assert_eq!(
+        summary["current"],
+        json!({"id":published["id"],"revision":3})
+    );
+    assert_eq!(summary["has_unpublished_changes"], false);
+    assert_eq!(
+        summary["sentence_revisions"],
+        json!([{"id":sentence,"revision":2}])
+    );
     let references = format!("{path}/inbound-references");
     let (status, both) = full_call(&state, actor, "GET", &references, Value::Null).await;
     assert_eq!(status, StatusCode::OK, "{both}");
@@ -1174,6 +1191,23 @@ async fn publication_binds_shared_sentence_versions_and_permissions(pool: PgPool
         .unwrap(),
         0
     );
+    let (code, limited) = full_call(&state, reader, "GET", &summary_url, Value::Null).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(limited["items"][0]["has_unpublished_changes"], true);
+    assert!(limited["items"][0].get("sentence_revisions").is_none());
+    assert!(!limited.to_string().contains(&sentence.to_string()));
+    assert_eq!(
+        full_call(&state, reader, "GET", &stamps_url, Value::Null)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let (_, latest) = full_call(&state, actor, "GET", &stamps_url, Value::Null).await;
+    assert_eq!(
+        latest["items"][0]["sentence_revisions"],
+        json!([{"id":sentence,"revision":3}])
+    );
+    assert_eq!(latest["items"][0]["revision"], 3);
     let (_, read) = full_call(
         &state,
         actor,
@@ -1762,14 +1796,33 @@ async fn publication_archive_restore_and_delete_preserve_frozen_history(pool: Pg
 }
 
 #[sqlx::test]
-async fn publication_restore_requires_available_frozen_relation_targets(pool: PgPool) {
+async fn publication_archive_and_restore_check_frozen_targets_as_a_batch(pool: PgPool) {
     let actor = admin(&pool, PUBLISH).await;
     let state = AppState::for_test(pool.clone());
-    let (target_path, target) = fixture(&state, &pool, actor).await;
-    let preview = checked(&state, actor, &target_path, 2, 1).await;
+    for source_first in [false, true] {
+        archive_and_restore_pair(&state, &pool, actor, source_first).await;
+    }
+}
+
+async fn archive_and_restore_pair(
+    state: &AppState,
+    pool: &PgPool,
+    actor: Uuid,
+    source_first: bool,
+) {
+    let mut pair = [
+        fixture(state, pool, actor).await,
+        fixture(state, pool, actor).await,
+    ];
+    pair.sort_by(|a, b| a.0.cmp(&b.0));
+    if !source_first {
+        pair.reverse();
+    }
+    let [(source_path, source), (target_path, target)] = pair;
+    let preview = checked(state, actor, &target_path, 2, 1).await;
     assert_eq!(
         full_call(
-            &state,
+            state,
             actor,
             "POST",
             &format!("{target_path}/publications"),
@@ -1779,12 +1832,11 @@ async fn publication_restore_requires_available_frozen_relation_targets(pool: Pg
         .0,
         StatusCode::OK
     );
-    let (source_path, source) = fixture(&state, &pool, actor).await;
     let mut content = source["draft"].clone();
     content["senses"][0]["relations"] = json!([{"id":Uuid::now_v7(),"relation":"synonym","target_word_id":target["id"],"target_sense_id":target["draft"]["senses"][0]["id"],"score":"80"}]);
     assert_eq!(
         full_call(
-            &state,
+            state,
             actor,
             "PUT",
             &source_path,
@@ -1794,10 +1846,10 @@ async fn publication_restore_requires_available_frozen_relation_targets(pool: Pg
         .0,
         StatusCode::OK
     );
-    let preview = checked(&state, actor, &source_path, 3, 1).await;
+    let preview = checked(state, actor, &source_path, 3, 1).await;
     assert_eq!(
         full_call(
-            &state,
+            state,
             actor,
             "POST",
             &format!("{source_path}/publications"),
@@ -1808,27 +1860,54 @@ async fn publication_restore_requires_available_frozen_relation_targets(pool: Pg
         StatusCode::OK
     );
     content["senses"][0]["relations"] = json!([]);
+    let (status, source) = full_call(
+        state,
+        actor,
+        "PUT",
+        &source_path,
+        json!({"expected_revision":3,"draft":content}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{source}");
+    // Only the frozen publication still links the target. A batch without its
+    // source must roll back *both* entries, including the unrelated one.
+    let (_, unrelated) = fixture(state, pool, actor).await;
+    let blocked = list_command("archive", &[(&target, 2), (&unrelated, 1)]);
+    let (status, error) =
+        full_call(state, actor, "POST", "/workspace/commands", blocked.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    let recorded: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM lexicon_next.list_commands WHERE request_id=$1)",
+    )
+    .bind(serde_json::from_value::<Uuid>(blocked["request_id"].clone()).unwrap())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(!recorded);
+    let (_, unchanged) = full_call(
+        state,
+        actor,
+        "GET",
+        &format!("/workspace/entries/{}", unrelated["id"].as_str().unwrap()),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(unchanged["status"], "draft");
+    assert_eq!(unchanged["lifecycle_revision"], 1);
+    let mut batch = list_command("archive", &[(&source, 2), (&target, 2)]);
+    let (status, result) =
+        full_call(state, actor, "POST", "/workspace/commands", batch.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    batch["items"].as_array_mut().unwrap().reverse();
     assert_eq!(
-        full_call(
-            &state,
-            actor,
-            "PUT",
-            &source_path,
-            json!({"expected_revision":3,"draft":content})
-        )
-        .await
-        .0,
-        StatusCode::OK
+        full_call(state, actor, "POST", "/workspace/commands", batch).await,
+        (status, result)
     );
-    for (id, revision) in [(&source["id"], 4), (&target["id"], 2)] {
-        let (status, result) = full_call(&state, actor, "POST", "/workspace/commands", json!({"request_id":Uuid::now_v7(),"action":"archive","items":[{"entry_id":id,"base_revision":revision,"base_lifecycle_revision":2}]})).await;
-        assert_eq!(status, StatusCode::OK, "{result}");
-    }
-    let restore = json!({"request_id":Uuid::now_v7(),"action":"restore","items":[{"entry_id":source["id"],"base_revision":4,"base_lifecycle_revision":3}]});
-    let (status, result) = full_call(&state, actor, "POST", "/workspace/commands", restore).await;
+    let restore = list_command("restore", &[(&source, 3)]);
+    let (status, result) = full_call(state, actor, "POST", "/workspace/commands", restore).await;
     assert_eq!(status, StatusCode::CONFLICT, "{result}");
     let (_, read) = full_call(
-        &state,
+        state,
         actor,
         "GET",
         &format!("{source_path}/publication"),
@@ -1837,12 +1916,12 @@ async fn publication_restore_requires_available_frozen_relation_targets(pool: Pg
     .await;
     assert_eq!(read["status"], "archived");
     assert_eq!(read["lifecycle_revision"], 3);
-    let restore_both = json!({"request_id":Uuid::now_v7(),"action":"restore","items":[{"entry_id":source["id"],"base_revision":4,"base_lifecycle_revision":3},{"entry_id":target["id"],"base_revision":2,"base_lifecycle_revision":3}]});
+    let restore_both = list_command("restore", &[(&source, 3), (&target, 3)]);
     let (status, result) =
-        full_call(&state, actor, "POST", "/workspace/commands", restore_both).await;
+        full_call(state, actor, "POST", "/workspace/commands", restore_both).await;
     assert_eq!(status, StatusCode::OK, "{result}");
     let (_, read) = full_call(
-        &state,
+        state,
         actor,
         "GET",
         &format!("{source_path}/publication"),
@@ -3051,4 +3130,118 @@ async fn rich_text_repair_appends_audited_revision_and_preserves_publication(poo
             .await
             .unwrap();
     assert_eq!(revisions, 4);
+}
+
+#[sqlx::test]
+async fn form_editor_identity_conflict_rolls_back_the_entire_save(pool: PgPool) {
+    let actor = admin(&pool, PUBLISH).await;
+    let state = AppState::for_test(pool.clone());
+    let (path, saved) = fixture(&state, &pool, actor).await;
+    let (_, another) = fixture(&state, &pool, actor).await;
+    let original = &saved["draft"]["form_editor"];
+    for (pointer, claimed) in [
+        // A membership is permanently bound to its original group.
+        (
+            "/pos/0/form_groups/0/members/0/id",
+            &original["pos"][0]["form_groups"][0]["members"][0]["id"],
+        ),
+        // Root nodes have no parent, but may not switch roles or entries.
+        ("/pos/0/pos_id", &original["contents"][0]["id"]),
+        (
+            "/pos/0/pos_id",
+            &another["draft"]["form_editor"]["pos"][0]["pos_id"],
+        ),
+    ] {
+        let mut draft = saved["draft"].clone();
+        let mut editor = form_editor();
+        let fresh = serde_json::from_value::<Uuid>(editor["contents"][0]["id"].clone()).unwrap();
+        *editor.pointer_mut(pointer).unwrap() = claimed.clone();
+        draft["form_editor"] = editor;
+        let (status, error) = full_call(
+            &state,
+            actor,
+            "PUT",
+            &path,
+            json!({"expected_revision":2,"draft":draft}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{error}");
+        assert_eq!(error["code"], "stable_node_id_changed");
+        let leaked: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM lexicon_next.form_editor_nodes WHERE id=$1)",
+        )
+        .bind(fresh)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(!leaked);
+    }
+    let (_, read) = full_call(&state, actor, "GET", &path, Value::Null).await;
+    assert_eq!(read, saved);
+}
+
+#[sqlx::test]
+async fn workspace_entry_states_preserve_order_permissions_and_batch_bounds(pool: PgPool) {
+    let actor = admin(&pool, PUBLISH).await;
+    let reader = admin(&pool, &["words.access"]).await;
+    let other = admin(&pool, &["sentences.access"]).await;
+    let state = AppState::for_test(pool.clone());
+    let (_, a) = fixture(&state, &pool, actor).await;
+    let b = create(&state, actor).await;
+    let (status, body) = full_call(
+        &state,
+        actor,
+        "POST",
+        "/workspace/commands",
+        list_command("archive", &[(&b, 1)]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let a = a["id"].as_str().unwrap();
+    let b = b["id"].as_str().unwrap();
+    let url = "/workspace/entry-states?entry_ids=";
+    let query = format!("{url}{b},{},{a}", Uuid::now_v7());
+    let (status, body) = full_call(&state, reader, "GET", &query, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["items"].as_array().unwrap().len(), 2);
+    assert_eq!(body["items"][0]["entry_id"], b);
+    assert_eq!(body["items"][0]["status"], "archived");
+    assert_eq!(body["items"][1]["entry_id"], a);
+    assert_eq!(body["items"][1]["revision"], 2);
+    assert_eq!(body["items"][1]["current"], Value::Null);
+    assert_eq!(body["items"][1]["has_unpublished_changes"], true);
+    assert_eq!(
+        full_call(&state, other, "GET", &query, Value::Null).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let ids = (0..50)
+        .map(|_| Uuid::now_v7().to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(
+        full_call(&state, reader, "GET", &format!("{url}{ids}"), Value::Null)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    for invalid in [
+        "".to_owned(),
+        format!("{a},{a}"),
+        format!("{a},{ids}"),
+        Uuid::nil().to_string(),
+        "bad".to_owned(),
+    ] {
+        assert_eq!(
+            full_call(
+                &state,
+                reader,
+                "GET",
+                &format!("{url}{invalid}"),
+                Value::Null
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
 }

@@ -12,6 +12,7 @@ pub mod detection;
 pub mod dialect_pairs;
 mod draft_projection;
 pub mod entry_matches;
+pub mod entry_states;
 mod equivalents;
 mod example_review_agent;
 mod form_audio_preparation;
@@ -25,6 +26,7 @@ mod learning_publication;
 pub use learning_publication::backfill_learning_publications;
 pub mod list_model;
 pub mod model;
+mod preview_timing;
 pub mod publication_model;
 pub mod publications;
 mod relation_candidates;
@@ -88,6 +90,10 @@ pub fn router() -> Router<AppState> {
         },
     );
     Router::new()
+        .route(
+            "/workspace/entry-states",
+            get(entry_states::read).layer(publication_headers.clone()),
+        )
         .route("/workspace/entries", get(workspace_list))
         .route("/workspace/entries/{id}", get(workspace_read))
         .route(
@@ -101,7 +107,20 @@ pub fn router() -> Router<AppState> {
             "/workspace/commands",
             axum::routing::post(workspace_command),
         )
-        .route("/capabilities", get(capabilities).layer(vary.clone()))
+        .route(
+            "/capabilities",
+            get(capabilities)
+                .layer(vary.clone())
+                .layer(axum::middleware::map_response(
+                    async |mut response: axum::response::Response| {
+                        response.headers_mut().insert(
+                            axum::http::header::CACHE_CONTROL,
+                            axum::http::HeaderValue::from_static("private, no-store"),
+                        );
+                        response
+                    },
+                )),
+        )
         .route("/draft-schema", get(draft_schema))
         .route(
             "/test-fixtures/dialect-pair",

@@ -905,8 +905,15 @@ fn filter(
     query: &mut QueryBuilder<Postgres>,
     selection: &NextSentenceQuery,
     referencing_entry: Option<ReferencingEntry<'_>>,
+    select_variant: bool,
 ) {
-    query.push(" FROM lexicon_next.sentences s CROSS JOIN LATERAL (SELECT variant->>'locale' AS locale FROM jsonb_array_elements(s.document->'variants') variant WHERE ");
+    query.push(" FROM lexicon_next.sentences s ");
+    if select_variant {
+        query.push("CROSS JOIN LATERAL (SELECT variant ");
+    } else {
+        query.push("WHERE EXISTS (SELECT 1 ");
+    }
+    query.push("FROM jsonb_array_elements(s.document->'variants') WITH ORDINALITY AS v(variant,ord) WHERE ");
     if selection.target_locale == "all" {
         query.push("variant->>'locale' IN ('en-US', 'en-GB')");
     } else {
@@ -938,10 +945,13 @@ fn filter(
         }
         query.push(" OR EXISTS(SELECT 1 FROM jsonb_array_elements(variant->'translations') translation WHERE translation->>'locale'=").push_bind(&selection.medium_locale).push(" AND translation->'content'->>'text' ILIKE ").push_bind(pattern).push("))");
     }
+    if select_variant {
+        query.push(" ORDER BY (variant->>'locale'='en-US') DESC, ord LIMIT 1) matched WHERE ");
+    } else {
+        query.push(") AND ");
+    }
     query
-        .push(
-            " ORDER BY (variant->>'locale'='en-US') DESC LIMIT 1) matched WHERE s.target_language=",
-        )
+        .push("s.target_language=")
         .push_bind(&selection.target_language);
     if let Some(entry) = referencing_entry {
         query.push(
@@ -1104,47 +1114,41 @@ async fn list_with_filter(
     {
         return Err(language::invalid());
     }
-    let mut tx = pool.begin().await.map_err(AppError::internal)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await
-        .map_err(AppError::internal)?;
+    let mut tx = super::repository::read_snapshot(pool).await?;
     let mut count = QueryBuilder::new("SELECT count(*)");
-    filter(&mut count, &query, referencing_entry);
+    filter(&mut count, &query, referencing_entry, false);
     let total: i64 = count
         .build_query_scalar()
         .fetch_one(&mut *tx)
         .await
         .map_err(AppError::internal)?;
-    let mut rows = QueryBuilder::new("SELECT ");
-    rows.push(COLUMNS)
-        .push(",matched.locale AS selected_locale");
-    filter(&mut rows, &query, referencing_entry);
+    let mut rows = QueryBuilder::new(
+        "SELECT s.id,s.owner_id,s.revision,s.updated_at,matched.variant,
+            (SELECT count(*) FROM lexicon_next.sentence_references r WHERE r.sentence_id=s.id) AS reference_count"
+    );
+    filter(&mut rows, &query, referencing_entry, true);
     rows.push(" ORDER BY s.updated_at DESC,s.id DESC LIMIT ")
         .push_bind(size)
         .push(" OFFSET ")
         .push_bind(i64::from(page - 1) * i64::from(size));
-    let mut items = Vec::new();
-    for row in rows
+    let page_rows = rows
         .build()
         .fetch_all(&mut *tx)
         .await
-        .map_err(AppError::internal)?
-    {
-        let locale: String = row.get("selected_locale");
-        let sentence = decode(row)?;
-        let variant = sentence
-            .draft
-            .variants
-            .into_iter()
-            .find(|v| v.locale == locale)
-            .ok_or_else(language::invalid)?;
+        .map_err(AppError::internal)?;
+    tx.commit().await.map_err(AppError::internal)?;
+    let mut items = Vec::with_capacity(page_rows.len());
+    for row in page_rows {
+        let variant = row
+            .try_get::<sqlx::types::Json<NextSentenceVariant>, _>("variant")
+            .map_err(AppError::internal)?
+            .0;
         items.push(NextSentenceListItem {
-            id: sentence.id,
-            owner_id: sentence.owner_id,
-            revision: sentence.revision,
-            updated_at: sentence.updated_at,
-            reference_count: sentence.reference_count,
+            id: row.get("id"),
+            owner_id: row.get("owner_id"),
+            revision: row.get("revision"),
+            updated_at: row.get("updated_at"),
+            reference_count: row.get("reference_count"),
             locale: variant.locale,
             level: variant.level,
             content: variant.content,
@@ -1155,7 +1159,6 @@ async fn list_with_filter(
                 .count(),
         });
     }
-    tx.commit().await.map_err(AppError::internal)?;
     Ok(Json(NextSentenceList {
         items,
         pagination: crate::api::page_meta(page as u32, size as u32, total),

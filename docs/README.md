@@ -27,6 +27,7 @@
 
 ## 方案与验收记录
 
+- [新版智能词库后端优化方案](features/lexicon-next-architecture-assessment/2026-12-13.md)按管理端操作梳理保存、发布、批量归档与助手任务的优化顺序及验收条件。
 - [功能方案与验收](features/)保留任务决策和对应版本证据，包括[词库领域重构](features/lexicon-domain-refactor/progress.md)与[词形类型和方言解锁的实施记录](features/form-type-dialect-unlock/design.md#0-实施状态已落地)。
 - 定级测试的[产品方案](placement-product-plan.md)和[前端方案](placement-frontend-guide.md)仍待评审，现有 OpenAPI 未提供其中的定级接口。
 

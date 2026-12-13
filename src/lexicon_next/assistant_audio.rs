@@ -21,6 +21,7 @@ use crate::{
     },
     state::AppState,
 };
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,6 +40,7 @@ pub(super) struct Inventory {
     pub total: i32,
     pub ready: i32,
     pub first_missing: Option<AudioTarget>,
+    pub verified: BTreeSet<String>,
 }
 
 pub(super) struct AudioTarget {
@@ -73,8 +75,41 @@ pub(super) async fn inventory(
     state: &AppState,
     entry: &NextEntry,
     medium: &str,
+    verified: Option<&BTreeSet<String>>,
 ) -> Result<Inventory, AppError> {
-    let mut sentences = entry.sentence_resources.clone().unwrap_or_default();
+    // Only skip work when there is definitely another rendition to make.
+    // As soon as all variants have possible tracks, check *every* binding
+    // and every stored object before advancing to publication.
+    let filling = versions(entry).any(|(_, v)| {
+        !v.content.text().trim().is_empty()
+            && v.audio_assets.is_empty()
+            && !v
+                .voice_profile
+                .iter()
+                .flat_map(|p| &p.voices)
+                .any(|voice| voice.enabled && voice.audio_asset_id.is_some())
+    });
+    let mut sentences = Vec::new();
+    let mut stamps = BTreeMap::new();
+    let mut valid = BTreeSet::new();
+    for sentence in entry.sentence_resources.iter().flatten() {
+        if filling {
+            let digest = crate::lexicon::normalization::sha256_json(&(
+                sentence.id,
+                sentence.revision,
+                &sentence.draft.variants,
+            ))
+            .map_err(AppError::internal)?;
+            let stamp = URL_SAFE_NO_PAD.encode(digest);
+            let checked = verified.is_some_and(|known| known.contains(&stamp));
+            stamps.insert(sentence.id, stamp);
+            if checked {
+                valid.extend(sentence.draft.variants.iter().map(|v| v.id));
+                continue;
+            }
+        }
+        sentences.push(sentence.clone());
+    }
     let candidates = {
         let mut conn = state.pool.acquire().await.map_err(AppError::internal)?;
         sentence_publication::prepare(&mut conn, &entry.draft, &mut sentences, medium, &mut vec![])
@@ -82,11 +117,12 @@ pub(super) async fn inventory(
     };
     let lost = sentence_publication::missing_objects(&state.object_storage, &candidates).await?;
     let ids: BTreeSet<_> = lost.iter().map(|object| object.asset_id).collect();
-    let valid: BTreeSet<_> = candidates
-        .iter()
-        .filter(|object| !ids.contains(&object.asset_id))
-        .map(|object| object.variant_id)
-        .collect();
+    valid.extend(
+        candidates
+            .iter()
+            .filter(|object| !ids.contains(&object.asset_id))
+            .map(|object| object.variant_id),
+    );
     let mut broken = BTreeMap::<Uuid, Vec<Uuid>>::new();
     let mut manual = BTreeSet::new();
     for object in lost {
@@ -103,6 +139,22 @@ pub(super) async fn inventory(
         .iter()
         .filter(|id| !broken.contains_key(id) && !manual.contains(id))
         .count() as i32;
+    // Cache only whole, healthy sentences. Never trust a partial set of
+    // tracks when deciding whether to replace a missing generated object.
+    let verified = entry
+        .sentence_resources
+        .iter()
+        .flatten()
+        .filter_map(|s| {
+            if s.draft.variants.iter().all(|v| {
+                valid.contains(&v.id) && !broken.contains_key(&v.id) && !manual.contains(&v.id)
+            }) {
+                stamps.remove(&s.id)
+            } else {
+                None
+            }
+        })
+        .collect();
     let first_missing = versions(entry).find_map(|(sentence, variant)| {
         let has_ready = valid.contains(&variant.id);
         let mut replaces = broken.remove(&variant.id).unwrap_or_default();
@@ -122,6 +174,7 @@ pub(super) async fn inventory(
         total: versions(entry).count() as i32,
         ready,
         first_missing,
+        verified,
     })
 }
 
