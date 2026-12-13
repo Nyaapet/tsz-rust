@@ -1313,3 +1313,72 @@ async fn follow_along_plan_requires_an_advertised_available_client_capability(po
     .await;
     assert_eq!(status, 409, "{body}");
 }
+
+#[sqlx::test]
+async fn wordlist_learning_progress_is_personal_and_counts_each_answer_once(pool: PgPool) {
+    let (state, auth, list) = setup(&pool).await;
+    let path = format!("/api/v1/me/wordlists/{list}/learning-progress");
+    let (status, empty) = call(&state, &auth, "GET", &path, Value::Null).await;
+    assert_eq!(status, 200, "{empty}");
+    let units = empty["items"][0]["units"].as_array().unwrap();
+    assert_eq!(units.len(), 2);
+    assert!(units.iter().all(|unit| unit["results"] == json!([])));
+
+    let task = create(&state, &auth, list, "longterm").await;
+    let run = start(&state, &auth, &task).await;
+    let qs = questions(&state, &auth, &run).await;
+    let wrong = answer_body(&qs["items"][0], "wrong");
+    for body in [wrong.clone(), wrong, answer_body(&qs["items"][1], "apple")] {
+        let (status, result) = call(&state, &auth, "POST", &answer_path(&run), body).await;
+        assert_eq!(status, 200, "{result}");
+    }
+    let (status, data) = call(&state, &auth, "GET", &path, Value::Null).await;
+    assert_eq!(status, 200, "{data}");
+    let units = data["items"][0]["units"].as_array().unwrap();
+    assert_eq!(units.len(), 2);
+    let mut correct = Vec::new();
+    for unit in units {
+        let results = unit["results"].as_array().unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0]["question_type"], "spelling");
+        assert_eq!(results[0]["answered"], 1);
+        assert_eq!(results[0]["graded"], 1);
+        correct.push(results[0]["correct"].as_i64().unwrap());
+    }
+    correct.sort();
+    assert_eq!(correct, [0, 1]);
+    let (_, other) = borrower(&pool).await;
+    assert_eq!(call(&state, &other, "GET", &path, Value::Null).await.0, 404);
+    publish_list(&pool, list).await;
+    let (status, borrowed) = call(&state, &other, "GET", &path, Value::Null).await;
+    assert_eq!(status, 200, "{borrowed}");
+    assert_eq!(borrowed["items"], empty["items"]);
+    sqlx::query(
+        "UPDATE wordlist_items SET learning_membership_id=gen_random_uuid() WHERE wordlist_id=$1",
+    )
+    .bind(list)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        call(&state, &auth, "GET", &path, Value::Null).await.1,
+        empty
+    );
+}
+
+#[sqlx::test]
+async fn wordlist_learning_progress_does_not_apply_the_task_size_limit(pool: PgPool) {
+    let (state, auth, list) = setup(&pool).await;
+    let admin = wordlists_support::admin(&pool).await;
+    // Historical entries have no usable projection. They must not hide the live word.
+    sqlx::query("WITH entries AS (
+        INSERT INTO lexicon.entries(id,content_schema_version,language,kind,detection_snapshot,created_by_admin_id,updated_by_admin_id)
+        SELECT gen_random_uuid(),3,'en','word','{}',$1,$1 FROM generate_series(1,1000) RETURNING id
+    ) INSERT INTO wordlist_items(wordlist_id,entry_id,position)
+    SELECT $2,id,row_number() OVER () FROM entries").bind(admin).bind(list).execute(&pool).await.unwrap();
+    let path = format!("/api/v1/me/wordlists/{list}/learning-progress");
+    let (status, data) = call(&state, &auth, "GET", &path, Value::Null).await;
+    assert_eq!(status, 200, "{data}");
+    assert_eq!(data["items"].as_array().unwrap().len(), 1);
+    assert_eq!(data["items"][0]["units"].as_array().unwrap().len(), 2);
+}

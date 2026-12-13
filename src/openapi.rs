@@ -91,6 +91,7 @@ use utoipa::{
         crate::learning_tasks::plans::handler::cycle_preview,
         crate::learning_tasks::plans::handler::cycle_create,
         crate::learning_tasks::plans::handler::cycles,
+        crate::learning_tasks::progress::wordlist_progress,
         crate::learning_tasks::handler::preview,
         crate::learning_tasks::handler::create,
         crate::learning_tasks::handler::list,

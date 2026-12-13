@@ -183,6 +183,26 @@ async fn only_current_uncanceled_assessments_can_advance_once(pool: PgPool) {
     let changed = call(&state, &learner, "POST", &advance, operation.clone()).await;
     assert_eq!(changed.0, 200, "{}", changed.1);
     assert_eq!(changed.1["confirmed_count"], 1);
+    let progress_path = format!("/api/v1/me/wordlists/{list}/learning-progress");
+    let (status, progress) = call(&state, &learner, "GET", &progress_path, Value::Null).await;
+    assert_eq!(status, 200, "{progress}");
+    let spoken = progress["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["item_id"] == json!(entries[0]))
+        .unwrap();
+    assert_eq!(
+        spoken["read_aloud"],
+        json!({"question_type":"follow_along","answered":1,"graded":1,"correct":1})
+    );
+    assert!(
+        spoken["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|unit| unit["results"] == json!([]))
+    );
     assert_eq!(changed.1["current_question"]["position"], 2);
     assert_eq!(
         call(&state, &learner, "POST", &advance, operation).await,
@@ -739,6 +759,20 @@ async fn task_follow_along_requires_a_saved_evaluation_and_recovers_the_progress
     );
     assert_eq!(receipt.1["run"]["answered_count"], 1);
     assert_eq!(receipt.1["run"]["target_count"], 2);
+    let path = format!("/api/v1/me/wordlists/{list}/learning-progress");
+    let (status, progress) = call(&state, &learner, "GET", &path, Value::Null).await;
+    assert_eq!(status, 200, "{progress}");
+    let results: Vec<_> = progress["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|i| i["units"].as_array().unwrap())
+        .flat_map(|u| u["results"].as_array().unwrap())
+        .collect();
+    assert_eq!(
+        results,
+        [&json!({"question_type":"follow_along","answered":1,"graded":0,"correct":0})]
+    );
     let versions: (String, String) = sqlx::query_as(
         "SELECT a.grading_version, spoken.assessment_version FROM learning_answers a
          JOIN follow_along_attempts spoken ON spoken.question_id=a.question_id AND spoken.id=$2
