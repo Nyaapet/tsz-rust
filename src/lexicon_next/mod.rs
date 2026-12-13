@@ -158,6 +158,10 @@ pub fn router() -> Router<AppState> {
             axum::routing::post(generation::advance),
         )
         .route(
+            "/entries/{id}/generation/assistant",
+            axum::routing::post(generation::form_assistant::ask_form_candidate),
+        )
+        .route(
             "/entries/{id}/generation/candidates",
             axum::routing::post(generation::candidates),
         )

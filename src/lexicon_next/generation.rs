@@ -1,3 +1,5 @@
+pub(crate) mod form_assistant;
+
 use super::{
     language, load_equivalent_catalog,
     model::{NextDefinitionStyle, NextDraft, strip_legacy_creation_detection},
@@ -912,9 +914,14 @@ pub(super) async fn advance_assistant(
     Ok(output)
 }
 
-async fn reserve_dictionary_refresh(state: &AppState, actor: Uuid) -> Result<(), AppError> {
+async fn reserve_generation_action(
+    state: &AppState,
+    actor: Uuid,
+    action: &str,
+    message: &'static str,
+) -> Result<(), AppError> {
     let key = format!(
-        "{}lexicon-next:dictionary-refresh:{actor}",
+        "{}lexicon-next:{action}:{actor}",
         state.login_throttle_prefix
     );
     let mut conn = state.redis.get().await.map_err(|_| unavailable())?;
@@ -936,11 +943,10 @@ async fn reserve_dictionary_refresh(state: &AppState, actor: Uuid) -> Result<(),
     .await
     .map_err(|_| unavailable())?;
     if retry_after > 0 {
-        return Err(AppError::rate_limited(
-            ErrorCode::LexiconAssistantRateLimited,
-            "词典刷新过于频繁，请稍后重试",
-        )
-        .with_retry_after(retry_after));
+        return Err(
+            AppError::rate_limited(ErrorCode::LexiconAssistantRateLimited, message)
+                .with_retry_after(retry_after),
+        );
     }
     Ok(())
 }
@@ -957,7 +963,13 @@ pub async fn dictionary_reference(
     let headword = input.headword.trim();
     editable(&state, &auth, id, input.base_revision, &[]).await?;
     let config = state.vocabulary_agent.as_deref().ok_or_else(unavailable)?;
-    reserve_dictionary_refresh(&state, auth.subject).await?;
+    reserve_generation_action(
+        &state,
+        auth.subject,
+        "dictionary-refresh",
+        "词典刷新过于频繁，请稍后重试",
+    )
+    .await?;
     let source = json!(input.source);
     let response = send(
         config,

@@ -473,3 +473,11 @@ TASK#190 与后续 #402 的耦合：录音 `is_default` 保留 absent／true／f
 词形编辑试读使用 `POST /api/v1/admin/speech/previews`。草稿保存音色、来源和用户上传的录音。正式合成由 `POST /api/v1/admin/lexicon-next/entries/{id}/publication-preview` 发起，客户端同时提交 `base_revision` 和 `base_lifecycle_revision`。主动检查及手动重试发送 `poll_only: false`，刷新恢复和进度查询发送 `poll_only: true`。未传该字段的既有检查请求仍可用。专属测试词条沿用草稿的 `X-TSZ-Test-Run`。
 
 `form_audio_preparing` 表示服务端仍在准备，`form_audio_failed` 提供失败读法和原因，`form_audio_unprepared` 表示该版本尚无有效准备结果。三者均返回 `can_publish: false`。当 `can_publish` 为真，使用本次返回的 `preview_token` 确认发布。词条、发布修订或配音依赖发生变化时需重新检查。发布快照持有本次准备的资产，草稿修订独立于准备进度。
+
+## 逐条词形问答（本地配套）
+
+`POST /api/v1/admin/lexicon-next/entries/{id}/generation/assistant` 要求 `words.access`、`words.edit` 和词条归属权限。Rust 调用 Agent 前后均校验权限、归档状态和草稿版本。沿用原候选查询的 `generation` 输入，仅接受 `sections: ["forms"]`，不强制刷新。提交候选的 `source_run_id`、本次 `request_id`、本地 `candidate_revision`、`target`、`current`、`question` 和最近至多六条 `history`。按词性和词形类型定位，限定单字段时需同时给出地区和字段。
+
+Rust 重建候选上下文并调用 Agent 的 `POST /v2/lexicon/form-assistant`，由 Agent 校验来源、处理请求幂等和计费。响应必须匹配请求 ID 和候选版本，只有 `proposal` 可带非空差异。每项仅允许修改本行指定范围内的拼写或字典音标，旧值须匹配。Admin 核对本地版本和行后供编辑选择采纳。问答接口不写草稿，不保存会话。
+
+候选或版本变化、请求 ID 冲突返回 409，输入非法返回 422。每个编辑账号每 10 分钟最多提问 12 次，与词典刷新独立计数，限流返回 429。服务不可用、结果未知或返回不合法时返回 503，不自动重发。该路由无数据库迁移，先更新 Agent，再更新 Rust 和 Admin。旧客户端不受影响。新 Admin 遇旧 Rust 的 404 或旧 Agent 经 Rust 返回的 503 时，仍可手动核对和修改候选。

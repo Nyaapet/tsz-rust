@@ -20,6 +20,9 @@ mod assistant_contract;
 #[path = "lexicon_next/assistant_tasks.rs"]
 mod assistant_tasks;
 
+#[path = "lexicon_next/form_assistant.rs"]
+mod form_assistant;
+
 async fn admin(pool: &PgPool, permissions: &[&str]) -> Uuid {
     let id = Uuid::now_v7();
     AdminRepository::new(pool.clone())
