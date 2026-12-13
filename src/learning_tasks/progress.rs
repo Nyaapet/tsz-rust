@@ -1,0 +1,252 @@
+//! Current word-list targets and the learner's own accepted answer counts.
+use super::{
+    follow_along, mastery, plans::dto::PracticeQuestionType as Kind, question, repository,
+    translation,
+};
+use crate::{api::ApiPath, auth::extract::AuthUser, error::AppError, state::AppState};
+use axum::{
+    Json,
+    extract::State,
+    http::{HeaderMap, HeaderValue, header},
+};
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WordlistLearningProgress {
+    pub revision: i64,
+    pub items: Vec<WordlistProgressItem>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WordlistProgressItem {
+    pub item_id: Uuid,
+    pub units: Vec<WordlistProgressUnit>,
+    // A standalone pronunciation exercise has no target sense.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub read_aloud: Option<WordlistPracticeResult>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WordlistProgressUnit {
+    pub definition: String,
+    pub results: Vec<WordlistPracticeResult>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WordlistPracticeResult {
+    pub question_type: Kind,
+    #[schema(minimum = 1)]
+    pub answered: i64,
+    #[schema(minimum = 0)]
+    pub graded: i64,
+    #[schema(minimum = 0)]
+    pub correct: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct ResultRow {
+    membership: Uuid,
+    unit_key: Option<String>,
+    grading_version: String,
+    answered: i64,
+    graded: i64,
+    correct: i64,
+}
+
+#[utoipa::path(get,path="/api/v1/me/wordlists/{id}/learning-progress",tag="learning_tasks",
+    security(("bearer_auth"=[])),params(("id"=Uuid,Path)),
+    responses((status=200,description="本人在当前词表的词义覆盖与题型统计",body=WordlistLearningProgress),
+    (status=400,description="词表标识或范围无效"),(status=401,description="会话失效"),
+    (status=403,description="需要已绑定手机的学生资格"),(status=404,description="词表不存在或不可见"),
+    (status=409,description="需要学习设置")))]
+pub(crate) async fn wordlist_progress(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiPath(id): ApiPath<Uuid>,
+) -> Result<(HeaderMap, Json<WordlistLearningProgress>), AppError> {
+    let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
+    let context = repository::learner(&mut tx, &auth).await?;
+    let mut access = repository::progress_memberships(&mut tx, &auth, id).await?;
+    let &(revision, generation) = access
+        .lists
+        .get(&id)
+        .ok_or_else(|| AppError::not_found("词表不存在"))?;
+    let rows = answer_counts(&mut tx, auth.subject, id, generation).await?;
+    let mut results = HashMap::<_, Vec<_>>::new();
+    let mut items = BTreeMap::new();
+    for row in rows {
+        let result = WordlistPracticeResult {
+            question_type: match row.grading_version.as_str() {
+                follow_along::GRADING_VERSION => Kind::FollowAlong,
+                translation::GRADING => Kind::Translation,
+                mastery::SET_GRADING => Kind::MultiSelect,
+                crate::question_bank::learning::GRADING => Kind::SingleChoice,
+                _ => Kind::Spelling,
+            },
+            answered: row.answered,
+            graded: row.graded,
+            correct: row.correct,
+        };
+        results
+            .entry((row.membership, row.unit_key))
+            .or_default()
+            .push(result);
+    }
+    for (list, entry) in &access.ordered {
+        let membership = access.members[&(*list, *entry)];
+        if let Some(mut spoken) = results.remove(&(membership, None)) {
+            items.insert(
+                *entry,
+                WordlistProgressItem {
+                    item_id: *entry,
+                    units: vec![],
+                    read_aloud: spoken.pop(),
+                },
+            );
+        }
+    }
+    let mut add = |item_id, definition, counts| {
+        let item = items
+            .entry(item_id)
+            .or_insert_with(|| WordlistProgressItem {
+                item_id,
+                units: vec![],
+                read_aloud: None,
+            });
+        item.units.push(WordlistProgressUnit {
+            definition,
+            results: counts,
+        });
+    };
+    for source in &access.custom {
+        if let Ok(candidate) = question::custom_candidate(source, revision, generation) {
+            let counts = results
+                .remove(&(source.learning_membership_id, Some(candidate.unit_key)))
+                .unwrap_or_default();
+            add(source.item_id, candidate.prompt.definition, counts);
+        }
+    }
+    // Use the same targets as word-list practice, without materializing all entry
+    // snapshots and answer variants for a large list at the same time.
+    let mut members = std::mem::take(&mut access.ordered);
+    members.sort_unstable();
+    for batch in members.chunks(256) {
+        let ids: Vec<_> = batch.iter().map(|(_, entry)| *entry).collect();
+        access.entries = crate::lexicon::published::read_learning_in(&mut tx, &ids).await?;
+        access.ordered.clear();
+        access.ordered.extend_from_slice(batch);
+        let sources = access.learning_sources(&context.english_variant)?;
+        let spelling = question::build_wordlist_candidates(&sources, &context)?;
+        let mut targets: HashMap<_, _> = spelling
+            .candidates
+            .into_iter()
+            .map(|c| (c.unit_key, c.prompt.definition))
+            .collect();
+        // A translation clue can be safe even if the gloss reveals the spelling.
+        // Only load example sentences when spelling did not cover all senses.
+        let senses: usize = sources
+            .iter()
+            .flat_map(|s| &s.content.meanings.pos)
+            .map(|p| p.senses.len())
+            .sum();
+        if targets.len() < senses && state.translation_reviewer.is_some() {
+            for c in translation::candidates(&mut tx, &access, &context).await? {
+                if let Some(example) = c.answer.translation {
+                    targets
+                        .entry(c.unit_key)
+                        .or_insert(example.sense_definition);
+                }
+            }
+        }
+        // Match other accepted exercise types by current sense identity. Never
+        // resurrect a removed sense or display a historical answer snapshot.
+        for source in &sources {
+            for pos in &source.content.meanings.pos {
+                for sense in &pos.senses {
+                    let key = format!("{}:{}:{}", source.entry_id, pos.pos_id, sense.id);
+                    let target = targets.remove(&key);
+                    let counts = results.remove(&(source.membership_id, Some(key)));
+                    if let Some(definition) = target {
+                        add(source.entry_id, definition, counts.unwrap_or_default());
+                    } else if let Some(counts) = counts
+                        && let Some((_, text)) =
+                            sense.definitions.iter().find_map(question::definition_text)
+                    {
+                        add(source.entry_id, text.to_owned(), counts);
+                    }
+                }
+            }
+        }
+    }
+    tx.commit().await.map_err(AppError::internal)?;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    Ok((
+        headers,
+        Json(WordlistLearningProgress {
+            revision,
+            items: items.into_values().collect(),
+        }),
+    ))
+}
+
+async fn answer_counts(
+    tx: &mut repository::Tx<'_>,
+    user: Uuid,
+    id: Uuid,
+    generation: Option<i64>,
+) -> Result<Vec<ResultRow>, AppError> {
+    // Group before transferring history. A retry has its own question, an idempotent
+    // replay has no extra answer. Skips have no evidence, uncertain results no grade.
+    sqlx::query_as::<_, ResultRow>(
+        r#"WITH attempts AS (
+            SELECT q.source_membership_id AS membership, q.unit_key, a.grading_version,
+                   CASE WHEN a.grading_version=$4 AND a.normalized_answer='uncertain' THEN NULL
+                        WHEN a.grading_version=$5 AND COALESCE(q.translation_progress #>> '{first,assessment,meaning}', '') NOT IN ('correct','needs_work') THEN NULL
+                        ELSE a.is_correct END AS correct
+            FROM learning_tasks t JOIN learning_runs r ON r.task_id=t.id
+            JOIN learning_questions q ON q.run_id=r.id
+            JOIN learning_answers a ON a.question_id=q.id
+            WHERE t.user_id=$1 AND q.source_wordlist_id=$2
+              AND q.source_public_generation IS NOT DISTINCT FROM $3
+              AND (q.custom_item_id IS NULL OR EXISTS (
+                  SELECT 1 FROM wordlist_items i
+                  WHERE i.wordlist_id=q.source_wordlist_id AND i.item_id=q.custom_item_id
+                    AND i.learning_membership_id=q.source_membership_id
+                    AND i.custom_word=q.answer_snapshot->'custom_word'
+              ))
+              AND NOT (a.grading_version=$4 AND a.normalized_answer='skipped')
+              AND NOT (a.grading_version=$5 AND a.submitted_answer='')
+            UNION ALL
+            SELECT q.membership_id, NULL, $4,
+                   CASE WHEN q.disposition='confirmed' THEN true END
+            FROM follow_along_runs r JOIN follow_along_questions q ON q.run_id=r.id
+            JOIN lexicon_next.dictionary_publications p ON p.entry_id=q.entry_id
+            WHERE r.user_id=$1 AND r.wordlist_id=$2
+              AND r.public_generation IS NOT DISTINCT FROM $3
+              AND q.disposition IN ('confirmed','uncertain')
+        )
+        SELECT membership,unit_key,grading_version,count(*) AS answered,
+               count(correct) AS graded,count(*) FILTER (WHERE correct) AS correct
+        FROM attempts GROUP BY membership,unit_key,grading_version ORDER BY grading_version"#
+    )
+    .bind(user)
+    .bind(id)
+    .bind(generation)
+    .bind(follow_along::GRADING_VERSION)
+    .bind(translation::GRADING)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::internal)
+}

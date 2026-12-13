@@ -14,6 +14,10 @@ use uuid::Uuid;
 pub fn router() -> Router<AppState> {
     Router::new()
         .merge(super::plans::handler::router())
+        .route(
+            "/api/v1/me/wordlists/{id}/learning-progress",
+            get(super::progress::wordlist_progress),
+        )
         .route("/api/v1/me/coins/learning-rewards", get(reward_day))
         .route("/api/v1/me/learning-tasks/preview", post(preview))
         .route("/api/v1/me/learning-tasks", get(list).post(create))

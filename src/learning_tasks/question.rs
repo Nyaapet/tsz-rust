@@ -149,7 +149,7 @@ pub fn build_wordlist_candidates(
     build_with_policy(sources, context, true, false)
 }
 
-fn definition_text(definition: &WordDefinitionV3) -> Option<(Uuid, &str)> {
+pub(super) fn definition_text(definition: &WordDefinitionV3) -> Option<(Uuid, &str)> {
     let (id, text) = match definition {
         WordDefinitionV3::ZhDefinition { id, content, .. }
         | WordDefinitionV3::ZhSentence { id, content, .. } => (*id, content.text()),

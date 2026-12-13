@@ -238,7 +238,7 @@ pub async fn sources(
     auth: &AuthUser,
     ids: &[Uuid],
 ) -> Result<SourceAccess, AppError> {
-    source_access(tx, auth, ids, None, None).await
+    source_access(tx, auth, ids, SourceScope::All, None).await
 }
 /// Grace is scoped to a run, not a task or user: only a run that was already in
 /// flight when the wordlist was deleted may finish from its frozen questions.
@@ -251,7 +251,8 @@ pub async fn sources_for_questions(
 ) -> Result<SourceAccess, AppError> {
     let refs: Vec<_> = questions.iter().collect();
     let entries: Vec<_> = questions.iter().filter_map(|q| q.entry_id).collect();
-    let mut access = source_access(tx, auth, ids, Some(&entries), Some(run)).await?;
+    let mut access =
+        source_access(tx, auth, ids, SourceScope::Selected(&entries), Some(run)).await?;
     add_choice_sources(tx, &mut access, &refs, LearningSourceUse::ExistingQuestion).await?;
     Ok(access)
 }
@@ -262,7 +263,7 @@ pub async fn sources_for_units(
     questions: &[&QuestionRow],
 ) -> Result<SourceAccess, AppError> {
     let entries: Vec<_> = questions.iter().filter_map(|q| q.entry_id).collect();
-    let mut access = source_access(tx, auth, ids, Some(&entries), None).await?;
+    let mut access = source_access(tx, auth, ids, SourceScope::Selected(&entries), None).await?;
     access
         .entries
         .retain(|_, publication| LearningSourceUse::NewQuestion.accepts(publication));
@@ -275,7 +276,7 @@ pub async fn sources_for_entries(
     ids: &[Uuid],
     entries: &[Uuid],
 ) -> Result<SourceAccess, AppError> {
-    source_access(tx, auth, ids, Some(entries), None).await
+    source_access(tx, auth, ids, SourceScope::Selected(entries), None).await
 }
 async fn add_choice_sources(
     tx: &mut Tx<'_>,
@@ -353,11 +354,26 @@ async fn deletion_grace(
     }
     Ok(grace)
 }
+enum SourceScope<'a> {
+    All,
+    Selected(&'a [Uuid]),
+    Memberships,
+}
+
+/// Progress reads the whole list, loading publication snapshots in bounded batches.
+pub(super) async fn progress_memberships(
+    tx: &mut Tx<'_>,
+    auth: &AuthUser,
+    id: Uuid,
+) -> Result<SourceAccess, AppError> {
+    source_access(tx, auth, &[id], SourceScope::Memberships, None).await
+}
+
 async fn source_access(
     tx: &mut Tx<'_>,
     auth: &AuthUser,
     ids: &[Uuid],
-    fixed_entries: Option<&[Uuid]>,
+    scope: SourceScope<'_>,
     run: Option<&RunRow>,
 ) -> Result<SourceAccess, AppError> {
     // Lock the wordlist rows before reading deletion events. A concurrent delete
@@ -397,17 +413,26 @@ async fn source_access(
         .copied()
         .filter(|id| lists.contains_key(id))
         .collect();
+    let fixed_entries = match scope {
+        SourceScope::Selected(entries) => Some(entries),
+        _ => None,
+    };
     let members:Vec<(Uuid,Uuid,Uuid)>=sqlx::query_as("SELECT wordlist_id,entry_id,learning_membership_id FROM wordlist_items WHERE wordlist_id=ANY($1) AND entry_id IS NOT NULL AND ($2::uuid[] IS NULL OR entry_id=ANY($2)) ORDER BY array_position($1,wordlist_id),position").bind(&visible_ids).bind(fixed_entries).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
-    let mut entry_ids: Vec<_> = match fixed_entries {
-        Some(entries) => entries.to_vec(),
-        None => members.iter().map(|(_, e, _)| *e).collect(),
+    let mut entry_ids: Vec<_> = match scope {
+        SourceScope::Memberships => vec![],
+        SourceScope::Selected(entries) => entries.to_vec(),
+        SourceScope::All => members.iter().map(|(_, e, _)| *e).collect(),
     };
     entry_ids.sort();
     entry_ids.dedup();
     if entry_ids.len() > 1000 {
         return Err(invalid("来源超过 1000 个词条，请拆分任务"));
     }
-    let entries = published::read_learning_in(tx, &entry_ids).await?;
+    let entries = if entry_ids.is_empty() {
+        HashMap::new()
+    } else {
+        published::read_learning_in(tx, &entry_ids).await?
+    };
     // Entry locks may have waited across an owner's deletion deadline or the grace
     // deadline. Project only after rechecking both with the database clock.
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")

@@ -83,6 +83,10 @@ Rust API 前缀为 `/api/v1`，`PORT` 默认 `8383`。Web 与 Admin 的本地代
 
 新增鉴权 `GET /me/wordlist-tip-states?ids=<1–100 个逗号分隔 UUID>`，响应 `{items:[{wordlist_id,tip_amount:string}]}`，ID 去重并返回本人累计，无记录为 `"0"`，历史累计可大于 2；`Cache-Control: private, no-store`。无迁移，先发布后端再接入前端；旧前端新发 3 枚及以上会被拒绝，新前端连接旧后端时不得把新状态端点的 404 当作零累计。
 
+## 单词表学习进度
+
+`GET /api/v1/me/wordlists/{id}/learning-progress` 返回当前学生在本人或公开词表中的整表统计。按 `revision` 对齐内容，用 `item_id` 关联词条。`units` 是当前可练词义，按题型返回 `answered`、`graded` 和 `correct`。独立跟读归入可选的 `read_aloud`。覆盖按词和词义去重，正确率用总答对数除以总判定数。接口仅新增，旧后端 404 时保留阅读。主记录见前端 `docs/features/wordlist-learning/README.md`。
+
 ## 学生学习任务（LT-01～LT-04）
 
 `/me/learning-tasks` 与 `/me/learning-runs` 提供学生自建每日/长期任务、出题预览、固定轮次、首次有效作答和历史。题型为中文释义拼写英文，必须具备学生资格、已绑定手机号和真实学习设置。题目与判定由服务端固定；全部有效作答即完成，正确率独立统计，不发放 coins。
