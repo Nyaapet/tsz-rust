@@ -113,10 +113,7 @@ pub(crate) async fn wordlist_progress(
             );
         }
     }
-    let mut add = |candidate: question::Candidate| {
-        let Some(item_id) = candidate.entry_id.or(candidate.custom_item_id) else {
-            return;
-        };
+    let mut add = |item_id, definition, counts| {
         let item = items
             .entry(item_id)
             .or_insert_with(|| WordlistProgressItem {
@@ -125,15 +122,16 @@ pub(crate) async fn wordlist_progress(
                 read_aloud: None,
             });
         item.units.push(WordlistProgressUnit {
-            definition: candidate.prompt.definition,
-            results: results
-                .remove(&(candidate.source_membership_id, Some(candidate.unit_key)))
-                .unwrap_or_default(),
+            definition,
+            results: counts,
         });
     };
     for source in &access.custom {
         if let Ok(candidate) = question::custom_candidate(source, revision, generation) {
-            add(candidate);
+            let counts = results
+                .remove(&(source.learning_membership_id, Some(candidate.unit_key)))
+                .unwrap_or_default();
+            add(source.item_id, candidate.prompt.definition, counts);
         }
     }
     // Use the same targets as word-list practice, without materializing all entry
@@ -146,8 +144,47 @@ pub(crate) async fn wordlist_progress(
         access.ordered.clear();
         access.ordered.extend_from_slice(batch);
         let sources = access.learning_sources(&context.english_variant)?;
-        let candidates = question::build_wordlist_candidates(&sources, &context)?;
-        candidates.candidates.into_iter().for_each(&mut add);
+        let spelling = question::build_wordlist_candidates(&sources, &context)?;
+        let mut targets: HashMap<_, _> = spelling
+            .candidates
+            .into_iter()
+            .map(|c| (c.unit_key, c.prompt.definition))
+            .collect();
+        // A translation clue can be safe even if the gloss reveals the spelling.
+        // Only load example sentences when spelling did not cover all senses.
+        let senses: usize = sources
+            .iter()
+            .flat_map(|s| &s.content.meanings.pos)
+            .map(|p| p.senses.len())
+            .sum();
+        if targets.len() < senses && state.translation_reviewer.is_some() {
+            for c in translation::candidates(&mut tx, &access, &context).await? {
+                if let Some(example) = c.answer.translation {
+                    targets
+                        .entry(c.unit_key)
+                        .or_insert(example.sense_definition);
+                }
+            }
+        }
+        // Match other accepted exercise types by current sense identity. Never
+        // resurrect a removed sense or display a historical answer snapshot.
+        for source in &sources {
+            for pos in &source.content.meanings.pos {
+                for sense in &pos.senses {
+                    let key = format!("{}:{}:{}", source.entry_id, pos.pos_id, sense.id);
+                    let target = targets.remove(&key);
+                    let counts = results.remove(&(source.membership_id, Some(key)));
+                    if let Some(definition) = target {
+                        add(source.entry_id, definition, counts.unwrap_or_default());
+                    } else if let Some(counts) = counts
+                        && let Some((_, text)) =
+                            sense.definitions.iter().find_map(question::definition_text)
+                    {
+                        add(source.entry_id, text.to_owned(), counts);
+                    }
+                }
+            }
+        }
     }
     tx.commit().await.map_err(AppError::internal)?;
     let mut headers = HeaderMap::new();
@@ -183,6 +220,12 @@ async fn answer_counts(
             JOIN learning_answers a ON a.question_id=q.id
             WHERE t.user_id=$1 AND q.source_wordlist_id=$2
               AND q.source_public_generation IS NOT DISTINCT FROM $3
+              AND (q.custom_item_id IS NULL OR EXISTS (
+                  SELECT 1 FROM wordlist_items i
+                  WHERE i.wordlist_id=q.source_wordlist_id AND i.item_id=q.custom_item_id
+                    AND i.learning_membership_id=q.source_membership_id
+                    AND i.custom_word=q.answer_snapshot->'custom_word'
+              ))
               AND NOT (a.grading_version=$4 AND a.normalized_answer='skipped')
               AND NOT (a.grading_version=$5 AND a.submitted_answer='')
             UNION ALL

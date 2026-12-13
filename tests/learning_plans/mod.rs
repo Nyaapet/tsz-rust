@@ -204,6 +204,30 @@ async fn private_custom_wordlist_can_complete_a_learning_plan(pool: PgPool) {
     let persisted = get(&state, &auth, &plan).await;
     assert_eq!(persisted["current_cycle"]["covered_count"], 1);
     assert_eq!(persisted["current_run"]["state"], "completed");
+
+    let path = format!("/api/v1/me/wordlists/{list}/learning-progress");
+    sqlx::query("UPDATE wordlist_items SET private_note='标记' WHERE wordlist_id=$1")
+        .bind(list)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, saved) = call(&state, &auth, "GET", &path, Value::Null).await;
+    assert_eq!(status, 200, "{saved}");
+    assert_eq!(saved["items"][0]["units"][0]["results"][0]["correct"], 1);
+    for (word, definition) in [("starlight", "星辉"), ("moonlight", "星光")] {
+        sqlx::query("UPDATE wordlist_items SET custom_word=$2 WHERE wordlist_id=$1")
+            .bind(list)
+            .bind(json!({"word":word,"definition":definition}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (status, edited) = call(&state, &auth, "GET", &path, Value::Null).await;
+        assert_eq!(status, 200, "{edited}");
+        assert_eq!(
+            edited["items"][0]["units"],
+            json!([{"definition":definition,"results":[]}])
+        );
+    }
 }
 #[sqlx::test]
 async fn custom_content_edits_hide_old_questions_and_block_stale_answers(pool: PgPool) {

@@ -57,6 +57,14 @@ async fn ok(state: &AppState, auth: &AuthUser, method: &str, path: &str, body: V
 }
 
 async fn published_entry(pool: &PgPool, state: &AppState, first_reference: &str) -> Uuid {
+    published_entry_with_gloss(pool, state, first_reference, "将某物置于中央").await
+}
+async fn published_entry_with_gloss(
+    pool: &PgPool,
+    state: &AppState,
+    first_reference: &str,
+    gloss: &str,
+) -> Uuid {
     let actor = wordlists_support::admin(pool).await;
     use wordlists_support::next::{command, form_editor};
     let entry = command(
@@ -84,7 +92,7 @@ async fn published_entry(pool: &PgPool, state: &AppState, first_reference: &str)
             "id":sense,"part_of_speech":"verb","sub_pos":sub,"sense_group_id":group,"level":"A1",
             "sentence_ids":[],
             "definitions":[
-                {"id":Uuid::now_v7(),"locale":"zh-Hans","level":"A1","grammar_unbound":true,"style":"definition","text":"将某物置于中央"},
+                {"id":Uuid::now_v7(),"locale":"zh-Hans","level":"A1","grammar_unbound":true,"style":"definition","text":gloss},
                 {"id":Uuid::now_v7(),"locale":"en","level":"A1","grammar_unbound":true,"style":"definition","text":"to put something in the centre"}
             ],
             "equivalents":[{"id":Uuid::now_v7(),"locale":"zh-Hans","text":"置于中央"}]
@@ -388,7 +396,9 @@ async fn go_decision_grades_meaning_and_target_usage_independently(pool: PgPool)
     ))
     .await;
     let state = state.with_go_translation_reviewer_for_test(&url);
-    let entry = published_entry(&pool, &state, REFERENCE).await;
+    // The gloss gives away the spelling but the translation prompt does not.
+    let gloss = "将某物置于中央（centre）";
+    let entry = published_entry_with_gloss(&pool, &state, REFERENCE, gloss).await;
     let list = ok(
         &state,
         &auth,
@@ -397,6 +407,15 @@ async fn go_decision_grades_meaning_and_target_usage_independently(pool: PgPool)
         wordlists_support::create_body(&[entry]),
     )
     .await;
+    let path = format!(
+        "/api/v1/me/wordlists/{}/learning-progress",
+        list["id"].as_str().unwrap()
+    );
+    let initial = ok(&state, &auth, "GET", &path, Value::Null).await;
+    assert_eq!(
+        initial["items"][0]["units"],
+        json!([{"definition":gloss,"results":[]}])
+    );
     let (_, run) = start_translation(&state, &auth, list["id"].clone(), "only_v1").await;
     let questions = format!(
         "/api/v1/me/learning-runs/{}/questions",
@@ -425,6 +444,11 @@ async fn go_decision_grades_meaning_and_target_usage_independently(pool: PgPool)
     let result = ok(&state, &auth, "POST", &route, step("reveal", None)).await;
     assert_eq!(result["run"]["correct_count"], 1);
     server.abort();
+    let progress = ok(&state, &auth, "GET", &path, Value::Null).await;
+    assert_eq!(
+        progress["items"][0]["units"],
+        json!([{"definition":gloss,"results":[{"question_type":"translation","answered":1,"graded":1,"correct":1}]}])
+    );
 }
 
 #[sqlx::test]
