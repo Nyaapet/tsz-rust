@@ -317,7 +317,14 @@ fn liaison_bowl_requires_an_object_in_both_wire_formats() {
     use crate::lexicon::dto::RichTextAnnotationV3;
     use serde_json::json;
 
-    for bowl in [json!([]), json!([10, 20, 30]), json!(null)] {
+    for bowl in [
+        json!([]),
+        json!([10, 20, 30]),
+        json!(null),
+        json!({"apex_pct":101}),
+        json!({"apex_pct":-101}),
+        json!({"apex_pct":1.5}),
+    ] {
         let mark = json!({"type": "liaison", "start": 0, "end": 2, "bowl": bowl});
         assert!(
             serde_json::from_value::<RichTextAnnotation>(mark.clone()).is_err(),
@@ -328,7 +335,11 @@ fn liaison_bowl_requires_an_object_in_both_wire_formats() {
             "{mark}"
         );
     }
-    for bowl in [json!({}), json!({"curve_pct": -100, "right_tip_pct": 100})] {
+    for bowl in [
+        json!({}),
+        json!({"apex_pct":-100}),
+        json!({"curve_pct": -100, "apex_pct":100,"right_tip_pct": 100}),
+    ] {
         let mark = json!({"type": "liaison", "start": 0, "end": 2, "bowl": bowl});
         let v2: RichTextAnnotation = serde_json::from_value(mark.clone()).unwrap();
         let v3: RichTextAnnotationV3 = serde_json::from_value(mark.clone()).unwrap();
