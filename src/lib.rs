@@ -370,6 +370,7 @@ pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> a
         speech_provider,
         follow_along_speech,
         smart_lexicon_v3_flags: config.smart_lexicon_v3_flags,
+        lexicon_probe: Default::default(),
         vocabulary_agent: crate::question_bank::worker::AgentConfig::from_env()?,
         multiselect_review_enabled: config.multiselect_review_enabled,
         lexicon_next_sentence_publication_required: config

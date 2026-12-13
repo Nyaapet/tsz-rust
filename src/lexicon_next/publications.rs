@@ -3,6 +3,7 @@ use super::{
     form_audio_preparation::{self, Job, Status},
     language,
     model::*,
+    preview_timing::{PreviewTiming, Stage},
     publication_model::*,
     review_items::{self, Check},
     sentence_publication::{self, RecordingObject},
@@ -217,23 +218,28 @@ struct Prepared {
     taxonomies: BTreeSet<Uuid>,
 }
 
-async fn prepare(
+async fn lock_publisher(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     auth: &AdminAuth,
-    id: Uuid,
-    base: &NextPublicationBase,
-    state: &AppState,
-    include_reviews: bool,
-    refresh_revision: bool,
-) -> Result<Prepared, AppError> {
-    let require_sentence_publication =
-        state.lexicon_next_sentence_publication_required || review_items::required(state);
-    if base.base_revision < 1 || base.base_lifecycle_revision < 1 {
-        return Err(language::invalid());
-    }
+    mut timing: Option<&mut PreviewTiming>,
+) -> Result<permissions::AdminAuthorization, AppError> {
     permissions::lock_session(tx, auth, "words.publish").await?;
     let access = permissions::lock(tx, auth.subject).await?;
+    if let Some(timer) = timing.as_deref_mut() {
+        timer.enter(Stage::ListLock);
+    }
     super::repository::lock_list_writers(tx).await?;
+    if let Some(timer) = timing {
+        timer.enter(Stage::HoldingLock);
+    }
+    Ok(access)
+}
+
+async fn lock_entry(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    access: &permissions::AdminAuthorization,
+    id: Uuid,
+) -> Result<(i64, i64), AppError> {
     let (owner, revision, lifecycle, status): (Uuid, i64, i64, String) = sqlx::query_as("SELECT owner_id,revision,lifecycle_revision,status FROM lexicon_next.entries WHERE id=$1 FOR UPDATE").bind(id).fetch_optional(&mut **tx).await.map_err(AppError::internal)?.ok_or_else(|| AppError::not_found("entry not found"))?;
     access.require_owned_action("words.publish", owner)?;
     if status == "archived" {
@@ -243,17 +249,45 @@ async fn prepare(
             "归档词条不能发布，请先恢复",
         ));
     }
-    if !refresh_revision
-        && (revision != base.base_revision || lifecycle != base.base_lifecycle_revision)
+    Ok((revision, lifecycle))
+}
+
+async fn locked_sentences(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    access: &permissions::AdminAuthorization,
+    entry: &NextEntry,
+) -> Result<Vec<super::sentence_model::NextSentence>, AppError> {
+    if entry
+        .draft
+        .senses
+        .iter()
+        .any(|sense| sense.sentence_ids.iter().flatten().next().is_some())
     {
+        access.require("sentences.access")?;
+    }
+    // Same order as sentence saves; the frozen content remains stable through commit.
+    super::sentence_drafts::lock_resources(tx, &entry.draft).await?;
+    let sentence_resources = super::sentence_drafts::resources(tx, &entry.draft).await?;
+    for sentence in &sentence_resources {
+        access.require_owned_action("sentences.publish", sentence.owner_id)?;
+    }
+    Ok(sentence_resources)
+}
+
+async fn prepare(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    access: &permissions::AdminAuthorization,
+    id: Uuid,
+    base: &NextPublicationBase,
+    state: &AppState,
+    include_reviews: bool,
+) -> Result<Prepared, AppError> {
+    let require_sentence_publication =
+        state.lexicon_next_sentence_publication_required || review_items::required(state);
+    let (revision, lifecycle) = lock_entry(tx, access, id).await?;
+    if revision != base.base_revision || lifecycle != base.base_lifecycle_revision {
         return Err(conflict("词条版本已变化，请重新加载并检查发布"));
     }
-    let current = NextPublicationBase {
-        base_revision: revision,
-        base_lifecycle_revision: lifecycle,
-        poll_only: base.poll_only,
-    };
-    let base = if refresh_revision { &current } else { base };
     // Writers hold the list lock, so the document cannot change between this read and commit.
     let mut entry = super::repository::get_on(tx, id).await?;
     language::validate(&entry.target_language, &entry.draft)?;
@@ -320,17 +354,7 @@ async fn prepare(
             .into_iter()
             .map(|v| issue(v.node_id, &v.field, &v.message)),
     );
-    if entry
-        .draft
-        .senses
-        .iter()
-        .any(|sense| sense.sentence_ids.iter().flatten().next().is_some())
-    {
-        access.require("sentences.access")?;
-    }
-    // Same order as sentence saves; the frozen content remains stable through commit.
-    super::sentence_drafts::lock_resources(tx, &entry.draft).await?;
-    let sentence_resources = super::sentence_drafts::resources(tx, &entry.draft).await?;
+    let sentence_resources = locked_sentences(tx, access, &entry).await?;
     for variant in entry
         .draft
         .grammar_structures
@@ -353,7 +377,6 @@ async fn prepare(
     }
     let mut warnings = Vec::new();
     for sentence in &sentence_resources {
-        access.require_owned_action("sentences.publish", sentence.owner_id)?;
         if sentence.target_language != entry.target_language || sentence.draft.variants.is_empty() {
             issues.push(issue(
                 sentence.id,
@@ -931,54 +954,119 @@ fn completeness(id: Uuid, draft: &NextDraft, medium: &str) -> Vec<NextPublicatio
 }
 
 #[utoipa::path(post, path="/api/v1/admin/lexicon-next/entries/{id}/publication-preview", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-sentence-review-items"=Option<String>,Header,description="v1 exposes precise example review locations without changing the publication gate"),("id"=Uuid, Path),("X-TSZ-Test-Run"=Option<String>, Header, description="正式配音使用词条所属的隔离批次")), request_body=NextPublicationBase, responses((status=200, body=NextPublicationPreview), (status=401), (status=403), (status=404), (status=409), (status=422), (status=503)))]
-pub async fn preview(
+pub(crate) async fn preview(
+    axum::Extension(deadline): axum::Extension<crate::reliability::PublicationPreviewDeadline>,
     State(state): State<AppState>,
     auth: AdminAuth,
     ApiPath(id): ApiPath<Uuid>,
     headers: axum::http::HeaderMap,
     ApiJson(base): ApiJson<NextPublicationBase>,
 ) -> Result<Json<NextPublicationPreview>, AppError> {
+    preview_entry(state, auth, id, headers, base, Some(deadline.0))
+        .await
+        .map(Json)
+}
+
+fn preview_timeout() -> AppError {
+    AppError::unavailable(ErrorCode::ServiceUnavailable, "发布检查超时，请重新检查")
+}
+
+// Recompute the current review inputs after the external wait. Catalogs,
+// other entries and audio assets are checked again by the final prepare.
+async fn save_review(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    auth: &AdminAuth,
+    id: Uuid,
+    run: Option<&str>,
+    claim: Uuid,
+    checks: review_items::Evaluation,
+    timing: &mut PreviewTiming,
+) -> Result<ReviewReceipt, AppError> {
+    timing.enter(Stage::ReviewWrite);
+    let access = lock_publisher(tx, auth, Some(timing)).await?;
+    let (revision, lifecycle) = lock_entry(tx, &access, id).await?;
+    let entry = super::repository::get_on(tx, id).await?;
+    let sentences = locked_sentences(tx, &access, &entry).await?;
+    let review = review_items::inspect(tx, &entry, &sentences).await?;
+    super::assistant_tasks::lock_active_session(tx, auth).await?;
+    let registered = crate::test_resources::entry_run(tx, id).await?;
+    crate::test_resources::require_same_run(run, registered.as_deref())?;
+    if let Some(run) = run {
+        crate::test_resources::lock_registered_run(tx, auth.subject, run).await?;
+    }
+    let issues = review_items::save(tx, id, claim, &review.pending, checks).await?;
+    Ok(ReviewReceipt {
+        issues,
+        revision,
+        lifecycle,
+        sentences: sentences.iter().map(|s| (s.id, s.revision)).collect(),
+    })
+}
+
+struct ReviewReceipt {
+    issues: Option<Vec<review_items::ReviewDiagnostic>>,
+    revision: i64,
+    lifecycle: i64,
+    sentences: Vec<(Uuid, i64)>,
+}
+
+/// Only a direct preview request has the HTTP work deadline. The assistant
+/// uses its own task lease and checks the same publication rules.
+pub(super) async fn preview_entry(
+    state: AppState,
+    auth: AdminAuth,
+    id: Uuid,
+    headers: axum::http::HeaderMap,
+    base: NextPublicationBase,
+    work_until: Option<tokio::time::Instant>,
+) -> Result<NextPublicationPreview, AppError> {
+    let source = if work_until.is_some() {
+        "http"
+    } else {
+        "assistant"
+    };
+    let mut timing = PreviewTiming::new(source, base.poll_only);
     let mut poll_only = base.poll_only;
     let mut reviewed = false;
     let mut polled = false;
     let recovery = review_items::recovery(&headers)?;
-    let mut evaluation: Option<(Uuid, Option<String>, review_items::Evaluation)> = None;
+    if base.base_revision < 1 || base.base_lifecycle_revision < 1 {
+        return Err(language::invalid());
+    }
     let mut review_basis = None;
     let mut review_issues = Vec::new();
     loop {
-        let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
-        let prepared = async {
-            let prepared = prepare(
+        if work_until.is_some_and(|end| tokio::time::Instant::now() >= end) {
+            return Err(preview_timeout());
+        }
+        timing.enter(Stage::Acquire);
+        let begin = state.pool.begin();
+        let mut tx = match work_until {
+            Some(end) => tokio::time::timeout_at(end, begin)
+                .await
+                .map_err(|_| preview_timeout())?,
+            None => begin.await,
+        }
+        .map_err(AppError::internal)?;
+        timing.enter(Stage::Authorize);
+        let prepare_entry = async {
+            let access = lock_publisher(&mut tx, &auth, Some(&mut timing)).await?;
+            prepare(
                 &mut tx,
-                &auth,
+                &access,
                 id,
                 &base,
                 &state,
                 review_items::negotiated(&headers),
-                evaluation.is_some(),
             )
-            .await?;
-            if let Some((_, run, _)) = &evaluation {
-                super::assistant_tasks::lock_active_session(&mut tx, &auth).await?;
-                let registered = crate::test_resources::entry_run(&mut tx, id).await?;
-                crate::test_resources::require_same_run(run.as_deref(), registered.as_deref())?;
-                if let Some(run) = run.as_deref() {
-                    crate::test_resources::lock_registered_run(&mut tx, auth.subject, run).await?;
-                }
-            }
-            Ok(prepared)
-        }
-        .await;
-        let mut prepared = match prepared {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                if let Some((claim, _, _)) = evaluation.take() {
-                    tx.rollback().await.map_err(AppError::internal)?;
-                    review_items::abandon(&state, id, claim).await?;
-                }
-                return Err(error);
-            }
+            .await
         };
+        let mut prepared = match work_until {
+            Some(end) => tokio::time::timeout_at(end, prepare_entry)
+                .await
+                .map_err(|_| preview_timeout())?,
+            None => prepare_entry.await,
+        }?;
         let sentence_versions = || {
             prepared
                 .snapshot
@@ -989,23 +1077,6 @@ pub async fn preview(
         let same_review_basis = review_basis
             .as_ref()
             .is_none_or(|initial: &Vec<_>| sentence_versions().eq(initial.iter().copied()));
-        if let Some((claim, _, mut checks)) = evaluation.take() {
-            let after_save_error = checks.after_save_error.take();
-            let saved =
-                review_items::save(&mut tx, id, claim, &prepared.pending_reviews, checks).await?;
-            tx.commit().await.map_err(AppError::internal)?;
-            review_issues = saved.ok_or_else(|| conflict("复核租约已失效，请重新检查发布"))?;
-            if prepared.preview.revision != base.base_revision
-                || prepared.preview.lifecycle_revision != base.base_lifecycle_revision
-                || !same_review_basis
-            {
-                return Err(conflict("词条或例句版本已变化，请重新加载并检查发布"));
-            }
-            if let Some(error) = after_save_error {
-                return Err(error);
-            }
-            continue;
-        }
         if !same_review_basis {
             return Err(conflict("例句版本已变化，请重新加载并检查发布"));
         }
@@ -1016,8 +1087,14 @@ pub async fn preview(
             crate::test_resources::require_same_run(run.as_deref(), registered.as_deref())?;
             tx.commit().await.map_err(AppError::internal)?;
             polled = true;
-            review_issues =
-                review_items::poll(&state, &prepared.pending_reviews, run.as_deref()).await;
+            timing.enter(Stage::Review);
+            review_issues = review_items::poll(
+                &state,
+                &prepared.pending_reviews,
+                run.as_deref(),
+                work_until,
+            )
+            .await;
             continue;
         }
         let mut visible = review_items::current_issues(
@@ -1042,25 +1119,59 @@ pub async fn preview(
             if let Some(claim) = review_items::claim(&mut tx, id).await? {
                 review_basis = Some(sentence_versions().collect());
                 tx.commit().await.map_err(AppError::internal)?;
+                timing.enter(Stage::Review);
                 reviewed = true;
                 if recovery.is_some() {
                     prepared
                         .pending_reviews
                         .append(&mut prepared.settled_reviews);
                 }
-                match review_items::evaluate(
-                    &state,
-                    prepared.pending_reviews,
-                    recovery.as_ref(),
-                    run.as_deref(),
-                )
-                .await
-                {
-                    Ok(checks) => evaluation = Some((claim, run, checks)),
+                // Leave the final ten seconds available for the transaction even
+                // if the shared work budget expired while waiting for the Agent.
+                let result = async {
+                    let mut checks = review_items::evaluate(
+                        &state,
+                        prepared.pending_reviews,
+                        recovery.as_ref(),
+                        run.as_deref(),
+                        work_until,
+                    )
+                    .await?;
+                    let after_save_error = checks.after_save_error.take();
+                    timing.enter(Stage::Acquire);
+                    let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
+                    let receipt = save_review(
+                        &mut tx,
+                        &auth,
+                        id,
+                        run.as_deref(),
+                        claim,
+                        checks,
+                        &mut timing,
+                    )
+                    .await?;
+                    tx.commit().await.map_err(AppError::internal)?;
+                    Ok((receipt, after_save_error))
+                }
+                .await;
+                let (receipt, after_save_error) = match result {
+                    Ok(result) => result,
                     Err(error) => {
                         review_items::abandon(&state, id, claim).await?;
                         return Err(error);
                     }
+                };
+                review_issues = receipt
+                    .issues
+                    .ok_or_else(|| conflict("复核租约已失效，请重新检查发布"))?;
+                if receipt.revision != base.base_revision
+                    || receipt.lifecycle != base.base_lifecycle_revision
+                    || review_basis.as_ref() != Some(&receipt.sentences)
+                {
+                    return Err(conflict("词条或例句版本已变化，请重新加载并检查发布"));
+                }
+                if let Some(error) = after_save_error {
+                    return Err(error);
                 }
                 continue;
             } else if recovery.is_some() {
@@ -1081,13 +1192,20 @@ pub async fn preview(
             };
             tx.commit().await.map_err(AppError::internal)?;
             if let Some(storage) = storage {
-                prepared.preview.issues.extend(
-                    sentence_publication::check_objects(&storage, &prepared.recording_objects)
-                        .await?,
-                );
+                timing.enter(Stage::RecordingCheck);
+                let check =
+                    sentence_publication::check_objects(&storage, &prepared.recording_objects);
+                let issues = match work_until {
+                    Some(end) => tokio::time::timeout_at(end, check)
+                        .await
+                        .map_err(|_| preview_timeout())?,
+                    None => check.await,
+                }?;
+                prepared.preview.issues.extend(issues);
                 prepared.preview.can_publish = prepared.preview.issues.is_empty();
             }
-            return Ok(Json(prepared.preview));
+            timing.finish(prepared.preview.can_publish);
+            return Ok(prepared.preview);
         }
         if poll_only || matches!(prepared.audio, Status::Running { .. }) {
             if let Some((node, field, message)) = prepared.audio.blocking_issue(id) {
@@ -1095,7 +1213,8 @@ pub async fn preview(
                 prepared.preview.can_publish = false;
             }
             tx.commit().await.map_err(AppError::internal)?;
-            return Ok(Json(prepared.preview));
+            timing.finish(prepared.preview.can_publish);
+            return Ok(prepared.preview);
         }
         let key = match prepared.audio {
             Status::Failed { key, .. } | Status::Missing(key) => key,
@@ -1115,12 +1234,16 @@ pub async fn preview(
             .form_editor
             .ok_or_else(language::invalid)?;
         let job = Job::claim(&mut tx, id, base.clone(), key, editor).await?;
+        let wait = std::time::Duration::from_millis(700);
+        if work_until.is_some_and(|end| tokio::time::Instant::now() + wait > end) {
+            return Err(preview_timeout());
+        }
         tx.commit().await.map_err(AppError::internal)?;
+        timing.enter(Stage::FormAudioWait);
         let worker = tokio::spawn(job.run(scoped, auth.clone(), run));
         // Fast checks keep the existing single-response workflow. A long check
         // continues even if the HTTP connection or the editor goes away.
-        if let Ok(joined) =
-            tokio::time::timeout(std::time::Duration::from_millis(700), worker).await
+        if let Ok(joined) = tokio::time::timeout(wait, worker).await
             && let Err(error) = joined.map_err(AppError::internal)?
             && matches!(
                 error.status_code(),
@@ -1150,9 +1273,7 @@ pub async fn publish(
     let mut checked_objects = None;
     let (mut tx, access, request, prepared) = loop {
         let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
-        permissions::lock_session(&mut tx, &auth, "words.publish").await?;
-        let access = permissions::lock(&mut tx, auth.subject).await?;
-        super::repository::lock_list_writers(&mut tx).await?;
+        let access = lock_publisher(&mut tx, &auth, None).await?;
         let owner: Uuid =
             sqlx::query_scalar("SELECT owner_id FROM lexicon_next.entries WHERE id=$1")
                 .bind(id)
@@ -1184,9 +1305,12 @@ pub async fn publish(
                 &headers,
             )));
         }
+        if input.base_revision < 1 || input.base_lifecycle_revision < 1 {
+            return Err(language::invalid());
+        }
         let prepared = prepare(
             &mut tx,
-            &auth,
+            &access,
             id,
             &NextPublicationBase {
                 poll_only: true,
@@ -1194,7 +1318,6 @@ pub async fn publish(
                 base_lifecycle_revision: input.base_lifecycle_revision,
             },
             &state,
-            false,
             false,
         )
         .await?;

@@ -6453,6 +6453,11 @@ async fn next_sentence_library_paginates_both_dialects_without_duplicates(pool: 
         let (status, body) = sentence_client(&state, reader, "GET", &path, Value::Null).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["pagination"]["total"], 3);
+        if page == 1 {
+            assert_eq!(body["items"][0]["locale"], "en-US");
+            assert_eq!(body["items"][0]["content"]["text"], "The center is busy.");
+            assert_eq!(body["items"][0]["translation_count"], 1);
+        }
         ids.extend(
             body["items"]
                 .as_array()
@@ -7472,3 +7477,59 @@ mod components;
 
 #[path = "lexicon_next/read_snapshot.rs"]
 mod read_snapshot;
+
+#[sqlx::test]
+async fn capability_probe_is_shared_only_while_in_flight(pool: PgPool) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let actor = admin(&pool, &["words.access"]).await;
+    let denied = admin(&pool, &["sentences.access"]).await;
+    let mut state = AppState::for_test(pool);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let agent = axum::Router::new().route(
+        "/v2/lexicon/capability",
+        axum::routing::get(move || {
+            let attempt = count.fetch_add(1, Ordering::SeqCst);
+            async move {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                (
+                    if attempt == 0 {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    } else {
+                        StatusCode::OK
+                    },
+                    axum::Json(json!({"generation":true,"generation_candidates":true})),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, agent).await.unwrap() });
+    state.vocabulary_agent = Some(Arc::new(tsz_rust::question_bank::worker::AgentConfig {
+        base_url,
+        outbound_token: "fixture-only".repeat(4),
+        client: reqwest::Client::new(),
+    }));
+    let probe = [
+        ("x-tsz-next-generation", "v1"),
+        ("x-tsz-next-generation-candidates", "v1"),
+    ];
+    let read =
+        |actor, headers| request(&state, actor, "GET", "/capabilities", &Value::Null, headers);
+    assert_eq!(read(denied, &probe).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(read(actor, &[]).await.1["manual_drafts"], true);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    for expected in [false, true] {
+        let (a, b) = tokio::join!(read(actor, &probe), read(actor, &probe[..1]));
+        assert_eq!((a.0, b.0), (StatusCode::OK, StatusCode::OK));
+        assert_eq!(a.1["generation_candidates"], expected);
+        assert_eq!(b.1["generation"], expected);
+        assert!(b.1.get("generation_candidates").is_none());
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    server.abort();
+}

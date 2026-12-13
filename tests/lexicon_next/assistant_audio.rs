@@ -577,3 +577,131 @@ async fn assistant_audio_does_not_bind_a_slow_result_after_original_changes(pool
     assert_eq!(bound, 0);
     server.abort();
 }
+
+mod inventory {
+    use super::*;
+    use tsz_rust::platform::storage::{
+        ObjectMetadata, ObjectStore, PresignedRequest, StorageError,
+    };
+
+    struct Observed {
+        store: Arc<dyn ObjectStore>,
+        stats: Mutex<Vec<ObjectKey>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ObjectStore for Observed {
+        fn space(&self) -> &StorageSpace {
+            self.store.space()
+        }
+        fn policy(&self) -> &StoragePolicy {
+            self.store.policy()
+        }
+        async fn put(
+            &self,
+            key: &ObjectKey,
+            body: Vec<u8>,
+            options: PutOptions,
+        ) -> Result<ObjectMetadata, StorageError> {
+            self.store.put(key, body, options).await
+        }
+        async fn stat(&self, key: &ObjectKey) -> Result<ObjectMetadata, StorageError> {
+            self.stats.lock().unwrap().push(key.clone());
+            self.store.stat(key).await
+        }
+        async fn read(&self, key: &ObjectKey) -> Result<Vec<u8>, StorageError> {
+            self.store.read(key).await
+        }
+        async fn presign_read(&self, key: &ObjectKey) -> Result<PresignedRequest, StorageError> {
+            self.store.presign_read(key).await
+        }
+        async fn presign_write(
+            &self,
+            key: &ObjectKey,
+            len: u64,
+            options: PutOptions,
+        ) -> Result<PresignedRequest, StorageError> {
+            self.store.presign_write(key, len, options).await
+        }
+        async fn copy(
+            &self,
+            src: &ObjectKey,
+            dest: &ObjectKey,
+        ) -> Result<ObjectMetadata, StorageError> {
+            self.store.copy(src, dest).await
+        }
+        async fn delete(&self, key: &ObjectKey) -> Result<(), StorageError> {
+            self.store.delete(key).await
+        }
+    }
+
+    #[sqlx::test]
+    async fn assistant_inventory_bounds_metadata_reads_and_rechecks_before_completion(
+        pool: PgPool,
+    ) {
+        let (mut state, speech, actor, path, entry, server) = setup(&pool).await;
+        let store = Arc::new(Observed {
+            store: state
+                .object_storage
+                .get(&StorageSpace::parse("audio").unwrap())
+                .unwrap(),
+            stats: Mutex::default(),
+        });
+        state.object_storage =
+            StorageRegistry::from_stores([store.clone() as Arc<dyn ObjectStore>]).unwrap();
+        let mut ids = vec![];
+        for n in 0..20 {
+            ids.push(
+                example(
+                    &state,
+                    actor,
+                    &variant("en-GB", &format!("We met at the centre on day {n}.")),
+                    None,
+                )
+                .await,
+            );
+        }
+        let saved = attach(&state, actor, &path, &entry, &ids).await;
+        let task = start_job(&state, actor, &saved).await;
+        let stage = || async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT stage FROM lexicon_next.entry_assistant_tasks WHERE id=$1",
+            )
+            .bind(task)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        for _ in 0..4 {
+            if stage().await == "audio" {
+                break;
+            }
+            due(&pool, task).await;
+            assert!(run_once(&state).await.unwrap());
+        }
+        assert_eq!(stage().await, "audio");
+        for _ in 0..ids.len() {
+            due(&pool, task).await;
+            assert!(run_once(&state).await.unwrap());
+        }
+        assert_eq!(speech.calls.lock().unwrap().len(), ids.len());
+        let before = store.stats.lock().unwrap().len();
+        assert!(
+            before <= ids.len(),
+            "repeated metadata probes before final pass: {before}"
+        );
+        // Lose an already inspected object after the final generation. The
+        // assistant must repair it before moving on to publication checks.
+        let lost = store.stats.lock().unwrap()[0].clone();
+        store.delete(&lost).await.unwrap();
+        due(&pool, task).await;
+        assert!(run_once(&state).await.unwrap());
+        assert_eq!(stage().await, "audio");
+        assert_eq!(speech.calls.lock().unwrap().len(), ids.len() + 1);
+        due(&pool, task).await;
+        assert!(run_once(&state).await.unwrap());
+        assert_eq!(stage().await, "publication_check");
+        assert!(store.stats.lock().unwrap().len() <= 3 * ids.len() + 1);
+        server.abort();
+    }
+}

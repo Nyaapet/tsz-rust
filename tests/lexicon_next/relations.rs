@@ -368,3 +368,48 @@ async fn relations_reject_foreign_targets_duplicate_ids_and_invalid_shapes(pool:
         }
     }
 }
+
+#[sqlx::test]
+async fn relation_targets_keep_pairing_and_error_order_across_test_scopes(pool: PgPool) {
+    let actor = admin(&pool, EDIT).await;
+    let state = AppState::for_test(pool.clone());
+    let source = entry(&state, actor, "zh-Hans").await;
+    let first = entry(&state, actor, "zh-Hans").await;
+    let second = entry(&state, actor, "zh-Hans").await;
+    let isolated = entry(&state, actor, "zh-Hans").await;
+    sqlx::query("INSERT INTO lexicon_next.test_resource_entries(entry_id, actor_id, run_id) VALUES($1,$2,'isolated-target')")
+        .bind(serde_json::from_value::<Uuid>(isolated["id"].clone()).unwrap())
+        .bind(actor).execute(&pool).await.unwrap();
+    let path = format!("/entries/{}", source["id"].as_str().unwrap());
+    let linked = |word: &Value, sense: &Value| {
+        json!({
+            "id":Uuid::now_v7(), "relation":"derivative", "score":"90",
+            "target_word_id":word["id"], "target_sense_id":sense["draft"]["senses"][0]["id"]
+        })
+    };
+    let wrong = linked(&first, &second);
+    let scoped = linked(&isolated, &isolated);
+    for (rows, expected) in [
+        (
+            json!([linked(&first, &first), linked(&second, &second), wrong]),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (json!([wrong, scoped]), StatusCode::UNPROCESSABLE_ENTITY),
+        (json!([scoped, wrong]), StatusCode::CONFLICT),
+    ] {
+        let mut draft = source["draft"].clone();
+        draft["senses"][0]["relations"] = rows;
+        let (status, error) = request(
+            &state,
+            Some(actor),
+            "PUT",
+            &path,
+            json!({"expected_revision":2,"draft":draft}),
+            true,
+        )
+        .await;
+        assert_eq!(status, expected, "{error}");
+    }
+    let (_, read) = request(&state, Some(actor), "GET", &path, Value::Null, true).await;
+    assert_eq!(read, source);
+}

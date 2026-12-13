@@ -304,6 +304,7 @@ use utoipa::{
         crate::catalog::handler::create_sub_part,
         crate::catalog::handler::update_sub_part,
         crate::catalog::handler::delete_sub_part,
+        crate::lexicon_next::entry_states::read,
         crate::lexicon_next::workspace_list,
         crate::lexicon_next::workspace_read,
         crate::lexicon_next::workspace_stats,

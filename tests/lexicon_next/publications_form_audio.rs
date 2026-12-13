@@ -733,3 +733,77 @@ async fn historical_top_level_phonemes_are_prepared_once_and_frozen(pool: PgPool
         );
     }
 }
+
+#[sqlx::test]
+async fn assistant_waits_for_form_audio_without_blocking_list_writers(pool: PgPool) {
+    use tsz_rust::lexicon_next::assistant_tasks::run_once;
+    let (mut state, speech, actor, path, saved) = configured_draft(&pool, true).await;
+    speech.hold_first.store(true, Ordering::SeqCst);
+    let (status, preview) = full_call(
+        &state,
+        actor,
+        "POST",
+        &format!("{path}/publication-preview"),
+        json!({"base_revision":saved["revision"],"base_lifecycle_revision":1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert!(has_issue(&preview, "form_audio_preparing"));
+    sqlx::query("INSERT INTO admin_permission_grants(admin_id,permission_key,granted_by) VALUES($1,'sentences.access',$1)").bind(actor).execute(&pool).await.unwrap();
+    crate::assistant_tasks::enable(&mut state);
+    let task = crate::assistant_tasks::start_job(&state, actor, &saved).await;
+    sqlx::query("UPDATE lexicon_next.entry_assistant_tasks SET stage='publication_check',issues=$2 WHERE id=$1")
+        .bind(task).bind(&preview["issues"]).execute(&pool).await.unwrap();
+    let mut hold = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('lexicon_next.list-writer',0))")
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(2), run_once(&state)).await;
+    hold.rollback().await.unwrap();
+    speech.resume.notify_one();
+    assert!(
+        result
+            .expect("waiting must not need the writer lock")
+            .unwrap()
+    );
+    let (status,issues,token,lease):(String,Value,Option<String>,Option<Uuid>)=sqlx::query_as(
+        "SELECT status,issues,preview_token,lease_id FROM lexicon_next.entry_assistant_tasks WHERE id=$1"
+    ).bind(task).fetch_one(&pool).await.unwrap();
+    assert_eq!(status, "running");
+    assert_eq!(issues[0]["field"], "form_audio_preparing");
+    assert!(token.is_none() && lease.is_none());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM lexicon_next.form_audio_preparations WHERE state='running')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    crate::assistant_tasks::due(&pool, task).await;
+    assert!(run_once(&state).await.unwrap());
+    let (status, issues, token): (String, Value, Option<String>) = sqlx::query_as(
+        "SELECT status,issues,preview_token FROM lexicon_next.entry_assistant_tasks WHERE id=$1",
+    )
+    .bind(task)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    // Enabling the assistant requires examples. Finishing audio alone never authorizes publication.
+    assert_eq!(status, "needs_attention", "{issues}");
+    assert!(
+        issues
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["field"] == "sentence_ids")
+    );
+    assert!(token.is_none());
+    assert_eq!(speech.calls.load(Ordering::SeqCst), 2);
+}

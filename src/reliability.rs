@@ -15,6 +15,12 @@ const GENERATION_AGENT_SECONDS: u64 = 50;
 #[derive(Clone, Copy)]
 pub(crate) struct GenerationAgentDeadline(pub tokio::time::Instant);
 
+// Status lookup (10s), one review (46s) and recording metadata (8s) share
+// a single work budget. Leave another 10s for revalidation and receipts.
+const PREVIEW_WORK_SECONDS: u64 = 65;
+#[derive(Clone, Copy)]
+pub(crate) struct PublicationPreviewDeadline(pub tokio::time::Instant);
+
 pub async fn boundary(mut request: Request, next: Next) -> Response {
     let route = request
         .extensions()
@@ -30,6 +36,13 @@ pub async fn boundary(mut request: Request, next: Next) -> Response {
             tokio::time::Instant::now() + Duration::from_secs(GENERATION_AGENT_SECONDS),
         ));
         GENERATION_AGENT_SECONDS + 5
+    } else if route == "/api/v1/admin/lexicon-next/entries/{id}/publication-preview"
+        && request.method() == axum::http::Method::POST
+    {
+        request.extensions_mut().insert(PublicationPreviewDeadline(
+            tokio::time::Instant::now() + Duration::from_secs(PREVIEW_WORK_SECONDS),
+        ));
+        PREVIEW_WORK_SECONDS + 10
     } else if route.contains("/speech/")
         || route.contains("/audio")
         || route.contains("/avatar")

@@ -312,26 +312,64 @@ pub(super) fn projection(draft: &NextDraft) -> Result<Vec<NextForm>, AppError> {
     Ok(rows)
 }
 
-async fn identity(
+async fn claim_editor_nodes(
     conn: &mut PgConnection,
     entry: Uuid,
-    id: Uuid,
-    role: &str,
-    parent: Option<Uuid>,
+    nodes: &[(Uuid, &str, Option<Uuid>)],
 ) -> Result<(), AppError> {
-    if id.is_nil() {
-        return Err(language::invalid());
+    if nodes.is_empty() {
+        return Ok(());
     }
-    sqlx::query("INSERT INTO lexicon_next.form_editor_nodes(id,entry_id,role,parent_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
-        .bind(id).bind(entry).bind(role).bind(parent).execute(&mut *conn).await.map_err(AppError::internal)?;
-    let current: (Uuid, String, Option<Uuid>) = sqlx::query_as(
-        "SELECT entry_id,role,parent_id FROM lexicon_next.form_editor_nodes WHERE id=$1",
+    let mut ids = Vec::with_capacity(nodes.len());
+    let mut roles = Vec::with_capacity(nodes.len());
+    let mut parents = Vec::with_capacity(nodes.len());
+    for &(id, role, parent) in nodes {
+        if id.is_nil() {
+            return Err(language::invalid());
+        }
+        ids.push(id);
+        roles.push(role);
+        parents.push(parent);
+    }
+    let grammar_claimed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lexicon_next.nodes WHERE id=ANY($1) AND kind IN ('grammar','grammar_en','grammar_en_gb','grammar_en_us'))")
+        .bind(&ids).fetch_one(&mut *conn).await.map_err(AppError::internal)?;
+    if grammar_claimed {
+        return Err(AppError::conflict(
+            ErrorCode::StableNodeIdChanged,
+            None,
+            "forms identity already belongs to grammar",
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO lexicon_next.form_editor_nodes(id,entry_id,role,parent_id)
+         SELECT id,$1,role,parent_id FROM unnest($2::uuid[], $3::text[], $4::uuid[])
+            AS desired(id,role,parent_id)
+         ORDER BY id ON CONFLICT (id) DO NOTHING",
     )
-    .bind(id)
+    .bind(entry)
+    .bind(&ids)
+    .bind(&roles)
+    .bind(&parents)
+    .execute(&mut *conn)
+    .await
+    .map_err(AppError::internal)?;
+    // Use a fresh statement snapshot after waiting for any concurrent claimant.
+    let mismatch: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+           SELECT FROM unnest($2::uuid[], $3::text[], $4::uuid[]) AS desired(id,role,parent_id)
+           LEFT JOIN lexicon_next.form_editor_nodes saved ON saved.id=desired.id
+           WHERE saved.entry_id IS DISTINCT FROM $1 OR saved.role IS DISTINCT FROM desired.role
+              OR saved.parent_id IS DISTINCT FROM desired.parent_id
+         )",
+    )
+    .bind(entry)
+    .bind(&ids)
+    .bind(&roles)
+    .bind(&parents)
     .fetch_one(conn)
     .await
     .map_err(AppError::internal)?;
-    if current != (entry, role.into(), parent) {
+    if mismatch {
         return Err(AppError::conflict(
             ErrorCode::StableNodeIdChanged,
             None,
@@ -365,22 +403,5 @@ pub(super) async fn persist(
         previous.as_ref(),
     )
     .await?;
-    let editor_nodes = nodes(editor);
-    let node_ids = editor_nodes
-        .iter()
-        .map(|(id, _, _)| *id)
-        .collect::<Vec<_>>();
-    let grammar_claimed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lexicon_next.nodes WHERE id=ANY($1) AND kind IN ('grammar','grammar_en','grammar_en_gb','grammar_en_us'))")
-        .bind(&node_ids).fetch_one(&mut *conn).await.map_err(AppError::internal)?;
-    if grammar_claimed {
-        return Err(AppError::conflict(
-            ErrorCode::StableNodeIdChanged,
-            None,
-            "forms identity already belongs to grammar",
-        ));
-    }
-    for (id, role, parent) in editor_nodes {
-        identity(conn, entry, id, role, parent).await?;
-    }
-    Ok(())
+    claim_editor_nodes(conn, entry, &nodes(editor)).await
 }

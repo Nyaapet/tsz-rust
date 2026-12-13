@@ -90,6 +90,7 @@ pub(super) async fn prepare(
     draft: &mut NextDraft,
     previous: &NextEntry,
     negotiated: bool,
+    run: Option<&str>,
 ) -> Result<(), AppError> {
     if !negotiated {
         for sense in &mut draft.senses {
@@ -107,30 +108,46 @@ pub(super) async fn prepare(
         &draft.senses.iter().map(|s| s.id).collect::<Vec<_>>(),
     )
     .await?;
-    for sense in &draft.senses {
-        for row in sense.relations.iter().flatten() {
-            let Some(target) = row.target_word_id else {
-                continue;
-            };
-            if target == entry {
-                return Err(invalid("拓展词不能关联当前词条自身"));
-            }
-            if let Some(target_run) = crate::test_resources::entry_run(conn, target).await? {
-                let run = crate::test_resources::entry_run(conn, entry).await?;
-                crate::test_resources::require_same_run(run.as_deref(), Some(&target_run))?;
-            }
-            let valid: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM lexicon_next.entries e
-                 JOIN lexicon_next.senses s ON s.id=$2
-                 JOIN lexicon_next.nodes n ON n.id=s.id AND n.entry_id=e.id
-                 WHERE e.id=$1 AND e.status<>'archived' AND e.target_language=$3 AND e.medium_locale=$4)",
-            ).bind(target).bind(row.target_sense_id).bind(&previous.target_language)
-                .bind(&previous.medium_locale).fetch_one(&mut *conn).await.map_err(AppError::internal)?;
-            if !valid {
-                return Err(invalid(
-                    "关联词条或词义已不可用，或不属于当前目标语言与媒介语言",
-                ));
-            }
+    let (targets, senses): (Vec<_>, Vec<_>) = draft
+        .senses
+        .iter()
+        .flat_map(|sense| sense.relations.iter().flatten())
+        .filter_map(|row| Some((row.target_word_id?, row.target_sense_id)))
+        .unzip();
+    if targets.is_empty() {
+        return Ok(());
+    }
+
+    // Keep pairs and author order intact, including repeated targets on different senses.
+    let checks: Vec<(Uuid, Option<String>, bool)> = sqlx::query_as(
+        "SELECT desired.entry_id, t.run_id,
+            EXISTS(SELECT FROM lexicon_next.entries e
+                   JOIN lexicon_next.nodes n ON n.entry_id=e.id AND n.id=desired.sense_id
+                   JOIN lexicon_next.senses s ON s.id=n.id
+                   WHERE e.id=desired.entry_id AND e.status<>'archived'
+                     AND e.target_language=$3 AND e.medium_locale=$4)
+         FROM unnest($1::uuid[], $2::uuid[]) WITH ORDINALITY AS desired(entry_id,sense_id,ord)
+         LEFT JOIN lexicon_next.test_resource_entries t ON t.entry_id=desired.entry_id
+         ORDER BY desired.ord",
+    )
+    .bind(&targets)
+    .bind(&senses)
+    .bind(&previous.target_language)
+    .bind(&previous.medium_locale)
+    .fetch_all(conn)
+    .await
+    .map_err(AppError::internal)?;
+    for (target, target_run, valid) in checks {
+        if target == entry {
+            return Err(invalid("拓展词不能关联当前词条自身"));
+        }
+        if target_run.is_some() {
+            crate::test_resources::require_same_run(run, target_run.as_deref())?;
+        }
+        if !valid {
+            return Err(invalid(
+                "关联词条或词义已不可用，或不属于当前目标语言与媒介语言",
+            ));
         }
     }
     Ok(())

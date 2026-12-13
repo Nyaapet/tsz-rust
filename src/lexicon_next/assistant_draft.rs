@@ -23,6 +23,9 @@ use uuid::Uuid;
 pub(super) struct Basis {
     pub entry: NextEntry,
     pub lifecycle: i64,
+    // Private to the audio stage. Keep pre-audio run fingerprints unchanged.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub verified_audio: BTreeSet<String>,
 }
 
 fn decode<T: DeserializeOwned>(value: Value) -> Result<T, AppError> {

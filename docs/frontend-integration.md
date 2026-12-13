@@ -26,6 +26,12 @@ Rust API 前缀为 `/api/v1`，`PORT` 默认 `8383`。Web 与 Admin 的本地代
 
 `lexicon-next` 的 `/entries`、`/workspace/entries`、`/workspace/stats` 和 `/workspace/creators` 接受可选 `target_language` / `medium_locale`。选定媒介语言后，词条须具备对应释义或译词，词义搜索与常见释义仅取该语言；省略时保留空草稿。管理列表、垃圾桶、计数和统计复用过滤条件，旧请求与响应结构保持兼容。配套后端须先于启用筛选参数的前端发布；主任务与验收记录在前端仓库 `docs/features/lexicon-language-filters/README.md`。
 
+## 新版词库词条状态
+
+`GET /api/v1/admin/lexicon-next/workspace/entry-states?entry_ids=<uuid>,<uuid>` 需要 `words.access`。每次可查 1 至 50 个不同的非零 UUID，按输入顺序返回 `items`，不存在的词条省略。每项包含 `entry_id`、`status`、`revision`、`lifecycle_revision`、`medium_locale`、`has_unpublished_changes` 和 `current`。无发布历史时 `current` 为 null，否则只含发布 ID 和当时的草稿修订。单独修改共享例句也会影响待发布标记。归档后的历史快照仍由原 `/entries/{id}/publication` 读取。
+
+单词条查询可带 `include_sentences=true`，另需 `sentences.access`，返回当前引用例句去重后的 `sentence_revisions: [{id,revision}]`。未请求时省略该字段。参数无效返回 400，未登录返回 401，权限不足返回 403。新版 Admin 只在路由不存在时回退到原有读取，不可用 403 触发回退。详见[第五阶段记录](features/lexicon-next-architecture-assessment/2026-12-13.md#第五阶段实施与验收)。
+
 ## 新版词库引用检查
 
 `GET /api/v1/admin/lexicon-next/entries/{id}/inbound-references` 读取当前草稿和生效发布版中的入站关联。分页总数只包含调用者可查看的引用。访问需要 `words.access`，例句明细另需 `sentences.access`。先发布 API，再发布 Admin。契约口径与验收记录见前端仓库 `docs/features/lexicon-next-inbound-references/README.md`。
