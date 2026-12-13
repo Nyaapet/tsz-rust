@@ -29,6 +29,14 @@ pub async fn boundary(mut request: Request, next: Next) -> Response {
         .unwrap_or("");
     let seconds = if route == "/readyz" {
         4
+    } else if route == "/api/v1/admin/lexicon-next/entries/{id}/generation/assistant"
+        && request.method() == axum::http::Method::POST
+    {
+        // Leave time for a fresh access check and the editor's 30s HTTP timeout.
+        request.extensions_mut().insert(GenerationAgentDeadline(
+            tokio::time::Instant::now() + Duration::from_secs(26),
+        ));
+        28
     } else if route == "/api/v1/admin/lexicon-next/entries/{id}/generation"
         && request.method() == axum::http::Method::POST
     {

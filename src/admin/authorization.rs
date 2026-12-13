@@ -254,6 +254,11 @@ pub const ROUTE_POLICIES: &[(&str, &str, RoutePolicy)] = &[
     ),
     (
         "POST",
+        "/lexicon-next/entries/{id}/generation/assistant",
+        RoutePolicy::All(&["words.access", "words.edit"]),
+    ),
+    (
+        "POST",
         "/lexicon-next/entries/{id}/generation/candidates",
         RoutePolicy::All(&["words.access", "words.edit"]),
     ),
