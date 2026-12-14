@@ -201,6 +201,18 @@ async fn campus_text_belongs_to_one_class(pool: PgPool) {
         "South 校区"
     );
 
+    let boundary = "界".repeat(50);
+    let (status, edited) = send(
+        &state,
+        "PATCH",
+        &detail,
+        &teacher,
+        json!({"campus_name":format!(" {boundary} ")}),
+    )
+    .await;
+    assert_eq!(status, 200, "{edited}");
+    assert_eq!(edited["campus_name"], boundary);
+
     assert_eq!(
         send(
             &state,
@@ -254,6 +266,36 @@ async fn campus_text_belongs_to_one_class(pool: PgPool) {
         .0,
         403
     );
+}
+
+#[sqlx::test]
+async fn campus_patch_returns_bad_request_for_invalid_path_or_json(pool: PgPool) {
+    let owner = user(&pool).await;
+    let state = AppState::for_test(pool);
+    let token = state.token_manager.generate(owner, "student").unwrap();
+    for (id, body, code) in [
+        (
+            "not-a-uuid".to_owned(),
+            r#"{"campus_name":null}"#,
+            "invalid_path_parameter",
+        ),
+        (Uuid::now_v7().to_string(), "{", "invalid_json"),
+    ] {
+        let response = tsz_rust::router(state.clone())
+            .oneshot(
+                Request::patch(format!("{CLASSES}/{id}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let problem: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(problem["code"], code);
+    }
 }
 
 #[sqlx::test]

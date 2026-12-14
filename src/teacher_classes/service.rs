@@ -169,17 +169,23 @@ pub async fn update_campus(
     let mut tx = pool.begin().await.map_err(AppError::internal)?;
     verify(&mut tx, owner).await?;
     let campus = campus_name(input.campus_name.as_deref())?;
-    let result =
-        sqlx::query("UPDATE teacher_classes SET campus_name=$3 WHERE id=$1 AND teacher_id=$2")
-            .bind(id)
-            .bind(owner)
-            .bind(campus)
-            .execute(&mut *tx)
-            .await
-            .map_err(AppError::internal)?;
-    if result.rows_affected() == 0 {
-        return Err(AppError::not_found("班级不存在"));
-    }
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM teacher_classes WHERE id=$1 AND teacher_id=$2 FOR NO KEY UPDATE",
+    )
+    .bind(id)
+    .bind(owner)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(AppError::internal)?
+    .ok_or_else(|| AppError::not_found("班级不存在"))?;
+    crate::account_deletion::ensure_not_effective_in(&mut tx, owner).await?;
+    sqlx::query("UPDATE teacher_classes SET campus_name=$3 WHERE id=$1 AND teacher_id=$2")
+        .bind(id)
+        .bind(owner)
+        .bind(campus)
+        .execute(&mut *tx)
+        .await
+        .map_err(AppError::internal)?;
     let class = owned_detail(&mut tx, owner, id).await?;
     tx.commit().await.map_err(AppError::internal)?;
     Ok(class)
