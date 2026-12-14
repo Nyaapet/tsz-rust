@@ -1179,6 +1179,56 @@ async fn candidate_lookup_and_dictionary_reference_check_edit_access_and_revisio
         ],
     )
     .await;
+    let dataset: i64 = sqlx::query_scalar(
+        "INSERT INTO dictionary.datasets(version,source_name,source_version,rules_version,terms_sha256,regions_sha256,status)
+         VALUES('form-reference-fixture','Test dictionary','v1','v1',repeat('a',64),repeat('b',64),'active') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO dictionary.content_imports(dataset_id,input_sha256,source_locator,record_count,source_version)
+         VALUES($1,repeat('c',64),'fixture-only',13,'content-v1')",
+    )
+    .bind(dataset)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (pos, gloss, forms) in [
+        (
+            "noun",
+            "Initialization",
+            json!([{"form":"inits","tags":["plural"]}]),
+        ),
+        (
+            "verb",
+            "To initialize (computing)",
+            json!([
+                {"form":"inits","tags":["present","singular","third-person"]},
+                {"form":"initted","tags":["past"]},
+                {"form":"initting","tags":["participle","present"]}
+            ]),
+        ),
+    ] {
+        // A common word can have many same-POS records with real importer-sized IDs.
+        let records = if pos == "noun" { 12 } else { 1 };
+        for index in 0..records {
+            let key = format!("kaikki:init:{pos}:{index:032x}");
+            sqlx::query(
+                "INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,forms,sounds,source_locator)
+                 VALUES($1,$2,'init',$3,$4,$5,$6,'fixture-only')",
+            )
+            .bind(dataset)
+            .bind(key)
+            .bind(pos)
+            .bind(json!([{"glosses":[gloss]}]))
+            .bind(&forms)
+            .bind(json!([{"ipa":"/ˈɪnɪt/","tags":["UK"]},{"ipa":"/ˈɪnɪt/","tags":["US"]}]))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    }
     let captured = Arc::new(Mutex::new(Vec::new()));
     let upstream = axum::Router::new()
         .route(
@@ -1229,7 +1279,7 @@ async fn candidate_lookup_and_dictionary_reference_check_edit_access_and_revisio
     let path = format!("/entries/{id}/generation/candidates");
     let input = json!({
         "run_id": Uuid::new_v4(), "base_revision": entry["revision"],
-        "snapshot_id": "a".repeat(64), "headword": "centre", "target": "en-GB",
+        "snapshot_id": "a".repeat(64), "headword": "init", "target": "en-GB",
         "sections": ["forms"], "existing_pos": [], "examples": [], "senses": [],
     });
 
@@ -1261,6 +1311,25 @@ async fn candidate_lookup_and_dictionary_reference_check_edit_access_and_revisio
         assert_eq!(forwarded[0]["scope"]["actor_id"], json!(owner));
         assert_eq!(forwarded[0]["scope"]["entry_id"], id);
         assert_eq!(forwarded[0]["shared"], false);
+        let material = forwarded[0]["materials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["source"] == "内置词典")
+            .expect("forms request must include built-in dictionary evidence");
+        assert_eq!(material["status"], "found");
+        let excerpt = material["excerpt"].as_str().unwrap();
+        assert!(excerpt.chars().count() <= 1400);
+        let evidence: Value = serde_json::from_str(excerpt).unwrap();
+        assert_eq!(evidence["surface"], "init");
+        assert_eq!(evidence["matches"][0]["part_of_speech"], "noun");
+        assert_eq!(evidence["matches"][0]["forms"][0]["text"], "inits");
+        assert_eq!(evidence["matches"][0]["phonetics"][0]["tags"][0], "UK");
+        let verb = &evidence["matches"][1];
+        assert_eq!(verb["part_of_speech"], "verb");
+        assert_eq!(verb["glosses"][0], "To initialize (computing)");
+        assert_eq!(verb["forms"][1]["text"], "initted");
+        assert_eq!(verb["phonetics"][1], json!({"ipa":"/ˈɪnɪt/","tags":["US"]}));
     }
     let shared_lookup = |actor, body: Value| {
         let request = Request::post(format!("{ROOT}{path}"))
@@ -1306,6 +1375,13 @@ async fn candidate_lookup_and_dictionary_reference_check_edit_access_and_revisio
         assert_eq!(forwarded[1]["shared"], true);
         assert_eq!(forwarded[2]["scope"]["actor_id"], json!(sentence_editor));
         assert_eq!(forwarded[2]["shared"], true);
+        assert!(
+            !forwarded[2]["materials"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["source"] == "内置词典")
+        );
     }
     let reference_path = format!("/entries/{id}/generation/dictionary-reference");
     let reference = json!({

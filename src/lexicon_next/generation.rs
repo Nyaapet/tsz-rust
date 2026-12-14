@@ -1,3 +1,4 @@
+mod builtin_dictionary;
 mod candidate_assistant;
 pub(crate) mod example_assistant;
 pub(crate) mod form_assistant;
@@ -719,6 +720,9 @@ async fn prepare<'a>(
             excerpt: String::new(),
             status: "no_match".into(),
         });
+    }
+    if input.sections.contains(&NextAgentSection::Forms) {
+        materials.push(builtin_dictionary::material(&state.pool, &input.headword).await);
     }
     let senses: Vec<_> = input
         .senses
