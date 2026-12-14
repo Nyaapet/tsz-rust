@@ -488,6 +488,9 @@ pub struct NextCapabilities {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub dictionary_refresh: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub example_review: Option<bool>,
     pub publishing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]

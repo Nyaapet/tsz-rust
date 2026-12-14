@@ -191,6 +191,7 @@ pub(super) fn input(
             .into_iter()
             .map(|(_, row)| row)
             .collect(),
+        example_options: None,
         force_refresh: false,
     })
 }

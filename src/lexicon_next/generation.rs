@@ -1,3 +1,5 @@
+mod candidate_assistant;
+pub(crate) mod example_assistant;
 pub(crate) mod form_assistant;
 
 use super::{
@@ -57,6 +59,51 @@ pub struct NextAgentSenseContext {
 
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+pub struct NextExampleOptions {
+    #[schema(minimum = 1, maximum = 12)]
+    count: u8,
+    /// Distinct CEFR levels. Leave empty for automatic selection.
+    #[schema(max_items = 6, value_type = Vec<CefrLevel>)]
+    levels: Vec<String>,
+    #[schema(max_length = 500)]
+    scene: String,
+    #[schema(max_length = 500)]
+    requirements: String,
+    translate: bool,
+}
+
+fn valid_level(level: &str) -> bool {
+    use serde::de::value::{Error, StrDeserializer};
+    CefrLevel::deserialize(StrDeserializer::<Error>::new(level)).is_ok()
+}
+
+impl NextExampleOptions {
+    fn valid(&self) -> bool {
+        (1..=12).contains(&self.count)
+            && self.levels.len() <= 6
+            && self
+                .levels
+                .iter()
+                .enumerate()
+                .all(|(index, level)| valid_level(level) && !self.levels[..index].contains(level))
+            && self.scene.chars().count() <= 500
+            && self.requirements.chars().count() <= 500
+    }
+}
+
+// Parse null explicitly so enum selectors return a data error (422) rather than a syntax error.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)?
+        .ok_or_else(|| serde::de::Error::custom("field cannot be null"))
+        .map(Some)
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct NextAgentInput {
     pub run_id: Uuid,
     pub base_revision: i64,
@@ -67,6 +114,14 @@ pub struct NextAgentInput {
     pub existing_pos: Vec<String>,
     pub examples: Vec<String>,
     pub senses: Vec<NextAgentSenseContext>,
+    /// Only for a standalone examples section with one sense and no input examples.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schema(nullable = false)]
+    pub example_options: Option<NextExampleOptions>,
     /// Bypass cached candidates when generating forms or grammar independently.
     /// With the x-tsz-next-section-candidates: v1 header, also supports a single groups,
     /// senses, definitions, equivalents, relations, examples or translations section,
@@ -299,6 +354,8 @@ pub struct GenerationCapability {
     pub equivalent_suggestions: bool,
     #[serde(default)]
     pub dictionary_refresh: bool,
+    #[serde(default)]
+    pub example_review: bool,
 }
 
 #[derive(Default)]
@@ -530,6 +587,15 @@ fn retain_grammar_sub_pos(rows: &mut [NextAgentGrammar], catalog: &GrammarSubPos
     }
 }
 
+impl NextAgentInput {
+    fn single_sense_examples(&self) -> bool {
+        self.sections == [NextAgentSection::Examples]
+            && self.examples.is_empty()
+            && self.senses.len() == 1
+            && !self.senses[0].pos.trim().is_empty()
+    }
+}
+
 async fn prepare<'a>(
     state: &'a AppState,
     auth: &AdminAuth,
@@ -541,6 +607,16 @@ async fn prepare<'a>(
     let empty_headers = HeaderMap::new();
     let headers = board_headers.unwrap_or(&empty_headers);
     language::text(&input.headword, 200)?;
+    if input
+        .example_options
+        .as_ref()
+        .is_some_and(|options| !input.single_sense_examples() || !options.valid())
+    {
+        return Err(AppError::unprocessable(
+            ErrorCode::InvalidRequestBody,
+            "请核对单个词义的例句数量、等级和生成要求",
+        ));
+    }
     if input.run_id.is_nil()
         || (input.force_refresh
             && reusable_section(&input.sections, supports_section_candidates(headers)).is_none())
@@ -587,11 +663,16 @@ async fn prepare<'a>(
         supports_grammar_sub_pos(headers) && input.sections.contains(&NextAgentSection::Grammar);
     let equivalents = supports_equivalent_suggestions(headers)
         && input.sections.contains(&NextAgentSection::Equivalents);
-    let availability = if grammar || equivalents {
+    let availability = if grammar || equivalents || input.example_options.is_some() {
         read_capability(config).await?
     } else {
         GenerationCapability::default()
     };
+    // Never fall back to the legacy scope: it would reuse a different candidate.
+    if input.example_options.is_some() && !(availability.generation && availability.example_review)
+    {
+        return Err(unavailable());
+    }
     let recommend_sub_pos = input.sections.contains(&NextAgentSection::Grammar)
         && (board_headers.is_none() || (grammar && availability.grammar_sub_pos));
     let recommend_equivalents = equivalents && availability.equivalent_suggestions;
@@ -671,6 +752,9 @@ async fn prepare<'a>(
         scope["equivalent_catalog"] =
             json!({"registers": options(catalog.registers), "domains": options(catalog.domains)});
     }
+    if let Some(options) = &input.example_options {
+        scope["example_options"] = json!(options);
+    }
     if !grammar_sub_pos.is_empty() {
         scope["grammar_sub_pos"] = json!(grammar_sub_pos);
     }
@@ -740,6 +824,28 @@ fn validate_binding(output: &NextAgentResult, input: &NextAgentInput) -> Result<
         || !output.requires_human_review
     {
         return Err(unavailable());
+    }
+    if let Some(options) = &input.example_options {
+        let rows = &output.proposals.examples;
+        let translations = &output.proposals.translations;
+        let mut seen = BTreeSet::new();
+        if rows.len() > usize::from(options.count)
+            || (options.translate && translations.len() != rows.len())
+            || rows.iter().any(|row| {
+                row.sense != 0
+                    || language::text(&row.text, 500).is_err()
+                    || !valid_level(&row.level)
+                    || (!options.levels.is_empty() && !options.levels.contains(&row.level))
+            })
+            || translations.iter().any(|row| {
+                !options.translate
+                    || row.example >= rows.len()
+                    || !seen.insert(row.example)
+                    || language::text(&row.text, 500).is_err()
+            })
+        {
+            return Err(unavailable());
+        }
     }
     Ok(())
 }
@@ -1071,6 +1177,32 @@ mod tests {
     use super::*;
     use crate::admin::{AdminRepository, AdminRole, NewAdmin};
     use sqlx::PgPool;
+
+    #[test]
+    fn translated_examples_need_a_unique_translation_for_every_original_index() {
+        let input: NextAgentInput = serde_json::from_value(json!({
+            "run_id": Uuid::now_v7(), "base_revision":1,"snapshot_id":"a".repeat(64),
+            "headword":"centre","target":"en-GB","sections":["examples"],"existing_pos":[],"examples":[],
+            "senses":[{"pos":"noun","gloss":"中心"}],
+            "example_options":{"count":2,"levels":[],"scene":"","requirements":"","translate":true}
+        })).unwrap();
+        let mut output: NextAgentResult = serde_json::from_value(json!({
+            "run_id":input.run_id, "base_revision":1,"snapshot_id":input.snapshot_id,
+            "requires_human_review":true,"done":true,"sources":[],"steps":[],
+            "proposals":{"forms":[],"senses":[],"groups":[],"grammar":[],"definitions":[],"equivalents":[],
+                "relations":[],"dialect":[],
+                "examples":[{"sense":0,"level":"A1","text":"Where is the centre?"}],
+                "translations":[]}
+        })).unwrap();
+        assert!(validate_binding(&output, &input).is_err());
+        output.proposals.translations.push(NextAgentTranslation {
+            example: 1,
+            text: "中心在哪里？".into(),
+        });
+        assert!(validate_binding(&output, &input).is_err());
+        output.proposals.translations[0].example = 0;
+        validate_binding(&output, &input).unwrap();
+    }
 
     #[test]
     fn new_reusable_sections_require_client_negotiation() {

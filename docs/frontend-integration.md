@@ -506,3 +506,13 @@ TASK#190 与后续 #402 的耦合：录音 `is_default` 保留 absent／true／f
 Rust 重建候选上下文并调用 Agent 的 `POST /v2/lexicon/form-assistant`，由 Agent 校验来源、处理请求幂等和计费。响应必须匹配请求 ID 和候选版本，只有 `proposal` 可带非空差异。每项仅允许修改本行指定范围内的拼写或字典音标，旧值须匹配。Admin 核对本地版本和行后供编辑选择采纳。问答接口不写草稿，不保存会话。
 
 候选或版本变化、请求 ID 冲突返回 409，输入非法返回 422。每个编辑账号每 10 分钟最多提问 12 次，与词典刷新独立计数，限流返回 429。服务不可用、结果未知或返回不合法时返回 503，不自动重发。该路由无数据库迁移，先更新 Agent，再更新 Rust 和 Admin。旧客户端不受影响。新 Admin 遇旧 Rust 的 404 或旧 Agent 经 Rust 返回的 503 时，仍可手动核对和修改候选。
+
+## 例句候选和逐句问答
+
+主记录见 Admin 仓库 `docs/features/example-candidate-review/plan.md`。查询 `GET /api/v1/admin/lexicon-next/capabilities` 时，携带 `x-tsz-next-generation: v1` 和 `x-tsz-next-example-review: v1` 读取 `example_review`。旧客户端省略后一个请求头时，响应省略该字段。字段缺失或为 `false` 时保留基础核对，不发送生成偏好或逐句提问。
+
+生成和候选查询可在 `NextAgentInput` 中传入 `example_options`。仅限 `sections: ["examples"]`、单个词义且 `examples` 为空数组。对象内五个字段均必填，`count` 为 1 到 12，`levels` 为不重复的 CEFR 等级数组，空数组表示自动选择，`scene` 和 `requirements` 各最多 500 个字符，`translate` 决定是否生成媒介语译文。Rust 将原偏好传入 `scope.example_options`，生成、回读和提问须使用相同偏好。未传时保留原范围。译文的 `proposals.translations[].example` 指向 `proposals.examples` 的原始零基下标。
+
+`POST /api/v1/admin/lexicon-next/entries/{id}/generation/example-assistant` 需要 `x-tsz-next-section-candidates: v1`、词条编辑及归属权限和 `sentences.access`。使用原单词义输入作为 `generation`，禁止强制刷新。传入候选查询返回的 `source_run_id`、原始下标 `target.index`、编辑副本 `current` 以及与词形问答相同的请求编号、版本、提问和历史。副本的 `text` 和 `translation` 最多各 500 个字符，无译文传空字符串，`level` 为 CEFR 等级。
+
+Rust 重建当前上下文后调用 Agent 的 `POST /v2/lexicon/example-assistant`。仅 `proposal` 允许并要求非空变更，`field` 限 `text`、`level`、`translation` 且不得重复。每项 `before` 必须与副本一致，`after` 必须非空且有变化。词形和逐句问答共用编辑者提问限额、响应类型和错误处理。来源失效返回 409，结果未知返回 503，均不自动重试。问答不修改草稿。先更新 Agent，再更新 Rust 和 Admin，无数据库迁移。

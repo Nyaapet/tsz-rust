@@ -343,6 +343,7 @@ use utoipa::{
         crate::lexicon_next::capabilities,
         crate::lexicon_next::generation::advance,
         crate::lexicon_next::generation::candidates,
+        crate::lexicon_next::generation::example_assistant::ask_example_candidate,
         crate::lexicon_next::generation::form_assistant::ask_form_candidate,
         crate::lexicon_next::generation::dictionary_reference,
         crate::lexicon_next::draft_schema,
