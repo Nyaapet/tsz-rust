@@ -64,7 +64,7 @@ async fn commit(mut tx: Tx<'_>, auth: &AuthUser) -> Result<(), AppError> {
     tx.commit().await.map_err(AppError::internal)
 }
 async fn load(tx: &mut Tx<'_>, user: Uuid, space: LibrarySpace) -> Result<Vec<Node>, AppError> {
-    sqlx::query_as("SELECT id,parent_id,wordlist_id,name,trashed_at,trash_root_id,revision FROM wordlist_library_nodes WHERE user_id=$1 AND space=$2 ORDER BY id")
+    sqlx::query_as("SELECT id,parent_id,wordlist_id,name,trashed_at,trash_root_id,revision FROM wordlist_library_nodes WHERE user_id=$1 AND space=$2 AND (wordlist_id IS NULL OR private_practice.readable($1,ARRAY[wordlist_id])) ORDER BY id")
         .bind(user).bind(space.as_str()).fetch_all(&mut **tx).await.map_err(AppError::internal)
 }
 fn version(nodes: &[Node]) -> Result<String, AppError> {

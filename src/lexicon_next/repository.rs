@@ -139,6 +139,11 @@ pub async fn create(
     if let Some(run) = test_run {
         crate::test_resources::lock_run(&mut tx, auth.subject, run).await?;
     }
+    if let Some(run) = test_run
+        && super::practice_copy::is_practice_run(&mut tx, run).await?
+    {
+        return Err(crate::test_resources::scope_conflict());
+    }
     let request_key = input.idempotency_key.take();
     let receipt = if let Some(key) = request_key {
         let hash = crate::lexicon::normalization::sha256_json(&(&input, test_run))
@@ -493,6 +498,25 @@ pub(super) async fn save_in_tx(
         crate::lexicon::service::v3::resolve_v3_catalog_parts(tx, &forms, kind)
             .await
             .map_err(crate::lexicon::handler::map_error)?;
+    }
+    if let Some(run) = run
+        && super::practice_copy::is_practice_run(tx, run).await?
+    {
+        let external = input.dialect_changes.iter().any(|d| d.target.is_some())
+            || draft
+                .senses
+                .iter()
+                .flat_map(|s| s.relations.iter().flatten())
+                .any(|r| r.target_word_id.is_some())
+            || draft
+                .grammar_structures
+                .iter()
+                .flatten()
+                .flat_map(|g| &g.variants)
+                .any(|v| v.form_links.as_ref().is_some_and(|links| !links.is_empty()));
+        if external {
+            return Err(crate::test_resources::scope_conflict());
+        }
     }
     timing.enter(Stage::SaveSentences);
     super::sentence_drafts::save_changes(tx, auth, &previous, draft, input.sentence_changes, run)

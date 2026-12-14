@@ -14,19 +14,62 @@ use wordlists_support::historical_run_entry;
 async fn private_practice_requires_the_exact_student_list_and_live_batch(pool: PgPool) {
     use wordlists_support::next::{draft_entry_in, publish, scoped_command};
     let (mut state, owner, ordinary) = setup(&pool).await;
-    let (_, source, saved) =
+    let (author, source, mut saved) =
         draft_entry_in(&state, "pencil", &["铅笔", "专用词义"], None, |_| {}).await;
+    let sentence = Uuid::now_v7();
+    let draft = &mut saved["draft"];
+    draft["senses"][0]["sentence_ids"] = json!([sentence]);
+    let pos = &draft["form_editor"]["pos"][0];
+    let form = &pos["forms"][0];
+    let change = json!({
+        "id":sentence,"target_locale":"en-GB","medium_locale":"zh-Hans",
+        "variant":{
+            "id":Uuid::now_v7(),"locale":"en-GB","level":"A1",
+            "content":{"version":2,"text":"A pencil.","annotations":[]},
+            "translations":[{"id":Uuid::now_v7(),"locale":"zh-Hans","style":"balanced_fluency",
+                "content":{"version":2,"text":"一支铅笔。","annotations":[]}}],
+            "associations":[{
+                "id":Uuid::now_v7(),"source_dialect":"uk",
+                "source_segments":[{"start":2,"end":8,"surface":"pencil"}],
+                "target":{"state":"linked","target_source":"lexicon_next","target_entry_id":source,
+                    "target_pos_id":pos["pos_id"],"target_base_form_id":form["id"],
+                    "target_form_id":form["id"],"target_sense_id":draft["senses"][0]["id"],
+                    "target_variant_id":form["regional_bindings"]["uk"]["id"],"target_dialect":"uk"}
+            }]
+        }
+    });
+    let saved = scoped_command(
+        &state,
+        author,
+        "PUT",
+        &format!("/entries/{source}"),
+        json!({"expected_revision":2,"draft":draft,"sentence_changes":[change]}),
+        None,
+    )
+    .await;
     let actor = wordlists_support::admin(&pool).await;
     let list = Uuid::now_v7();
     let batch = Some("lesson-123");
     wordlists_support::next::enable_practice(&mut state, actor, owner.subject);
     let copy=scoped_command(&state,actor,"POST","/test-resources/copy-draft",json!({
-        "entry_id":source,"revision":saved["revision"],"lifecycle_revision":1,"sentence_revisions":{}
+        "entry_id":source,"revision":saved["revision"],"lifecycle_revision":1,"sentence_revisions":{sentence.to_string():1}
     }),batch).await;
     let entry: Uuid = serde_json::from_value(copy["id"].clone()).unwrap();
     let entry_path = format!("/entries/{entry}");
     let copy = scoped_command(&state, actor, "GET", &entry_path, Value::Null, batch).await;
     let result = publish(&state, actor, &entry_path, &copy, batch).await;
+    let frozen = &result["snapshot"];
+    let example = &frozen["sentence_resources"][0]["draft"]["variants"][0];
+    let target = &example["associations"][0]["target"];
+    let copied_pos = &frozen["draft"]["form_editor"]["pos"][0];
+    assert_eq!(target["target_entry_id"], json!(entry));
+    assert_eq!(target["target_pos_id"], copied_pos["pos_id"]);
+    assert_eq!(target["target_form_id"], copied_pos["forms"][0]["id"]);
+    assert_eq!(
+        target["target_sense_id"],
+        frozen["draft"]["senses"][0]["id"]
+    );
+    assert_eq!(example["translations"][0]["content"]["text"], "一支铅笔。");
     let publication: Uuid = serde_json::from_value(result["id"].clone()).unwrap();
     let path = "/api/v1/me/learning-tasks/preview";
     let body = json!({"task_type":"longterm","wordlist_ids":[list]});
@@ -81,6 +124,7 @@ async fn private_practice_requires_the_exact_student_list_and_live_batch(pool: P
     assert_eq!(count, 0, "transaction scope must not leak to the next user");
     let mixed = json!({"task_type":"longterm","wordlist_ids":[list,ordinary]});
     assert_eq!(call(&state, &owner, "POST", path, mixed).await.0, 404);
+    let normal_task = create(&state, &owner, ordinary, "longterm").await;
     let task = create(&state, &owner, list, "longterm").await;
     let run = start(&state, &owner, &task).await;
     let items = questions(&state, &owner, &run).await;
@@ -104,6 +148,19 @@ async fn private_practice_requires_the_exact_student_list_and_live_batch(pool: P
     )
     .await;
     assert_eq!(call(&state, &owner, "POST", path, body).await.0, 404);
+    for route in ["learning-plans", "learning-tasks"] {
+        let (status, page) = call(
+            &state,
+            &owner,
+            "GET",
+            &format!("/api/v1/me/{route}"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, 200, "{route} {page}");
+        assert_eq!(page["pagination"]["total"], 1, "{route} {page}");
+        assert_eq!(page["items"][0]["task"]["id"], normal_task["id"]);
+    }
     state.pool.close().await;
 }
 

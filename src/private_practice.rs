@@ -10,13 +10,14 @@ pub(crate) async fn authorize(
     lists: &[Uuid],
 ) -> Result<Option<String>, AppError> {
     let grant: Option<(String, bool)> = sqlx::query_as(
-        "SELECT g.run_id, g.student_id=$1 AND g.stopped_at IS NULL
-             AND g.expires_at>clock_timestamp() AND r.purge_request_id IS NULL
-             AND g.student_id::text=ANY(string_to_array(coalesce(current_setting('tsz.practice_users',true),''),','))
-             AND r.actor_id::text=ANY(string_to_array(coalesce(current_setting('tsz.practice_admins',true),''),','))
-         FROM private_practice.grants g JOIN lexicon_next.test_resource_runs r USING(run_id)
-         WHERE g.wordlist_id=ANY($2) FOR SHARE OF g",
-    ).bind(student).bind(lists).fetch_optional(&mut **tx).await.map_err(AppError::internal)?;
+        "SELECT g.run_id, private_practice.readable($1,$2)
+         FROM private_practice.grants g WHERE g.wordlist_id=ANY($2) FOR SHARE OF g",
+    )
+    .bind(student)
+    .bind(lists)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
     let Some((run, allowed)) = grant else {
         return Ok(None);
     };
@@ -75,6 +76,9 @@ pub(crate) async fn detach(
         AND NOT EXISTS(SELECT FROM learning_tasks WHERE $1=ANY(wordlist_ids) AND (user_id<>$2 OR cardinality(wordlist_ids)<>1))
         AND NOT EXISTS(SELECT FROM wordlist_items i WHERE i.wordlist_id=$1 AND NOT EXISTS(
             SELECT FROM private_practice.members m WHERE m.wordlist_id=$1 AND m.entry_id=i.entry_id))
+        AND NOT EXISTS(SELECT FROM class_sources WHERE wordlist_id=$1)
+        AND NOT EXISTS(SELECT FROM class_goals WHERE $1=ANY(sources))
+        AND NOT EXISTS(SELECT FROM class_progress_sources WHERE wordlist_id=$1)
         AND NOT EXISTS(SELECT FROM wordlist_review_requests WHERE wordlist_id=$1)
         AND NOT EXISTS(SELECT FROM wordlist_library_nodes WHERE wordlist_id=$1 AND (user_id<>$2 OR space<>'owned'))
         AND NOT EXISTS(SELECT FROM learning_tasks t JOIN learning_runs r ON r.task_id=t.id

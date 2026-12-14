@@ -127,8 +127,12 @@ pub async fn copy_draft(
     ] {
         access.require(key)?;
     }
+    // A practice run is exclusively composed of these copies. Do not
+    // silently reclassify an earlier, independent fixture as private.
     let full: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM private_practice.grants WHERE run_id=$1)
+        OR EXISTS(SELECT FROM lexicon_next.test_resource_entries t WHERE t.run_id=$1
+            AND NOT EXISTS (SELECT FROM private_practice.copies c WHERE c.entry_id=t.entry_id))
         OR (SELECT count(*) FROM lexicon_next.test_resource_entries WHERE run_id=$1)>=100",
     )
     .bind(&run)
@@ -181,18 +185,11 @@ pub async fn copy_draft(
         return Err(conflict());
     }
     let pairs = dialect_pairs::project(&mut tx, source, input.revision, false).await?;
-    if pairs.iter().any(|p| p.paired)
-        || original.draft.senses.iter().any(|s| {
-            s.relations
-                .iter()
-                .flatten()
-                .any(|r| r.target_word_id.is_some_and(|id| id != source))
-        })
-    {
+    if pairs.iter().any(|p| p.paired) {
         return Err(AppError::conflict(
             ErrorCode::RevisionConflict,
             None,
-            "请先核对跨词条的方言配对或拓展词",
+            "请先核对跨词条的方言配对",
         ));
     }
     let id = Uuid::now_v7();
@@ -282,7 +279,7 @@ pub async fn copy_draft(
         allocate(&mut change["variant"], &mut ids);
     }
     remap(&mut raw, &ids);
-    let save: SaveNextDraft = serde_json::from_value(raw).map_err(AppError::internal)?;
+    let mut save: SaveNextDraft = serde_json::from_value(raw).map_err(AppError::internal)?;
     let empty = NextDraft {
         schema_version: 1,
         headword: save.draft.headword.clone(),
@@ -296,64 +293,98 @@ pub async fn copy_draft(
     sqlx::query("INSERT INTO lexicon_next.entries(id,target_language,medium_locale,kind,headword,owner_id,revision) VALUES($1,'en','zh-Hans','word',$2,$3,1)")
         .bind(id).bind(&empty.headword).bind(auth.subject).execute(&mut *tx).await.map_err(AppError::internal)?;
     test_resources::register_entry(&mut tx, &run, auth.subject, id).await?;
+    sqlx::query("INSERT INTO private_practice.copies(run_id,source_id,source_versions,entry_id) VALUES($1,$2,$3,$4)")
+        .bind(&run).bind(source).bind(versions).bind(id).execute(&mut *tx).await.map_err(AppError::internal)?;
     repository::snapshot(&mut tx, id, 1, auth.subject, &empty, &[]).await?;
     let mut timing = SaveTiming::new(save.draft.senses.len());
-    let capabilities = repository::SaveCapabilities {
-        sentence_drafts: true,
-        relations: true,
-        pairs: true,
-        grammar_audio: true,
-        grammar_form_links: true,
-        sense_metadata: true,
-        sense_group_subtitles: true,
-        equivalent_metadata: true,
-        definition_details: true,
-        sentences: true,
-    };
-    repository::save_in_tx(
-        &mut tx,
-        &auth,
-        id,
-        save,
-        Some(&run),
-        &mut timing,
-        repository::SaveOptions {
-            capabilities,
-            assistant: None,
+    let options = || repository::SaveOptions {
+        capabilities: repository::SaveCapabilities {
+            sentence_drafts: true,
+            relations: true,
+            pairs: true,
+            grammar_audio: true,
+            grammar_form_links: true,
+            sense_metadata: true,
+            sense_group_subtitles: true,
+            equivalent_metadata: true,
+            definition_details: true,
+            sentences: true,
         },
-    )
-    .await?;
+        assistant: None,
+    };
+    // Linked examples validate against persisted node identities. Stage the
+    // word graph before those examples, inside the same transaction.
+    if sentence_drafts::has_associations(&save.sentence_changes) {
+        let mut draft = save.draft.clone();
+        for sense in &mut draft.senses {
+            sense.sentence_ids = None;
+        }
+        let initial = SaveNextDraft {
+            expected_revision: 1,
+            draft,
+            sentence_changes: vec![],
+            dialect_changes: vec![],
+        };
+        let staged = repository::save_in_tx(
+            &mut tx,
+            &auth,
+            id,
+            initial,
+            Some(&run),
+            &mut timing,
+            options(),
+        )
+        .await?;
+        save.expected_revision = staged.revision;
+    }
+    repository::save_in_tx(&mut tx, &auth, id, save, Some(&run), &mut timing, options()).await?;
     for (old, revision, new) in new_sentences {
         sqlx::query("INSERT INTO private_practice.sentences(run_id,source_id,revision,sentence_id) VALUES($1,$2,$3,$4)")
             .bind(&run).bind(old).bind(revision).bind(new).execute(&mut *tx).await.map_err(AppError::internal)?;
     }
-    sqlx::query("INSERT INTO private_practice.copies(run_id,source_id,source_versions,entry_id) VALUES($1,$2,$3,$4)")
-        .bind(&run).bind(source).bind(versions).bind(id).execute(&mut *tx).await.map_err(AppError::internal)?;
     tx.commit().await.map_err(AppError::internal)?;
     Ok(Json(PracticeDraftCopy { id }))
 }
+pub(super) async fn is_practice_run(
+    conn: &mut sqlx::PgConnection,
+    run: &str,
+) -> Result<bool, AppError> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT FROM private_practice.copies WHERE run_id=$1)")
+        .bind(run)
+        .fetch_one(conn)
+        .await
+        .map_err(AppError::internal)
+}
+
 pub(super) async fn require_scope(
     state: &AppState,
     headers: &HeaderMap,
     actor: Uuid,
     ids: &[Uuid],
-) -> Result<(), AppError> {
-    let runs:Vec<(String,Uuid)>=sqlx::query_as(
-        "SELECT DISTINCT r.run_id,r.actor_id FROM lexicon_next.test_resource_runs r
-         WHERE EXISTS(SELECT FROM private_practice.copies c WHERE c.run_id=r.run_id AND c.entry_id=ANY($1))
-         OR EXISTS(SELECT FROM private_practice.sentences s WHERE s.run_id=r.run_id AND s.sentence_id=ANY($1))")
+) -> Result<bool, AppError> {
+    let runs: Vec<(String,Uuid,i64)>=sqlx::query_as(
+        "SELECT r.run_id,r.actor_id,count(DISTINCT managed.id)
+         FROM lexicon_next.test_resource_runs r
+         JOIN (
+            SELECT run_id,entry_id AS id FROM private_practice.copies WHERE entry_id=ANY($1)
+            UNION ALL
+            SELECT run_id,sentence_id FROM lexicon_next.test_resource_sentences s
+            WHERE sentence_id=ANY($1) AND EXISTS(SELECT FROM private_practice.copies c WHERE c.run_id=s.run_id)
+         ) managed ON managed.run_id=r.run_id GROUP BY r.run_id,r.actor_id")
         .bind(ids).fetch_all(&state.pool).await.map_err(AppError::internal)?;
     if runs.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let (_, run) = test_resources::scoped_state(state, headers, actor, true)?;
-    if state.test_resource_purge_enabled
-        && runs.len() == 1
-        && runs[0].1 == actor
-        && run.as_ref() == Some(&runs[0].0)
+    if !state.test_resource_purge_enabled
+        || runs.len() != 1
+        || runs[0].1 != actor
+        || run.as_ref() != Some(&runs[0].0)
     {
-        Ok(())
-    } else {
-        Err(AppError::not_found("resource not found"))
+        return Err(AppError::not_found("resource not found"));
     }
+    if runs[0].2 != ids.len() as i64 {
+        return Err(test_resources::scope_conflict());
+    }
+    Ok(true)
 }

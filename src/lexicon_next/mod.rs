@@ -1018,7 +1018,9 @@ pub async fn workspace_annotation(
     permissions::load(&state, &auth)
         .await?
         .require("words.edit")?;
-    practice_copy::require_scope(&state, &headers, auth.subject, &[id]).await?;
+    if practice_copy::require_scope(&state, &headers, auth.subject, &[id]).await? {
+        return Err(crate::test_resources::scope_conflict());
+    }
     Ok(Json(
         workspace::annotation(&state.pool, &auth, id, input).await?,
     ))

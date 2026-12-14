@@ -13,8 +13,7 @@ pub type Tx<'a> = Transaction<'a, Postgres>;
 // SQL interpolation below is limited to these fixed fragments and a boolean lock mode.
 // All request values are bind parameters.
 pub const VISIBLE_OWNER: &str = "(w.owner_admin_id IS NOT NULL OR (u.status='active' AND NOT EXISTS(SELECT 1 FROM account_deletion_requests d WHERE d.user_id=u.id AND d.status='pending' AND d.effective_at<=clock_timestamp())))";
-pub const META: &str = "SELECT w.id,w.owner_user_id,COALESCE(u.display_name,a.display_name) AS owner_name,w.name,w.state,w.revision,
-    (SELECT expires_at FROM private_practice.grants g WHERE g.wordlist_id=w.id AND g.run_id=current_setting('tsz.practice_run',true)) AS practice_expires_at,(SELECT count(*) FROM wordlist_items i WHERE i.wordlist_id=w.id) AS item_count,w.created_at,w.updated_at FROM wordlists w LEFT JOIN users u ON u.id=w.owner_user_id LEFT JOIN admins a ON a.id=w.owner_admin_id";
+pub const META: &str = "SELECT w.id,w.owner_user_id,COALESCE(u.display_name,a.display_name) AS owner_name,w.name,w.state,w.revision,(SELECT count(*) FROM wordlist_items i WHERE i.wordlist_id=w.id) AS item_count,w.created_at,w.updated_at FROM wordlists w LEFT JOIN users u ON u.id=w.owner_user_id LEFT JOIN admins a ON a.id=w.owner_admin_id";
 fn invalid(message: &str) -> AppError {
     AppError::bad_request(ErrorCode::ValidationFailed, message)
 }
@@ -497,7 +496,7 @@ pub async fn list(
         lock_user(&mut tx, auth).await?;
     }
     let filter = format!(
-        "w.deleted_at IS NULL AND ($1::uuid IS NOT NULL AND w.owner_user_id=$1 OR $1::uuid IS NULL AND w.state='published' AND {VISIBLE_OWNER}) AND strpos(lower(w.name),lower($2))>0"
+        "w.deleted_at IS NULL AND ($1::uuid IS NOT NULL AND w.owner_user_id=$1 AND private_practice.readable($1,ARRAY[w.id]) OR $1::uuid IS NULL AND w.state='published' AND {VISIBLE_OWNER}) AND strpos(lower(w.name),lower($2))>0"
     );
     let total = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) FROM wordlists w LEFT JOIN users u ON u.id=w.owner_user_id LEFT JOIN admins a ON a.id=w.owner_admin_id WHERE {filter}"
@@ -563,6 +562,28 @@ pub async fn read(pool: &PgPool, id: Uuid, auth: Option<&AuthUser>) -> Result<Wo
     tx.commit().await.map_err(AppError::internal)?;
     Ok(result)
 }
+pub async fn my_detail(
+    pool: &PgPool,
+    id: Uuid,
+    auth: &AuthUser,
+) -> Result<MyWordlistDetail, AppError> {
+    let mut tx = pool.begin().await.map_err(AppError::internal)?;
+    let (owner, _, _) = read_lock_metadata(&mut tx, id, Some(auth)).await?;
+    let result = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT list.*, g.expires_at AS practice_expires_at
+         FROM ({META} WHERE w.id=$1 AND w.deleted_at IS NULL) list
+         LEFT JOIN private_practice.grants g ON g.wordlist_id=list.id
+             AND g.run_id=current_setting('tsz.practice_run',true)"
+    )))
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(AppError::internal)?;
+    eligible_owner(&mut tx, owner).await?;
+    tx.commit().await.map_err(AppError::internal)?;
+    Ok(result)
+}
+
 pub async fn availability(
     pool: &PgPool,
     id: Uuid,

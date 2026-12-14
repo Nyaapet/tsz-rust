@@ -1127,6 +1127,26 @@ async fn practice_copy_remaps_sentence_and_sense_and_replays_only_the_same_revis
             StatusCode::NOT_FOUND,
         )
         .await;
+    owner
+        .call(
+            Method::PATCH,
+            &format!("/workspace/entries/{target}/annotation"),
+            json!({"annotation":"1","base_annotation_revision":1}),
+            StatusCode::CONFLICT,
+        )
+        .await;
+    owner
+        .call(
+            Method::POST,
+            "/workspace/commands",
+            json!({
+                "request_id":Uuid::now_v7(),"action":"archive","items":[
+                    {"entry_id":original,"base_revision":2,"base_lifecycle_revision":1},
+                    {"entry_id":target,"base_revision":2,"base_lifecycle_revision":1}]
+            }),
+            StatusCode::CONFLICT,
+        )
+        .await;
     input["revision"] = json!(3);
     owner
         .call(Method::POST, copy, input, StatusCode::CONFLICT)

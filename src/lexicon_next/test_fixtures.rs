@@ -93,6 +93,9 @@ pub async fn create(
     permissions::lock_session(&mut tx, &auth, "words.create").await?;
     repository::lock_list_writers(&mut tx).await?;
     test_resources::lock_run(&mut tx, auth.subject, &run).await?;
+    if super::practice_copy::is_practice_run(&mut tx, &run).await? {
+        return Err(test_resources::scope_conflict());
+    }
     let british_entry = Uuid::now_v7();
     let american_entry = Uuid::now_v7();
     let british_sense = Uuid::now_v7();

@@ -7,6 +7,7 @@ END $$;
 DROP TRIGGER private_practice_immutable ON wordlists;
 DROP FUNCTION private_practice.protect_list();
 DROP FUNCTION private_practice.bind_list;
+DROP FUNCTION private_practice.readable;
 DROP VIEW private_practice.choice_candidates, private_practice.current_publications, private_practice.dictionary_publications;
 DROP VIEW private_practice.visible;
 DROP TABLE private_practice.members, private_practice.grants, private_practice.candidates, private_practice.documents;

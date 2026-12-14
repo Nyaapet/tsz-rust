@@ -37,6 +37,23 @@ CREATE TABLE private_practice.members (
     publication_id uuid UNIQUE NOT NULL REFERENCES private_practice.documents
 );
 
+-- The same predicate governs task/list pagination and individual reads.
+-- A list without a grant is still subject to the ordinary ownership checks.
+CREATE FUNCTION private_practice.readable(student uuid, lists uuid[]) RETURNS boolean
+LANGUAGE sql STABLE AS $$
+    SELECT NOT EXISTS (
+        SELECT FROM private_practice.grants g
+        JOIN lexicon_next.test_resource_runs r USING(run_id)
+        WHERE g.wordlist_id=ANY(lists) AND (
+            cardinality(lists)<>1 OR g.student_id IS DISTINCT FROM student
+            OR g.stopped_at IS NOT NULL OR g.expires_at<=statement_timestamp()
+            OR r.purge_request_id IS NOT NULL
+            OR NOT (g.student_id::text=ANY(string_to_array(coalesce(current_setting('tsz.practice_users',true),''),',')))
+            OR NOT (r.actor_id::text=ANY(string_to_array(coalesce(current_setting('tsz.practice_admins',true),''),',')))
+        )
+    )
+$$;
+
 -- Only set by the authenticated reader, local to its transaction. The selected
 -- publication is pinned. Archive, republish and purge all invalidate membership.
 CREATE VIEW private_practice.visible AS
