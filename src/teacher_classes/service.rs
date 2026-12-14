@@ -42,7 +42,7 @@ fn campus_name(value: Option<&str>) -> Result<Option<&str>, AppError> {
     name(value).map(Some).map_err(|_| {
         AppError::unprocessable(
             ErrorCode::InvalidRequestBody,
-            "校区名称须为 50 个字符以内的单行文字",
+            "学校名称须为 50 个字符以内的单行文字",
         )
     })
 }

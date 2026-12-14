@@ -119,6 +119,8 @@ pub struct Config {
     pub learning_memory_enabled: bool,
     #[serde(default)]
     pub multiselect_review_enabled: bool,
+    #[serde(default)]
+    pub class_name_suggestions_shared: bool,
     /// Enable the shared example requirements for publishing new lexicon revisions.
     #[serde(default)]
     pub lexicon_next_sentence_publication_required: bool,

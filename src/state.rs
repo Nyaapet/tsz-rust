@@ -21,6 +21,7 @@ pub struct AppState {
     pub(crate) lexicon_probe: Arc<crate::lexicon_next::generation::CapabilityProbe>,
     pub vocabulary_agent: Option<Arc<crate::question_bank::worker::AgentConfig>>,
     pub multiselect_review_enabled: bool,
+    pub class_name_suggestions_shared: bool,
     pub lexicon_next_sentence_publication_required: bool,
     pub lexicon_next_example_review_required: bool,
     pub lexicon_next_entry_assistant_enabled: bool,
@@ -169,6 +170,7 @@ impl AppState {
             lexicon_next_sentence_publication_required: false,
             lexicon_next_example_review_required: false,
             lexicon_next_entry_assistant_enabled: false,
+            class_name_suggestions_shared: false,
             opencode: None,
         }
     }

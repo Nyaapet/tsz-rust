@@ -7,6 +7,7 @@ mod publish;
 mod reports;
 mod service;
 mod sources;
+mod suggestions;
 
 use crate::state::AppState;
 use axum::{
@@ -59,6 +60,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/teacher/classes",
             get(handler::classes).post(handler::create_class),
+        )
+        .route(
+            "/api/v1/teacher/classes/name-suggestions",
+            get(handler::name_suggestions),
         )
         .route(
             "/api/v1/teacher/classes/{id}",

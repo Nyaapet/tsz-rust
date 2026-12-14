@@ -387,6 +387,7 @@ pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> a
             .lexicon_next_sentence_publication_required,
         lexicon_next_example_review_required: config.lexicon_next_example_review_required,
         lexicon_next_entry_assistant_enabled: config.lexicon_next_entry_assistant_enabled,
+        class_name_suggestions_shared: config.class_name_suggestions_shared,
         translation_reviewer: crate::learning_tasks::translation::Reviewer::from_env()?,
         opencode: crate::admin::opencode::OpenCodeConfig::from_env()?,
     };
