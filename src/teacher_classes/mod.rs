@@ -7,6 +7,7 @@ mod publish;
 mod reports;
 mod service;
 mod sources;
+mod student;
 mod suggestions;
 
 use crate::state::AppState;
@@ -17,6 +18,41 @@ use axum::{
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/v1/me/classes/joined", get(handler::joined_classes))
+        .route("/api/v1/me/classes/{class_id}", get(handler::student_class))
+        .route(
+            "/api/v1/me/classes/{class_id}/tasks",
+            get(handler::student_class_tasks),
+        )
+        .route(
+            "/api/v1/me/classes/{class_id}/tasks/{task_id}",
+            get(handler::student_class_task),
+        )
+        .route(
+            "/api/v1/me/classes/{class_id}/wordlists",
+            get(handler::student_class_sources),
+        )
+        .route(
+            "/api/v1/me/classes/{class_id}/wordlists/{wordlist_id}",
+            get(handler::student_class_reading),
+        )
+        .route(
+            "/api/v1/me/classes/{class_id}/members",
+            get(handler::student_class_members),
+        )
+        .route(
+            "/api/v1/me/classes/{class_id}/leave",
+            post(handler::leave_class),
+        )
+        .layer(axum::middleware::map_response(
+            |mut response: axum::response::Response| async move {
+                response.headers_mut().insert(
+                    axum::http::header::CACHE_CONTROL,
+                    axum::http::HeaderValue::from_static("private, no-store"),
+                );
+                response
+            },
+        ))
         .route("/api/v1/me/classes/lookup", get(handler::lookup))
         .route("/api/v1/me/classes/applications", post(handler::apply))
         .route("/api/v1/me/classes", get(handler::mine))

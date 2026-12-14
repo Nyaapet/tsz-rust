@@ -430,3 +430,119 @@ pub struct SourceEdit {
     pub refresh_ids: Vec<Uuid>,
     pub revision: i64,
 }
+
+#[derive(Serialize, FromRow, ToSchema)]
+pub struct StudentClass {
+    pub id: Uuid,
+    pub name: String,
+    #[schema(required = true)]
+    pub campus_name: Option<String>,
+    pub teacher_name: String,
+    #[schema(required = true)]
+    pub code: Option<String>,
+    pub membership_id: Uuid,
+    pub joined_at: DateTime<Utc>,
+    pub active: bool,
+    pub member_count: i64,
+    pub wordlist_count: i64,
+    pub task_count: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct StudentClasses {
+    pub items: Vec<StudentClass>,
+    pub total: i64,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LeaveStudentClass {
+    pub membership_id: Uuid,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct StudentClassTask {
+    pub id: Uuid,
+    pub name: String,
+    pub kind: String,
+    pub created_at: DateTime<Utc>,
+    #[schema(required = true)]
+    pub start_date: Option<NaiveDate>,
+    #[schema(required = true)]
+    pub end_date: Option<NaiveDate>,
+    #[schema(required = true)]
+    pub daily_count: Option<i64>,
+    #[schema(required = true)]
+    pub work: Option<ClassWork>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct StudentClassTasks {
+    pub items: Vec<StudentClassTask>,
+    pub total: i64,
+}
+
+#[derive(Serialize, ToSchema, FromRow)]
+pub struct StudentClassSource {
+    pub id: Uuid,
+    pub name: String,
+    pub author_name: String,
+    pub is_private: bool,
+    pub available: bool,
+    pub item_count: i64,
+    pub custom_count: i64,
+    pub total: i64,
+    pub covered: i64,
+    /// none, own, platform or public according to the current publication and grant.
+    pub interaction: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct StudentClassSources {
+    pub items: Vec<StudentClassSource>,
+    pub total: i64,
+}
+
+#[derive(Serialize, ToSchema, FromRow)]
+pub struct StudentClassUnit {
+    pub word: String,
+    pub definition: String,
+    pub covered: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct StudentClassReading {
+    pub source: StudentClassSource,
+    pub units: Vec<StudentClassUnit>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StudentClassMember {
+    pub id: Uuid,
+    pub student_name: String,
+    pub avatar_url: String,
+    #[schema(required = true)]
+    pub cefr_level: Option<String>,
+    #[schema(required = true)]
+    pub english_variant: Option<String>,
+    #[schema(required = true)]
+    pub progress: Option<i64>,
+    #[schema(required = true)]
+    pub accuracy: Option<i64>,
+    #[schema(required = true)]
+    pub rank: Option<i64>,
+    pub is_me: bool,
+}
+
+#[derive(Serialize, ToSchema, FromRow)]
+pub struct StudentClassMembers {
+    #[sqlx(json)]
+    pub items: Vec<StudentClassMember>,
+    pub total: i64,
+    #[schema(required = true)]
+    pub my_rank: Option<i64>,
+    pub my_tied: bool,
+    pub my_page: i64,
+    pub has_task: bool,
+}

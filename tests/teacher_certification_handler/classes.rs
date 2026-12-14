@@ -1,6 +1,13 @@
 use super::*;
 
 const CLASSES: &str = "/api/v1/teacher/classes";
+const JOINED: &str = "/api/v1/me/classes/joined";
+
+async fn student_read(state: &AppState, token: &str, path: &str) -> Value {
+    let (status, body) = get(state.clone(), path, Some(token.to_owned())).await;
+    assert_eq!(status, 200, "{path} {body}");
+    body
+}
 
 #[sqlx::test]
 async fn name_suggestions_require_teacher_and_default_to_own_classes(pool: PgPool) {
@@ -394,6 +401,15 @@ async fn teaching_lifecycle(pool: PgPool) {
         classes.push(id.to_owned());
         codes.push(code.to_owned());
     }
+    let first_class = format!("/api/v1/me/classes/{}", classes[0]);
+    let second_class = format!("/api/v1/me/classes/{}", classes[1]);
+    let joined = student_read(&state, &learner, JOINED).await;
+    assert_eq!(joined["total"], 2);
+    let details = student_read(&state, &learner, &first_class).await;
+    assert_eq!(details["task_count"], 0);
+    assert_eq!(details["code"], codes[0]);
+    assert_eq!(details["membership_id"], members[0]);
+    assert_eq!(student_read(&state, &peer, JOINED).await["total"], 0);
     let mut lists = Vec::new();
     let shared_local_id = Uuid::now_v7();
     for word in [
@@ -474,6 +490,47 @@ async fn teaching_lifecycle(pool: PgPool) {
     let board = get(state.clone(), works, Some(learner.clone())).await.1;
     assert_eq!(board["total"], 1, "{board}");
     let work = board["items"][0]["id"].as_str().unwrap();
+    let fixed_path = format!("{first_class}/tasks/{}", classes[0]);
+    let reading_path = format!("{first_class}/wordlists/{}", lists[0]);
+    let observed = student_read(&state, &learner, &fixed_path).await;
+    assert_eq!(observed["work"]["id"], work);
+    assert!(observed.get("question").is_none());
+    sqlx::query("UPDATE wordlist_items SET custom_word=$2 WHERE wordlist_id=$1")
+        .bind(lists[0])
+        .bind(json!({"word":"new","definition":"新草稿"}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let reading = student_read(&state, &learner, &reading_path).await;
+    assert_eq!(
+        reading["units"],
+        json!([{"word":"red","definition":"颜色","covered":false}])
+    );
+    assert_eq!(reading["source"]["interaction"], "none");
+    assert_eq!(reading["source"]["custom_count"], 1);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM class_works WHERE started_at IS NOT NULL"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        0
+    );
+    for route in [
+        &first_class,
+        &fixed_path,
+        &reading_path,
+        &format!("{first_class}/members"),
+        &format!("{first_class}/wordlists"),
+        &format!("{first_class}/tasks"),
+    ] {
+        assert_eq!(
+            get(state.clone(), route, Some(peer.clone())).await.0,
+            404,
+            "{route}"
+        );
+    }
     let exercise = format!("{works}/{work}/next");
     let q = get(state.clone(), &exercise, Some(learner.clone())).await.1;
     assert!(q["question"]["id"].is_string(), "{q}");
@@ -529,6 +586,9 @@ async fn teaching_lifecycle(pool: PgPool) {
         assert_eq!(a.0, 200, "{a:?}");
         assert_eq!(a.1["correct"], false);
     }
+    let reading = student_read(&state, &learner, &reading_path).await;
+    assert_eq!(reading["units"][0]["covered"], true);
+    assert_eq!(reading["source"]["covered"], 1);
     let member = format!("{path}/members/{}", members[0]);
     let report = get(state.clone(), &member, Some(teacher.clone())).await.1;
     assert_eq!(report["member"]["progress"]["covered"], 1, "{report}");
@@ -589,8 +649,62 @@ async fn teaching_lifecycle(pool: PgPool) {
         .as_str()
         .unwrap();
     let daily_path = format!("{works}/{daily}/next");
-    let remove = send(&state, "DELETE", &member, &teacher, Value::Null).await;
-    assert_eq!(remove.0, 204, "{remove:?}");
+    let task_id = published["id"].as_str().unwrap();
+    let daily_card =
+        student_read(&state, &learner, &format!("{first_class}/tasks/{task_id}")).await;
+    assert_eq!(daily_card["daily_count"], 1);
+    assert_eq!(daily_card["work"]["class_names"], json!(["甲班"]));
+    assert_eq!(daily_card["work"]["id"], daily);
+    // A paused fixed task yields to actionable work, even across pages.
+    let first_page = student_read(
+        &state,
+        &learner,
+        &format!("{first_class}/tasks?page_size=1"),
+    )
+    .await;
+    assert_eq!(first_page["total"], 2);
+    assert_eq!(first_page["items"][0], daily_card);
+    assert_eq!(
+        get(
+            state.clone(),
+            &format!("{second_class}/tasks/{}", classes[0]),
+            Some(learner.clone())
+        )
+        .await
+        .0,
+        404
+    );
+    let leave_path = format!("{first_class}/leave");
+    let leave_body = json!({"membership_id":members[0]});
+    assert_eq!(
+        send(&state, "POST", &leave_path, &peer, leave_body.clone())
+            .await
+            .0,
+        404
+    );
+    let leave = || send(&state, "POST", &leave_path, &learner, leave_body.clone());
+    let (remove, left, retry) = tokio::join!(
+        send(&state, "DELETE", &member, &teacher, Value::Null),
+        leave(),
+        leave()
+    );
+    assert_eq!(
+        (remove.0.as_u16(), left.0.as_u16(), retry.0.as_u16()),
+        (204, 204, 204)
+    );
+    assert_eq!(
+        get(state.clone(), &first_class, Some(learner.clone()))
+            .await
+            .0,
+        404
+    );
+    assert_eq!(
+        get(state.clone(), &reading_path, Some(learner.clone()))
+            .await
+            .0,
+        404
+    );
+    assert_eq!(student_read(&state, &learner, JOINED).await["total"], 1);
     assert_eq!(
         get(state.clone(), &member, Some(teacher.clone())).await.0,
         404
@@ -624,6 +738,11 @@ async fn teaching_lifecycle(pool: PgPool) {
         .await
         .1;
     assert_eq!(next["work"]["today_answered"], 1);
+    let daily_info =
+        student_read(&state, &learner, &format!("{second_class}/tasks/{task_id}")).await;
+    assert_eq!(daily_info["work"]["status"], "today_completed");
+    assert_eq!(daily_info["work"]["progress"]["covered"], 1);
+    assert_eq!(daily_info["work"]["progress"]["total"], 2);
     assert!(next["question"].is_null());
     // Simulate a new learning day. The second day only includes the one remaining target.
     sqlx::query("UPDATE class_answers SET business_day=business_day-1 WHERE work_id=$1")
@@ -662,11 +781,17 @@ async fn teaching_lifecycle(pool: PgPool) {
     let yesterday = get(state.clone(), &task_url, Some(teacher.clone())).await.1;
     assert!(yesterday["task"]["today"].is_null());
     assert_eq!(yesterday["task"]["average"], 100.0);
-    let path2 = format!("{CLASSES}/{}/members/{}", classes[1], members[1]);
+    let path2 = format!("{second_class}/leave");
     assert_eq!(
-        send(&state, "DELETE", &path2, &teacher, Value::Null)
-            .await
-            .0,
+        send(
+            &state,
+            "POST",
+            &path2,
+            &learner,
+            json!({"membership_id":members[1]})
+        )
+        .await
+        .0,
         204
     );
     assert_eq!(
@@ -681,6 +806,7 @@ async fn teaching_lifecycle(pool: PgPool) {
             .1["status"],
         "pending"
     );
+    assert_eq!(student_read(&state, &learner, JOINED).await["total"], 0);
     let frozen = get(state.clone(), &task_url, Some(teacher.clone())).await.1;
     assert_eq!(frozen["task"]["completed"], 1);
     assert_eq!(frozen["members"], json!([]));
@@ -712,6 +838,22 @@ async fn teaching_lifecycle(pool: PgPool) {
     assert_eq!(live.len(), 1, "{board}");
     assert_eq!(live[0]["progress"]["covered"], 0);
     assert_eq!(live[0]["kind"], "fixed");
+    assert_eq!(leave().await.0, 204);
+    assert_eq!(
+        student_read(&state, &learner, &first_class).await["membership_id"],
+        request
+    );
+    let summary = student_read(&state, &learner, &format!("{first_class}/tasks/{task_id}")).await;
+    assert_eq!(summary["id"], published["id"]);
+    assert_eq!(summary.get("work"), Some(&Value::Null));
+    assert_eq!(summary.get("daily_count"), Some(&Value::Null));
+    let second_page = student_read(
+        &state,
+        &learner,
+        &format!("{first_class}/tasks?page_size=1&page=2"),
+    )
+    .await;
+    assert_eq!(second_page["items"][0], summary);
     let revision = get(state.clone(), &sources, Some(teacher.clone())).await.1["revision"].clone();
     let mut clear = json!({"revision":revision,"wordlist_ids":[],"refresh_ids":[]});
     let proposal = send(
@@ -729,6 +871,22 @@ async fn teaching_lifecycle(pool: PgPool) {
     let summary = get(state.clone(), &path, Some(teacher.clone())).await.1;
     assert_eq!(summary["wordlist_count"], 0);
     assert_eq!(summary["task_count"], 1);
+    let roster = student_read(&state, &learner, &format!("{first_class}/members")).await;
+    assert_eq!(roster["has_task"], false);
+    assert_eq!(roster["total"], 1);
+    assert!(roster["my_rank"].is_null() && roster["items"][0]["progress"].is_null());
+    assert_eq!(
+        get(state.clone(), &fixed_path, Some(learner.clone()))
+            .await
+            .0,
+        404
+    );
+    assert_eq!(
+        get(state.clone(), &reading_path, Some(learner.clone()))
+            .await
+            .0,
+        404
+    );
     let retired = get(state.clone(), &exercise, Some(learner.clone())).await.1;
     assert_eq!(
         retired["work"]["progress"]["covered"], 1,
@@ -814,6 +972,16 @@ async fn shared_senses_and_revised_grants(pool: PgPool) {
         .1;
         assert_eq!(stats["progress"]["covered"], 1, "{stats}");
         assert_eq!(stats["progress"]["total"], 2);
+        let own = student_read(
+            &state,
+            &student,
+            &format!("/api/v1/me/classes/{id}/wordlists/{list}"),
+        )
+        .await;
+        assert_eq!(own["source"]["total"], 1);
+        assert_eq!(own["source"]["covered"], 1);
+        assert_eq!(own["source"]["interaction"], "public");
+        assert_eq!(own["units"][0]["word"], "apple");
         let personal = get(
             state.clone(),
             &format!("/api/v1/me/wordlists/{list}/learning-progress"),
@@ -862,6 +1030,19 @@ async fn shared_senses_and_revised_grants(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
+    let base = format!("/api/v1/me/classes/{id}/wordlists");
+    assert_eq!(
+        get(state.clone(), &format!("{base}/{a}"), Some(student.clone()))
+            .await
+            .0,
+        404
+    );
+    let hidden = student_read(&state, &student, &format!("{base}/{b}")).await;
+    assert_eq!(hidden["source"]["available"], false);
+    assert_eq!(hidden["source"]["interaction"], "none");
+    assert_eq!(hidden["source"]["total"], 0);
+    assert_eq!(hidden["units"], json!([]));
+    assert!(!hidden.to_string().contains("词表"));
     let hidden = get(state.clone(), &format!("{url}/{b}"), Some(teacher.clone()))
         .await
         .1;
@@ -906,7 +1087,16 @@ async fn publication_grants_do_not_follow_privacy_or_roster_changes(pool: PgPool
     sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,position,custom_word,private_note) VALUES($1,gen_random_uuid(),0,$2,'HIDDEN')").bind(list).bind(json!({"word":"lake","definition":"湖泊"})).execute(&pool).await.unwrap();
     let tasks = "/api/v1/teacher/tasks";
     let preview = format!("{tasks}/preview");
-    let mut draft = json!({"class_ids":[id],"name":"景色","kind":"longterm","question_type":"mixed","wordlist_ids":[list],"start_date":null,"end_date":null,"daily_count":null});
+    let other_class = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO teacher_classes(id,name,code,teacher_id) VALUES($1,'四班','OTHER4',$2)",
+    )
+    .bind(other_class)
+    .bind(owner)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut draft = json!({"class_ids":[id,other_class],"name":"景色","kind":"longterm","question_type":"mixed","wordlist_ids":[list],"start_date":null,"end_date":null,"daily_count":null});
     assert_eq!(
         send(&state, "POST", &preview, &teacher, draft.clone())
             .await
@@ -935,6 +1125,25 @@ async fn publication_grants_do_not_follow_privacy_or_roster_changes(pool: PgPool
     let (status, job) = send(&state, "POST", tasks, &teacher, draft).await;
     assert_eq!(status, 201, "{job}");
     assert_eq!(job["participating"], 2);
+    // The student joined the namesake class after publication. A grant from
+    // the first class cannot grant access via the second.
+    sqlx::query("INSERT INTO class_members(id,student_id,class_id,status,joined_at) VALUES(gen_random_uuid(),$1,$2,'approved',now())")
+        .bind(learner).bind(other_class).execute(&pool).await.unwrap();
+    let task_id = job["id"].as_str().unwrap();
+    let synopsis = student_read(
+        &state,
+        &student,
+        &format!("/api/v1/me/classes/{other_class}/tasks/{task_id}"),
+    )
+    .await;
+    assert_eq!(synopsis.get("work"), Some(&Value::Null));
+    let assigned = student_read(
+        &state,
+        &student,
+        &format!("/api/v1/me/classes/{id}/tasks/{task_id}"),
+    )
+    .await;
+    assert_eq!(assigned["work"]["wordlists"], json!(["个人草稿"]));
     let board = "/api/v1/me/class-tasks";
     let work = get(state.clone(), board, Some(student.clone())).await.1["items"][0]["id"]
         .as_str()
@@ -1054,4 +1263,159 @@ async fn teacher_write_locks_the_account_before_certification(pool: PgPool) {
         .unwrap();
     revoke.commit().await.unwrap();
     assert_eq!(writer.await.unwrap().0, 403);
+}
+
+#[sqlx::test]
+async fn student_ranks_precede_search_and_hide_unavailable_teacher(pool: PgPool) {
+    let state = AppState::for_test(pool.clone());
+    let owner = user(&pool).await;
+    let teacher = state.token_manager.generate(owner, "student").unwrap();
+    let class = Uuid::now_v7();
+    sqlx::query("INSERT INTO teacher_profiles(user_id,verified) VALUES($1,true)")
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO teacher_classes(id,name,code,teacher_id,campus_name) VALUES($1,'三班','CLASS3',$2,'北校')")
+        .bind(class).bind(owner).execute(&pool).await.unwrap();
+
+    let mut students = Vec::new();
+    for i in 0..6 {
+        let id = user(&pool).await;
+        students.push(id);
+        sqlx::query("UPDATE users SET display_name=$2 WHERE id=$1")
+            .bind(id)
+            .bind(format!("student{i}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        if i < 5 {
+            sqlx::query("INSERT INTO student_profiles(user_id,cefr_level,english_variant) VALUES ($1,'A1','BrE')")
+                .bind(id).execute(&pool).await.unwrap();
+        }
+        sqlx::query("INSERT INTO class_members(id,class_id,student_id,status,joined_at) VALUES($1,$2,$3,'approved',clock_timestamp())")
+            .bind(Uuid::now_v7()).bind(class).bind(id).execute(&pool).await.unwrap();
+    }
+    let me = state
+        .token_manager
+        .generate(students[2], "student")
+        .unwrap();
+    let platform = admin(&pool, AdminRole::SuperAdmin).await;
+    let own = Uuid::now_v7();
+    let official = Uuid::now_v7();
+    sqlx::query("INSERT INTO wordlists(id,owner_user_id,owner_admin_id,name,state,create_key,create_hash)
+        VALUES($1,$2,NULL,'Mine','published',$1,'hash'),($3,NULL,$4,'Platform','published',$3,'hash')")
+        .bind(own).bind(students[2]).bind(official).bind(platform).execute(&pool).await.unwrap();
+    for (position, word) in [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    ]
+    .iter()
+    .enumerate()
+    {
+        sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,custom_word,position) VALUES($1,gen_random_uuid(),$2,$3)")
+            .bind(if position < 5 { own } else { official }).bind(json!({"word":word,"definition":"数字"}))
+            .bind((position%5) as i32).execute(&pool).await.unwrap();
+    }
+    let url = format!("{CLASSES}/{class}/wordlists");
+    let mut input = json!({"wordlist_ids":[official,own],"revision":0,"refresh_ids":[]});
+    let preview = send(
+        &state,
+        "POST",
+        &format!("{url}/preview"),
+        &teacher,
+        input.clone(),
+    )
+    .await
+    .1;
+    assert_eq!(preview["max_questions"], 10, "{preview}");
+    input["fingerprint"] = preview["fingerprint"].clone();
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    assert_eq!(send(&state, "PUT", &url, &teacher, input).await.0, 204);
+    for (i, (answered, correct)) in [(9, 8), (6, 3), (6, 6), (3, 0)].into_iter().enumerate() {
+        sqlx::query("INSERT INTO class_answers(id,work_id,goal_id,unit_key,request_key,request_hash,business_day,correct,question_type)
+            SELECT gen_random_uuid(),w.id,g.id,g.unit_key,gen_random_uuid(),'hash',current_date,row_number() OVER (ORDER BY g.position)<=$3,'spelling'
+            FROM class_works w JOIN class_goals g ON g.profile=w.profile AND g.task_id=w.task_id
+            WHERE w.student_id=$1 ORDER BY g.position LIMIT $2")
+            .bind(students[i]).bind(answered as i64).bind(correct as i64).execute(&pool).await.unwrap();
+    }
+    let base = format!("/api/v1/me/classes/{class}");
+    let lists = student_read(&state, &me, &format!("{base}/wordlists")).await;
+    assert_eq!(lists["items"][0]["interaction"], "platform");
+    assert_eq!(lists["items"][1]["interaction"], "own");
+    let result = student_read(&state, &me, &format!("{base}/wordlists?q=mine")).await;
+    assert_eq!(result["total"], 1);
+    assert_eq!(result["items"][0]["id"], json!(own));
+    let members = format!("{base}/members");
+    let ranks = student_read(&state, &me, &members).await;
+    assert_eq!(ranks["total"], 6);
+    assert_eq!(ranks["has_task"], true);
+    let rows = ranks["items"].as_array().unwrap();
+    assert_eq!(
+        rows.iter().map(|r| r["rank"].as_i64()).collect::<Vec<_>>(),
+        [Some(1), Some(2), Some(2), Some(4), Some(5), None]
+    );
+    assert_eq!(rows[0]["accuracy"], 89);
+    assert_eq!(rows[2]["is_me"], true);
+    assert_eq!(rows[2]["progress"], 60);
+    assert_eq!(rows[4]["progress"], 0);
+    assert!(rows[4]["accuracy"].is_null() && rows[5]["progress"].is_null());
+    let filter = student_read(&state, &me, &format!("{members}?q=student3&page_size=2")).await;
+    assert_eq!(filter["my_page"], 2);
+    assert_eq!(filter["my_tied"], true);
+    assert_eq!(filter["my_rank"], 2);
+    assert_eq!(filter["items"][0]["rank"], 4);
+    assert_eq!(filter["total"], 1);
+    let sorted = student_read(&state, &me, &format!("{members}?sort=accuracy")).await;
+    assert_eq!(sorted["my_rank"], 1);
+    assert_eq!(sorted["my_tied"], false);
+    assert!(sorted["items"][4]["rank"].is_null());
+    assert_eq!(
+        rows[0].as_object().unwrap().len(),
+        9,
+        "only public fields: {rows:?}"
+    );
+    assert!(!ranks.to_string().contains(&students[0].to_string()));
+    let membership = rows[2]["id"].clone();
+    sqlx::query("UPDATE teacher_profiles SET verified=false WHERE user_id=$1")
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let summary = student_read(&state, &me, &base).await;
+    assert_eq!(summary["active"], false);
+    assert!(summary["code"].is_null() && summary["campus_name"].is_null());
+    assert_eq!(summary["teacher_name"], "");
+    assert_eq!(summary["member_count"], 0);
+    assert_eq!(student_read(&state, &me, JOINED).await["items"][0], summary);
+    let applications = student_read(&state, &me, "/api/v1/me/classes").await;
+    assert_eq!(applications["items"][0]["status"], "approved");
+    assert_eq!(applications["items"][0]["teacher_name"], "");
+    assert!(applications["items"][0]["campus_name"].is_null());
+    for suffix in [
+        "tasks",
+        "members",
+        "wordlists",
+        &format!("wordlists/{own}"),
+        &format!("tasks/{class}"),
+    ] {
+        assert_eq!(
+            get(state.clone(), &format!("{base}/{suffix}"), Some(me.clone()))
+                .await
+                .0,
+            404
+        );
+    }
+    assert_eq!(
+        send(
+            &state,
+            "POST",
+            &format!("{base}/leave"),
+            &me,
+            json!({"membership_id":membership})
+        )
+        .await
+        .0,
+        204
+    );
+    assert_eq!(student_read(&state, &me, JOINED).await["total"], 0);
 }

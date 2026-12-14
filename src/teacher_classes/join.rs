@@ -57,11 +57,25 @@ pub(super) async fn apply(s: &AppState, user: Uuid, input: ClassCodeInput) -> Re
 }
 pub(super) async fn mine(state: &AppState, user: Uuid) -> Result<JoinList> {
     student(state, user).await?;
-    let items=sqlx::query_as::<_,JoinInfo>("SELECT class_id,class_name,campus_name,teacher_name,status FROM (
-        SELECT DISTINCT ON(m.class_id) m.class_id,c.name class_name,c.campus_name,u.display_name teacher_name,m.status,m.created_at
-        FROM class_members m JOIN teacher_classes c ON c.id=m.class_id
-        JOIN users u ON u.id=c.teacher_id WHERE m.student_id=$1 ORDER BY m.class_id,m.created_at DESC,m.id DESC) r ORDER BY created_at DESC")
-        .bind(user).fetch_all(&state.pool).await.map_err(AppError::internal)?;
+    let items = sqlx::query_as::<_, JoinInfo>(
+        "WITH latest AS (
+            SELECT DISTINCT ON(m.class_id) m.class_id,c.name class_name,c.campus_name,
+                u.display_name teacher_name,m.status,m.created_at,
+                (m.status<>'approved' OR (p.verified IS TRUE AND u.status='active' AND NOT EXISTS(
+                    SELECT FROM account_deletion_requests d WHERE d.user_id=u.id
+                    AND d.status='pending' AND d.effective_at<=clock_timestamp()))) visible
+            FROM class_members m JOIN teacher_classes c ON c.id=m.class_id
+            JOIN users u ON u.id=c.teacher_id LEFT JOIN teacher_profiles p ON p.user_id=u.id
+            WHERE m.student_id=$1 ORDER BY m.class_id,m.created_at DESC,m.id DESC
+         )
+         SELECT class_id,class_name,status,CASE WHEN visible THEN campus_name END campus_name,
+                CASE WHEN visible THEN teacher_name ELSE '' END teacher_name
+         FROM latest ORDER BY created_at DESC,class_id",
+    )
+    .bind(user)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(AppError::internal)?;
     Ok(JoinList {
         total: items.len() as i64,
         items,
@@ -123,6 +137,30 @@ async fn transition(
 ) -> Result<()> {
     let mut tx = teacher(state, owner).await?;
     owned(&mut tx, owner, id, true).await?;
+    change_membership(tx, id, member, status).await
+}
+
+pub(super) async fn leave(state: &AppState, user: Uuid, id: Uuid, member: Uuid) -> Result<()> {
+    student(state, user).await?;
+    let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
+    // Lock the class before the episode, as in review/remove. A removed episode
+    // remains a valid receipt even after a new one was approved.
+    sqlx::query(
+        "SELECT c.id FROM teacher_classes c JOIN class_members m ON m.class_id=c.id
+        WHERE c.id=$1 AND m.id=$2 AND m.student_id=$3 AND m.status IN ('approved','removed')
+        FOR UPDATE OF c",
+    )
+    .bind(id)
+    .bind(member)
+    .bind(user)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(AppError::internal)?
+    .ok_or_else(missing)?;
+    change_membership(tx, id, member, "removed").await
+}
+
+async fn change_membership(mut tx: Tx<'_>, id: Uuid, member: Uuid, status: &str) -> Result<()> {
     let previous: String = sqlx::query_scalar(
         "SELECT status FROM class_members WHERE class_id=$1 AND id=$2 FOR UPDATE",
     )

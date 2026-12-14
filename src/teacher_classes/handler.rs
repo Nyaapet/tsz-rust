@@ -318,3 +318,107 @@ pub async fn answer(
         super::practice::answer(&state, &auth, id, input).await?,
     ))
 }
+
+#[utoipa::path(get,path="/api/v1/me/classes/joined",tag="teacher-classes",
+ responses((status=200,body=StudentClasses),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
+pub async fn joined_classes(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<StudentClasses>, AppError> {
+    Ok(Json(super::student::joined_classes(&state, &auth).await?))
+}
+
+#[utoipa::path(get,path="/api/v1/me/classes/{class_id}",tag="teacher-classes",
+ params(("class_id"=Uuid,Path)),
+ responses((status=200,body=StudentClass),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
+pub async fn student_class(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiPath(class_id): ApiPath<Uuid>,
+) -> Result<Json<StudentClass>, AppError> {
+    Ok(Json(
+        super::student::student_class(&state, &auth, class_id).await?,
+    ))
+}
+
+#[utoipa::path(get,path="/api/v1/me/classes/{class_id}/tasks",tag="teacher-classes",
+ params(("class_id"=Uuid,Path),ClassSearch),
+ responses((status=200,body=StudentClassTasks),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
+pub async fn student_class_tasks(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiPath(class_id): ApiPath<Uuid>,
+    ApiQuery(input): ApiQuery<ClassSearch>,
+) -> Result<Json<StudentClassTasks>, AppError> {
+    Ok(Json(
+        super::student::student_class_tasks(&state, &auth, class_id, input).await?,
+    ))
+}
+
+#[utoipa::path(get,path="/api/v1/me/classes/{class_id}/tasks/{task_id}",tag="teacher-classes",
+ params(("class_id"=Uuid,Path),("task_id"=Uuid,Path)),
+ responses((status=200,body=StudentClassTask),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
+pub async fn student_class_task(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiPath((class_id, task_id)): ApiPath<(Uuid, Uuid)>,
+) -> Result<Json<StudentClassTask>, AppError> {
+    Ok(Json(
+        super::student::student_class_task(&state, &auth, class_id, task_id).await?,
+    ))
+}
+
+#[utoipa::path(get,path="/api/v1/me/classes/{class_id}/wordlists",tag="teacher-classes",
+ params(("class_id"=Uuid,Path),ClassSearch),
+ responses((status=200,body=StudentClassSources),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
+pub async fn student_class_sources(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiPath(class_id): ApiPath<Uuid>,
+    ApiQuery(input): ApiQuery<ClassSearch>,
+) -> Result<Json<StudentClassSources>, AppError> {
+    Ok(Json(
+        super::student::student_class_sources(&state, &auth, class_id, input).await?,
+    ))
+}
+
+#[utoipa::path(get,path="/api/v1/me/classes/{class_id}/wordlists/{wordlist_id}",tag="teacher-classes",
+ params(("class_id"=Uuid,Path),("wordlist_id"=Uuid,Path)),
+ responses((status=200,body=StudentClassReading),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
+pub async fn student_class_reading(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiPath((class_id, wordlist_id)): ApiPath<(Uuid, Uuid)>,
+) -> Result<Json<StudentClassReading>, AppError> {
+    Ok(Json(
+        super::student::student_class_reading(&state, &auth, class_id, wordlist_id).await?,
+    ))
+}
+
+#[utoipa::path(get,path="/api/v1/me/classes/{class_id}/members",tag="teacher-classes",
+ params(("class_id"=Uuid,Path),MemberQuery),
+ responses((status=200,body=StudentClassMembers),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
+pub async fn student_class_members(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiPath(class_id): ApiPath<Uuid>,
+    ApiQuery(input): ApiQuery<MemberQuery>,
+) -> Result<Json<StudentClassMembers>, AppError> {
+    Ok(Json(
+        super::student::student_class_members(&state, &auth, class_id, input).await?,
+    ))
+}
+
+#[utoipa::path(post,path="/api/v1/me/classes/{class_id}/leave",tag="teacher-classes",
+ params(("class_id"=Uuid,Path)),
+ request_body=LeaveStudentClass,
+ responses((status=204),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
+pub async fn leave_class(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiPath(class_id): ApiPath<Uuid>,
+    ApiJson(input): ApiJson<LeaveStudentClass>,
+) -> Result<StatusCode, AppError> {
+    super::join::leave(&state, auth.subject, class_id, input.membership_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
