@@ -244,8 +244,16 @@ async fn available_slots(
         Some(choice::MULTI_SELECT | choice::FORM_SPELLING)
     );
     let include_choice = kinds.contains(&Kind::SingleChoice);
-    let mut result =
-        service::candidates_for_sources(tx, access, context, None, true, None, false).await?;
+    let mut result = service::candidates_for_sources(
+        tx,
+        access,
+        context,
+        None,
+        true,
+        None,
+        ExtraQuestions::default(),
+    )
+    .await?;
     let mut configured = if mixed && (structured || include_choice) {
         let questions = service::candidates_for_sources(
             tx,
@@ -254,7 +262,7 @@ async fn available_slots(
             question_type,
             true,
             policy,
-            extra.prepare_multiselect_review,
+            extra,
         )
         .await?;
         result.choice_preview = questions.choice_preview;

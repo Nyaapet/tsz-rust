@@ -128,7 +128,7 @@ async fn pool_for_policy(
             question_type,
             wordlist,
             policy,
-            extra.prepare_multiselect_review,
+            extra,
         )
         .await?
     };
@@ -144,7 +144,7 @@ pub(super) async fn candidates_for_sources(
     question_type: Option<&str>,
     wordlist: bool,
     policy: Option<&str>,
-    prepare_multiselect_review: bool,
+    extra: super::plans::dto::ExtraQuestions,
 ) -> Result<CandidatePool, AppError> {
     let entries: HashSet<_> = access.ordered.iter().map(|(_, e)| e).collect();
     let unavailable_entries = entries
@@ -168,14 +168,21 @@ pub(super) async fn candidates_for_sources(
                 custom.push(candidate);
             }
         }
-        let mut result = structured::build_pool(
+        let mut result = structured::configured_pool(
             tx,
             &sources,
             context,
             &custom,
-            spelling,
-            multiple,
-            prepare_multiselect_review && access.practice_run.is_none(),
+            structured::PoolOptions {
+                spelling,
+                multiple,
+                prepare: extra.prepare_multiselect_review && access.practice_run.is_none(),
+                strict_private: access.practice_run.is_some()
+                    && policy == Some(choice::STRICT_POLICY)
+                    && multiple
+                    && extra.follow_along.is_none()
+                    && extra.translation.is_none(),
+            },
         )
         .await?;
         if multiple && choice::multi_allows_single(policy) {

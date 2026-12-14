@@ -124,7 +124,7 @@ pub(super) async fn preview_in(
             t.question_type.as_deref(),
             true,
             m.choice_policy.as_deref(),
-            prepare_multiselect_review,
+            extra,
         )
         .await?
     };

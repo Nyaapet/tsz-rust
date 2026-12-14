@@ -123,6 +123,35 @@ Rust API 前缀为 `/api/v1`，`PORT` 默认 `8383`。Web 与 Admin 的本地代
 
 配套发布先更新后端，再启用支持新题型的 Web。发音提示记录写入独立表，旧连接已缓存的学习题查询在迁移前后结果形状一致。新 API 对旧客户端隐藏新计划、拒绝读取新轮次。新 Web 连旧 API 时按已公布能力使用已有题型。产生新题型、作答或提示事实后，保留兼容 schema 与 API，采用前滚修复。
 
+### 私有批次的整题审核
+
+迁移 `20261214050000_private_multiselect_reviews` 增加按私有授权回收的审核版本和操作回执。新批次初始没有投放版本。首版仅供有效私有词表的 B1 美音严格多选使用，要求同一名词结构的两个独立义项、两个其他词条和四组逐义排斥依据。学生接口沿用 `multi_select` 及 `selected_option_ids`。
+
+后台用 `POST /api/v1/admin/lexicon-next/test-resources/multi-select-reviews`，携带管理员鉴权和 `X-TSZ-Test-Run`。需要启用测试回收，操作人员须在测试管理员白名单且具备 `words.access`。批次所有者另需 `words.publish`，指定复核人只能读取和处理分配给自己的待审版本。系统由批次确定学生、词表和发布，客户端不能指定账户或填写任意选项正文。
+
+| action | 请求与结果 |
+| --- | --- |
+| `workspace` | 批次所有者可读当前批次的版本摘要与可指定的白名单复核人。复核人仅能看到分给自己的待审版本，其他材料及候选名单均不可见 |
+| `catalog`、`inspect` | 获取同批候选，再用 `selection` 提交目标词条、结构和两条干扰项释义 ID。返回冻结材料及 `material_hash`。词典 `index` 从 0 开始 |
+| `save`、`submit` | 保存时提交预检选择与摘要、覆盖说明、主题理由和每个正误组合的两个释义 ID 及理由。保存生成新 ID，被替代的草稿保留为 `superseded`，送审指定另一位 `reviewer_id` |
+| `read`、`approve`、`return` | 按 ID 获取送审版本。撤下版本附带最近的撤题原因 `withdrawal_reason`。普通下架过的投放版本可通过紧急撤销升级处置。通过需复核原材料摘要、按原顺序回传 `confirmed_pairs` 并填写意见。退回后修改另存新版本 |
+| `publish`、`withdraw` | 所有者显式投放。普通下架用 `ordinary`，紧急撤销用 `combination` 或 `structure`。解除紧急撤销需在撤销后新建并复核纠错版本，再在投放请求的 `clear_blocks` 列出本题所有匹配的撤销版本 ID（单条也兼容 `clear_block`） |
+
+写操作使用 `request_id`，状态变更同时携带 `id` 和 `revision`。同一操作者的相同请求重放原回执。400 表示材料或输入不合格，403 表示权限不足，404 表示授权或版本不可用，409 要求核对请求键或刷新版本。撤销后禁止再发对应组合或结构，对解除前的轮次，紧急撤销的未答题仍不能提交。已作答事实按原题保留。回退先停止投放，保留可识别撤销记录的后端，存在审核记录或回执时 down 会拒绝执行。
+
+#### 推荐制题
+
+迁移 `20261214060000_private_recommendations` 随原有私有授权回收反馈及版本差异。Rust 开关 `PRIVATE_RECOMMENDATIONS_ENABLED` 默认关闭。启用时须指定 `PRIVATE_RECOMMENDATIONS_RUN_ID`，仅该批次可使用推荐，同时仍受测试名单、有效期、词库及所有者权限限制。Admin 读取 `workspace.recommendations_enabled`，仅所有者可扫描和推荐。旧接口缺能力字段时继续使用手动流程。停用推荐后仍执行已登记的语义争议和撤销限制。
+
+| 同一路由的 action | 输入及行为 |
+| --- | --- |
+| `scan` | 只读汇总本批词数、学习单元、可练数、同结构去重后的自动题与已审题、已有版本、待检查结构、暂缓项及缺口。工作秒数汇总来自成功保存、通过和退回命令 |
+| `recommend` | 传 `target`（`target_entry_id` 与 `structure_id`）。返回至多三组 `suggestions` 与排除计数。每组含 `material`、`material_hash`、覆盖草稿、可空的主题及匹配线索。没有具体主题线索时保留人工核对 |
+| `replace` | 传原 `selection`、`material_hash`、`keep_definition_id`、本次已换出的 `excluded` 释义 ID。沿用原槽位，校验两条干扰项及组合，空集合时保留原稿 |
+| `feedback` | 按 `request_id` 和 `target` 记录 `defer / resume`。标记 `unrelated / dispute` 还需完整 `selection`、`material_hash` 和 `definition_id`。争议针对目标发布、结构、词形与具体候选义项，影响新发题。主题反馈只影响推荐 |
+
+另存可传 `previous_id`，复核人仅看到当前版本和 `changes` 中的覆盖、主题及从零开始的变化格序号。可选的 `recommended` 记录选材来源，`work_seconds` 记录本次前台有效操作时间。复核人可在退回时指定 `dispute_definition_id`。只有争议之后新建且通过独立复核的版本可以在投放时显式传 `clear_disputes=true` 解除匹配争议。若另有紧急撤销，仍须同时满足原解除条件。推荐不调用 Agent、写公开投影或改变学生答题协议。
+
 ## 词库 V3
 
 词条读写使用 `schema_version=3` 与原生 V3 结构；新代码不采用历史 V2 `base_form + slots` 模型或旧向导。发布、归档、恢复、回退、共享例句与节点引用约束见[词库模型](word-data-model.md)及 OpenAPI。

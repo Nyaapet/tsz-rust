@@ -171,6 +171,12 @@ pub async fn retry(
         );
     }
     if let Some(multi) = &mut answer.multi_select {
+        if !super::question::structured::curated::Policy::load(tx)
+            .await?
+            .allows(multi, true)
+        {
+            return Ok(false);
+        }
         // Reusing an option is a new use of its *specific* reviewed publication.
         // A still-active entry with a replacement publication cannot stand in for it.
         let publications: std::collections::HashSet<_> = multi
