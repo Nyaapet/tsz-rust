@@ -1346,6 +1346,18 @@ async fn student_ranks_precede_search_and_hide_unavailable_teacher(pool: PgPool)
     assert_eq!(result["total"], 1);
     assert_eq!(result["items"][0]["id"], json!(own));
     let members = format!("{base}/members");
+    for invalid in ["page=0", "page_size=101", "sort=joined"] {
+        assert_eq!(
+            get(
+                state.clone(),
+                &format!("{members}?{invalid}"),
+                Some(me.clone())
+            )
+            .await
+            .0,
+            422
+        );
+    }
     let ranks = student_read(&state, &me, &members).await;
     assert_eq!(ranks["total"], 6);
     assert_eq!(ranks["has_task"], true);
@@ -1418,4 +1430,8 @@ async fn student_ranks_precede_search_and_hide_unavailable_teacher(pool: PgPool)
         204
     );
     assert_eq!(student_read(&state, &me, JOINED).await["total"], 0);
+    let former = student_read(&state, &me, "/api/v1/me/classes").await;
+    assert_eq!(former["items"][0]["status"], "removed");
+    assert_eq!(former["items"][0]["teacher_name"], "");
+    assert!(former["items"][0]["campus_name"].is_null());
 }

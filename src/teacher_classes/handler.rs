@@ -396,7 +396,7 @@ pub async fn student_class_reading(
 }
 
 #[utoipa::path(get,path="/api/v1/me/classes/{class_id}/members",tag="teacher-classes",
- params(("class_id"=Uuid,Path),MemberQuery),
+ params(("class_id"=Uuid,Path),ClassSearch,("sort"=Option<String>,Query,pattern="^(progress|accuracy)$")),
  responses((status=200,body=StudentClassMembers),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
 pub async fn student_class_members(
     State(state): State<AppState>,

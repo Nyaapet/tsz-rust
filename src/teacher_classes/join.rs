@@ -61,9 +61,9 @@ pub(super) async fn mine(state: &AppState, user: Uuid) -> Result<JoinList> {
         "WITH latest AS (
             SELECT DISTINCT ON(m.class_id) m.class_id,c.name class_name,c.campus_name,
                 u.display_name teacher_name,m.status,m.created_at,
-                (m.status<>'approved' OR (p.verified IS TRUE AND u.status='active' AND NOT EXISTS(
+                (p.verified IS TRUE AND u.status='active' AND NOT EXISTS(
                     SELECT FROM account_deletion_requests d WHERE d.user_id=u.id
-                    AND d.status='pending' AND d.effective_at<=clock_timestamp()))) visible
+                    AND d.status='pending' AND d.effective_at<=clock_timestamp())) visible
             FROM class_members m JOIN teacher_classes c ON c.id=m.class_id
             JOIN users u ON u.id=c.teacher_id LEFT JOIN teacher_profiles p ON p.user_id=u.id
             WHERE m.student_id=$1 ORDER BY m.class_id,m.created_at DESC,m.id DESC
