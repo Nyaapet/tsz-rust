@@ -31,7 +31,7 @@ async fn policy(tx: &mut Tx<'_>, day: NaiveDate) -> Result<Option<Policy>, AppEr
         .bind(day).fetch_optional(&mut **tx).await.map_err(AppError::internal)
 }
 async fn units(tx: &mut Tx<'_>, user: Uuid, day: NaiveDate, limit: i32) -> Result<i32, AppError> {
-    sqlx::query_scalar("SELECT count(*)::integer FROM (SELECT DISTINCT q.unit_key FROM learning_completions c JOIN learning_questions q ON q.run_id=c.run_id WHERE c.user_id=$1 AND c.business_day=$2 AND c.task_type='daily' LIMIT $3) units")
+    sqlx::query_scalar("SELECT count(*)::integer FROM (SELECT DISTINCT q.unit_key FROM learning_completions c JOIN learning_questions q ON q.run_id=c.run_id WHERE c.user_id=$1 AND c.business_day=$2 AND c.task_type='daily' AND NOT EXISTS(SELECT FROM private_practice.grants g WHERE g.wordlist_id=q.source_wordlist_id) LIMIT $3) units")
         .bind(user).bind(day).bind(limit).fetch_one(&mut **tx).await.map_err(AppError::internal)
 }
 async fn receipt(

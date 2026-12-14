@@ -231,9 +231,17 @@ async fn read_in(
         // Only audio-only spelling prompts must obtain a playable URL before recording the hint.
         // Sign other assets after committing so slow storage cannot block another answer.
         let signed = match &key {
-            Some(key) if form_spelling && !answered && !has_phonetic => {
-                Some(sign(state, key).await?)
-            }
+            Some(key) if form_spelling && !answered && !has_phonetic => Some(
+                task_link(
+                    state,
+                    key,
+                    access.practice_run.as_deref(),
+                    id,
+                    question_id,
+                    accent.as_str(),
+                )
+                .await?,
+            ),
             _ => None,
         };
         if !answered && form_spelling && (has_phonetic || signed.is_some()) {
@@ -245,7 +253,16 @@ async fn read_in(
         if let Some((key, chosen)) = key.as_deref().zip(audio.first()) {
             let (url, expires_at) = match signed {
                 Some(value) => value,
-                None => match sign(state, key).await {
+                None => match task_link(
+                    state,
+                    key,
+                    access.practice_run.as_deref(),
+                    id,
+                    question_id,
+                    accent.as_str(),
+                )
+                .await
+                {
                     Ok(value) => value,
                     Err(_) if has_phonetic => return Ok(response),
                     Err(error) => return Err(error),
@@ -395,6 +412,9 @@ pub(crate) async fn sign(
     state: &AppState,
     key: &str,
 ) -> Result<(String, chrono::DateTime<chrono::Utc>), AppError> {
+    if key.starts_with("temporary-tests/") {
+        return Err(unavailable());
+    }
     let storage = state
         .object_storage
         .get(&StorageSpace::parse("audio").expect("constant space"))
@@ -414,4 +434,138 @@ pub(crate) async fn sign(
 
 fn unavailable() -> AppError {
     AppError::not_found("该题正式音频暂不可用")
+}
+pub(crate) async fn task_link(
+    state: &AppState,
+    key: &str,
+    practice_run: Option<&str>,
+    run: Uuid,
+    question: Uuid,
+    kind: &str,
+) -> Result<(String, chrono::DateTime<chrono::Utc>), AppError> {
+    let Some(batch) = practice_run else {
+        return sign(state, key).await;
+    };
+    let Some((owner, "audio", inner)) = crate::platform::storage::test_key_parts(key) else {
+        return Err(unavailable());
+    };
+    if owner != batch || !inner.starts_with("assets/generated/") {
+        return Err(unavailable());
+    }
+    // Never release an OSS capability for a temporary object.
+    Ok((
+        format!("/me/learning-runs/{run}/questions/{question}/practice-audio/{kind}"),
+        chrono::Utc::now() + chrono::Duration::seconds(30),
+    ))
+}
+
+#[utoipa::path(get,path="/api/v1/me/learning-runs/{run_id}/questions/{question_id}/practice-audio/{kind}",tag="learning_tasks",
+    security(("bearer_auth"=[])),params(("run_id"=Uuid,Path),("question_id"=Uuid,Path),("kind"=String,Path,description="follow, uk or us")),
+    responses((status=200,content_type="application/octet-stream",body=Vec<u8>),(status=401),(status=403),(status=404),(status=409),(status=503)))]
+pub async fn practice_audio(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiPath((id, question, kind)): ApiPath<(Uuid, Uuid, String)>,
+) -> Result<(HeaderMap, Vec<u8>), AppError> {
+    use super::follow_along;
+    let config = state
+        .test_resources
+        .as_ref()
+        .filter(|c| state.test_resource_purge_enabled && c.users.contains(&auth.subject))
+        .ok_or_else(unavailable)?;
+    // Re-evaluate the question on every playback. Asset IDs, keys and the
+    // practice batch are derived exclusively from the authenticated question.
+    let task = run_task(&state.pool, &auth, id).await?;
+    let lists = task_lists(&state.pool, &auth, task).await?;
+    let mut tx = begin(&state.pool, &auth, &lists).await?;
+    let batch = crate::private_practice::authorize(&mut tx, auth.subject, &lists)
+        .await?
+        .ok_or_else(unavailable)?;
+    tx.commit().await.map_err(AppError::internal)?;
+    let (asset, publication) = if kind == "follow" {
+        let (mut tx, run) = follow_along::begin_run(&state.pool, &auth, id).await?;
+        let q = follow_along::require_current(&mut tx, &auth, &run, question).await?;
+        q.practice_run.ok_or_else(unavailable)?;
+        tx.commit().await.map_err(AppError::internal)?;
+        (q.question.asset_id, q.question.publication_id)
+    } else {
+        let accent = match kind.as_str() {
+            "uk" => LearningAudioAccent::Uk,
+            "us" => LearningAudioAccent::Us,
+            _ => return Err(unavailable()),
+        };
+        let a = read_in(&state, &auth, id, question, accent)
+            .await?
+            .audio
+            .ok_or_else(unavailable)?;
+        (a.asset_id, a.publication_id)
+    };
+    let mut tx = begin(&state.pool, &auth, &lists).await?;
+    if crate::private_practice::authorize(&mut tx, auth.subject, &lists)
+        .await?
+        .as_ref()
+        != Some(&batch)
+    {
+        return Err(unavailable());
+    }
+    let (key,mime,size):(String,String,i64)=sqlx::query_as(
+        "SELECT a.object_key,a.content_type,a.size_bytes FROM private_practice.visible v
+         JOIN lexicon_next.publication_audio_references r ON r.publication_id=v.publication_id
+         JOIN lexicon.audio_assets a ON a.id=r.asset_id
+         JOIN lexicon.audio_generations g ON g.asset_id=a.id
+         JOIN lexicon_next.test_resource_runs b ON b.run_id=g.test_run_id
+         WHERE v.publication_id=$1 AND a.id=$2 AND g.test_run_id=$3
+           AND g.state='ready' AND a.reclamation_started_at IS NULL
+           AND g.created_by_admin_id=b.actor_id AND a.created_by_admin_id=b.actor_id FOR SHARE OF a")
+        .bind(publication).bind(asset).bind(&batch).fetch_optional(&mut *tx).await.map_err(AppError::internal)?.ok_or_else(unavailable)?;
+    if !key.starts_with(&format!("temporary-tests/{batch}/audio/assets/generated/"))
+        || crate::lexicon::audio_assets::dto::audio_extension(&mime).is_none()
+    {
+        return Err(unavailable());
+    }
+    let storage = config
+        .registry(Some(&batch))
+        .map_err(|_| unavailable())?
+        .get(&StorageSpace::parse("audio").expect("constant space"))
+        .map_err(|_| unavailable())?;
+    if size <= 0 || size as u64 > storage.policy().max_object_size() {
+        return Err(unavailable());
+    }
+    let key = ObjectKey::parse(&key).map_err(AppError::internal)?;
+    tx.commit().await.map_err(AppError::internal)?;
+    let data = storage.read(&key).await.map_err(|_| unavailable())?;
+    if data.len() as i64 != size {
+        return Err(unavailable());
+    }
+    // Recheck eligibility after storage I/O, including concurrent advances.
+    if kind == "follow" {
+        let (mut tx, run) = follow_along::begin_run(&state.pool, &auth, id).await?;
+        let q = follow_along::require_current(&mut tx, &auth, &run, question).await?;
+        if q.question.asset_id != asset
+            || q.key != key.as_str()
+            || q.practice_run.as_ref() != Some(&batch)
+        {
+            return Err(unavailable());
+        }
+        tx.commit().await.map_err(AppError::internal)?;
+    } else {
+        let mut tx = begin(&state.pool, &auth, &lists).await?;
+        let run = run(&mut tx, &auth, id).await?;
+        let qs = questions(&mut tx, id).await?;
+        let access = sources_for_questions(&mut tx, &auth, &lists, &run, &qs).await?;
+        if access.practice_run.as_deref() != Some(&batch)
+            || !qs.iter().any(|q| q.id == question && access.available(q))
+        {
+            return Err(unavailable());
+        }
+        tx.commit().await.map_err(AppError::internal)?;
+    }
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
+    headers.insert(
+        header::CONTENT_TYPE,
+        mime.parse().map_err(|_| unavailable())?,
+    );
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    Ok((headers, data))
 }

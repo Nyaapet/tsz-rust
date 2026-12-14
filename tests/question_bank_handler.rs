@@ -3733,7 +3733,7 @@ async fn structured_request(f: &Fixture, method: &str, path: &str, body: Value) 
 }
 
 // The sport readings help recall the headwords. Only the shirt and plant readings are published as options.
-async fn structured_cricket_list(pool: &PgPool, f: &Fixture) -> Value {
+async fn seed_cricket_semantics(pool: &PgPool) {
     let dataset: i64 =
         sqlx::query_scalar("SELECT id FROM dictionary.datasets WHERE status='active'")
             .fetch_one(pool)
@@ -3791,6 +3791,9 @@ async fn structured_cricket_list(pool: &PgPool, f: &Fixture) -> Value {
         sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator) VALUES($1,$2,$2,'noun',$3,'structured-practice-test')")
             .bind(dataset).bind(word).bind(json!(meanings)).execute(pool).await.unwrap();
     }
+}
+async fn structured_cricket_list(pool: &PgPool, f: &Fixture) -> Value {
+    seed_cricket_semantics(pool).await;
     let cricket =
         wordlists_support::next::published_entry(pool, "cricket", &["板球", "蟋蟀"]).await;
     wordlists_support::next::republish(pool,cricket,|draft| {
@@ -4255,4 +4258,112 @@ async fn new_question_formats_can_share_a_plan_with_follow_along(pool: PgPool) {
         assert!(!items[1][format].is_null(), "{page}");
         assert!(items[1]["follow_along"].is_null(), "{page}");
     }
+}
+#[sqlx::test]
+async fn private_practice_uses_only_batch_options_and_never_seeds_public_recall(pool: PgPool) {
+    use wordlists_support::next::{draft_entry_in, enable_practice, publish, scoped_command};
+    let mut f = fixture(&pool).await;
+    seed_cricket_semantics(&pool).await;
+    let actor = wordlists_support::admin(&pool).await;
+    enable_practice(&mut f.state, actor, f.auth.subject);
+    let options = (*pool.connect_options()).clone().options([
+        ("tsz.practice_users", f.auth.subject.to_string()),
+        ("tsz.practice_admins", actor.to_string()),
+    ]);
+    f.state.pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_with(options)
+        .await
+        .unwrap();
+    let batch = Some("private-choices");
+    let mut releases = Vec::new();
+    for (label, glosses) in [
+        ("cricket", vec!["板球", "蟋蟀"]),
+        ("polo", vec!["马球衫"]),
+        ("squash", vec!["西葫芦植株"]),
+        ("apple", vec!["苹果"]),
+        ("banana", vec!["香蕉"]),
+        ("orange", vec!["橙子"]),
+        ("tomato", vec!["番茄"]),
+    ] {
+        let (_,source,saved)=draft_entry_in(&f.state,label,&glosses,None,|draft|{
+            if label!="cricket" {return}
+            let grammar=Uuid::now_v7();
+            draft["grammar_structures"]=json!([{"id":grammar,"part_of_speech":"noun","sub_pos":draft["senses"][0]["sub_pos"],"variants":[{"id":Uuid::now_v7(),"locale":"en","content":{"version":2,"text":"cricket","annotations":[]}}]}]);
+            for sense in draft["senses"].as_array_mut().unwrap(){
+                for definition in sense["definitions"].as_array_mut().unwrap(){
+                    definition.as_object_mut().unwrap().remove("grammar_unbound");
+                    definition["grammar_structure_id"]=json!(grammar);
+                }
+            }
+        }).await;
+        let copy=scoped_command(&f.state,actor,"POST","/test-resources/copy-draft",json!({"entry_id":source,"revision":saved["revision"],"lifecycle_revision":1,"sentence_revisions":{}}),batch).await;
+        let path = format!("/entries/{}", copy["id"].as_str().unwrap());
+        let saved = scoped_command(&f.state, actor, "GET", &path, Value::Null, batch).await;
+        let release = publish(&f.state, actor, &path, &saved, batch).await;
+        releases.push(release["id"].clone());
+    }
+    let list = Uuid::now_v7();
+    scoped_command(&f.state,actor,"POST","/test-resources/practice",json!({"action":"open","student_id":f.auth.subject,"wordlist_id":list,
+        "publication_ids":releases,"expires_at":chrono::Utc::now()+chrono::Duration::hours(1),"name":"仅限本批"}),batch).await;
+    for (kind, min_count) in [("multi_select_en_to_zh", 2), ("choice_en_to_zh", 4)] {
+        let mut input = json!({"task_type":"longterm","wordlist_ids":[list],"question_type":kind,"choice_policy":"strict_tiered_v1"});
+        let preview = structured_request(
+            &f,
+            "POST",
+            "/api/v1/me/learning-plans/preview",
+            input.clone(),
+        )
+        .await;
+        assert!(
+            preview["eligible_count"].as_i64().unwrap() >= min_count,
+            "{kind}: {preview}"
+        );
+        assert_eq!(preview["can_create"], true, "{preview}");
+        {
+            input["accept_partial_choice"] = json!(true);
+            input["name"] = json!(kind);
+            input["idempotency_key"] = json!(Uuid::now_v7());
+            input["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+            let plan = structured_request(&f, "POST", "/api/v1/me/learning-plans", input).await;
+            let run = structured_request(
+                &f,
+                "POST",
+                &format!(
+                    "/api/v1/me/learning-plans/{}/runs",
+                    plan["task"]["id"].as_str().unwrap()
+                ),
+                learning_tasks_support::start_body(None),
+            )
+            .await;
+            let rows: Vec<Value> = sqlx::query_scalar(
+                "SELECT answer_snapshot FROM learning_questions WHERE run_id=$1",
+            )
+            .bind(serde_json::from_value::<Uuid>(run["id"].clone()).unwrap())
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert!(!rows.is_empty());
+            for row in rows {
+                let options = if kind == "multi_select_en_to_zh" {
+                    &row["multi_select"]["options"]
+                } else {
+                    &row["choice"]["content"]["options"]
+                };
+                assert!(
+                    options.as_array().is_some_and(|opts| opts.len() >= 4),
+                    "{row}"
+                );
+                for opt in options.as_array().unwrap() {
+                    let source = opt.get("candidate").unwrap_or(opt);
+                    assert!(
+                        releases.contains(&source["source"]["publication_id"]),
+                        "{opt}"
+                    );
+                }
+            }
+        }
+    }
+    let leaked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM learning_source.next_choice_candidates c JOIN private_practice.documents d USING(publication_id))").fetch_one(&pool).await.unwrap();
+    assert!(!leaked);
+    f.state.pool.close().await;
 }

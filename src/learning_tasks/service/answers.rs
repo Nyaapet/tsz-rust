@@ -374,14 +374,16 @@ pub(in crate::learning_tasks) async fn record(
             .execute(&mut **tx)
             .await
             .map_err(AppError::internal)?;
-        rewards::settle_completion_in(tx, completion_id).await?;
-        crate::invitations::service::settle_qualified_in(
-            tx,
-            completion_id,
-            auth.subject,
-            invitation_rewards_enabled,
-        )
-        .await?;
+        if access.practice_run.is_none() {
+            rewards::settle_completion_in(tx, completion_id).await?;
+            crate::invitations::service::settle_qualified_in(
+                tx,
+                completion_id,
+                auth.subject,
+                invitation_rewards_enabled,
+            )
+            .await?;
+        }
     }
     // Source owners can cross their deletion deadline while locks are held.
     let final_access = sources_for_questions(tx, auth, lists, row, qs).await?;
@@ -413,6 +415,7 @@ pub(in crate::learning_tasks) async fn record(
         plans::cancel_cycles(tx, task_id).await?;
     }
     if memory_enabled
+        && access.practice_run.is_none()
         && grading_version == GRADING_VERSION
         && q.practice_kind != "retry"
         && !q.spelling_hint_seen

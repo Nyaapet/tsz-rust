@@ -385,6 +385,8 @@ async fn migration_can_be_reversed_and_reapplied_without_changing_parts(pool: Pg
             .unwrap();
     // Reverse newer consumers before reversing the catalog they reference.
     sqlx::raw_sql(concat!(
+        include_str!("../migrations/20261214030000_private_practice.down.sql"),
+        "\n",
         include_str!("../migrations/20261214020000_class_learning.down.sql"),
         "\n",
         include_str!("../migrations/20261208104500_multiselect_topic_recall.down.sql"),
@@ -503,6 +505,8 @@ async fn migration_can_be_reversed_and_reapplied_without_changing_parts(pool: Pg
         include_str!("../migrations/20261208104500_multiselect_topic_recall.up.sql"),
         "\n",
         include_str!("../migrations/20261214020000_class_learning.up.sql"),
+        "\n",
+        include_str!("../migrations/20261214030000_private_practice.up.sql"),
     ))
     .execute(&pool)
     .await

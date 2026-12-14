@@ -154,10 +154,12 @@ pub async fn read(
     State(state): State<AppState>,
     auth: AdminAuth,
     ApiPath(id): ApiPath<Uuid>,
+    headers: axum::http::HeaderMap,
     ApiQuery(query): ApiQuery<NextInboundReferenceQuery>,
 ) -> Result<Json<NextInboundReferences>, AppError> {
     let access = permissions::load(&state, &auth).await?;
     access.require("words.access")?;
+    super::practice_copy::require_scope(&state, &headers, auth.subject, &[id]).await?;
     let sentence_references_visible = access.has("sentences.access");
     let page = query.page.unwrap_or(1);
     let size = query.page_size.unwrap_or(20);

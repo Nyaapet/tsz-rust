@@ -178,7 +178,7 @@ pub async fn retry(
             .iter()
             .map(|o| o.source.publication_id)
             .collect();
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM learning_source.current_publications WHERE is_next AND teaching_eligible AND publication_id=ANY($1)")
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM private_practice.current_publications WHERE is_next AND teaching_eligible AND publication_id=ANY($1)")
             .bind(publications.iter().copied().collect::<Vec<_>>()).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
         if count as usize != publications.len() {
             return Ok(false);
@@ -189,7 +189,7 @@ pub async fn retry(
     referenced.dedup();
     if !referenced.is_empty() {
         let eligible: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM learning_source.current_publications WHERE is_next AND teaching_eligible AND entry_id=ANY($1)"
+            "SELECT count(*) FROM private_practice.current_publications WHERE is_next AND teaching_eligible AND entry_id=ANY($1)"
         ).bind(&referenced).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
         if eligible as usize != referenced.len() {
             return Ok(false);

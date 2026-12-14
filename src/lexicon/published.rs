@@ -21,7 +21,7 @@ pub(crate) struct CurrentPublication {
     pub(crate) entry_id: Uuid,
     pub publication_id: Uuid,
     pub archive_generation: i64,
-    snapshot: serde_json::Value,
+    pub(crate) snapshot: serde_json::Value,
     pub(crate) is_next: bool,
     pub(crate) teaching_eligible: bool,
 }
@@ -116,7 +116,7 @@ pub(crate) async fn read_learning_in(
 ) -> Result<HashMap<Uuid, CurrentPublication>, AppError> {
     lock_learning_entries(tx, ids).await?;
     let rows:Vec<(Uuid,Uuid,i64,serde_json::Value,bool,bool)>=sqlx::query_as(
-        "SELECT entry_id,publication_id,wordlist_archive_generation,snapshot,is_next,teaching_eligible FROM learning_source.current_publications WHERE entry_id=ANY($1)"
+        "SELECT entry_id,publication_id,wordlist_archive_generation,snapshot,is_next,teaching_eligible FROM private_practice.current_publications WHERE entry_id=ANY($1)"
     ).bind(ids).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
     Ok(rows
         .into_iter()

@@ -229,6 +229,22 @@ pub const ROUTE_POLICIES: &[(&str, &str, RoutePolicy)] = &[
     ),
     (
         "POST",
+        "/lexicon-next/test-resources/copy-draft",
+        RoutePolicy::All(&[
+            "words.access",
+            "words.create",
+            "words.edit",
+            "sentences.access",
+            "sentences.create",
+        ]),
+    ),
+    (
+        "POST",
+        "/lexicon-next/test-resources/practice",
+        RoutePolicy::All(&["words.access", "words.create", "words.publish"]),
+    ),
+    (
+        "POST",
         "/lexicon-next/test-resources/purge",
         RoutePolicy::All(&["words.access", "words.create"]),
     ),

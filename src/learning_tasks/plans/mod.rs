@@ -736,7 +736,7 @@ pub(super) async fn require_legacy_in(
     auth: &AuthUser,
     id: Option<Uuid>,
 ) -> Result<(), AppError> {
-    let has:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM learning_tasks WHERE user_id=$1 AND ($2::uuid IS NULL OR id=$2) AND generation_policy<>'legacy_v1' AND ($2::uuid IS NOT NULL OR (question_type='spelling_zh_to_en' AND follow_along_mode IS NULL AND translation_mode IS NULL)))").bind(auth.subject).bind(id).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
+    let has:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM learning_tasks WHERE user_id=$1 AND private_practice.readable(user_id,wordlist_ids) AND ($2::uuid IS NULL OR id=$2) AND generation_policy<>'legacy_v1' AND ($2::uuid IS NOT NULL OR (question_type='spelling_zh_to_en' AND follow_along_mode IS NULL AND translation_mode IS NULL)))").bind(auth.subject).bind(id).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
     if has {
         return Err(conflict("任务功能已更新，请刷新页面后继续"));
     }

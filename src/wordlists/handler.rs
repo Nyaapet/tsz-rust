@@ -121,13 +121,13 @@ pub async fn public_detail(
 }
 
 #[utoipa::path(get,path="/api/v1/me/wordlists/{id}",tag="wordlists",params(("id"=Uuid,Path)),security(("bearer_auth"=[])),
-responses((status=403,description="需要先绑定手机号"),(status=200,description="词表元数据",body=Wordlist),(status=404,description="不存在或不可访问"),(status=401,description="会话无效")))]
+responses((status=403,description="需要先绑定手机号"),(status=200,description="词表元数据",body=MyWordlistDetail),(status=404,description="不存在或不可访问"),(status=401,description="会话无效")))]
 pub async fn my_detail(
     State(state): State<AppState>,
     auth: AuthUser,
     ApiPath(id): ApiPath<Uuid>,
-) -> Result<Json<Wordlist>, AppError> {
-    Ok(Json(service::read(&state.pool, id, Some(&auth)).await?))
+) -> Result<Json<MyWordlistDetail>, AppError> {
+    Ok(Json(service::my_detail(&state.pool, id, &auth).await?))
 }
 
 #[utoipa::path(get,path="/api/v1/wordlists/{id}/availability",tag="wordlists",params(("id"=Uuid,Path),("X-TSZ-Wordlist-Custom-Items"=Option<String>,Header,description="v1 返回稳定项标识、自定义词汇和计数；旧客户端读取自定义内容返回 409",example="v1")),

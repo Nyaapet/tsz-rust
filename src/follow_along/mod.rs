@@ -42,6 +42,7 @@ pub(crate) fn router() -> Router<AppState> {
                 .layer(DefaultBodyLimit::max(MAX_WAV_BYTES))
                 .delete(cancel),
         )
+        .route("/api/v1/me/learning-runs/{run_id}/questions/{question_id}/practice-audio/{kind}", get(crate::learning_tasks::audio::practice_audio))
         .route("/api/v1/me/learning-runs/{run_id}/questions/{question_id}/follow-along/audio", get(task_audio))
         .route("/api/v1/me/learning-runs/{run_id}/questions/{question_id}/follow-along/attempts/{attempt_id}",
             put(task_assess).layer(DefaultBodyLimit::max(MAX_WAV_BYTES)).delete(task_cancel))
@@ -247,7 +248,15 @@ pub(crate) async fn task_audio(
     let (mut tx, run) = follow_along::begin_run(&state.pool, &auth, id).await?;
     let q = follow_along::require_current(&mut tx, &auth, &run, question).await?;
     tx.commit().await.map_err(AppError::internal)?;
-    let (url, expires_at) = crate::learning_tasks::audio::sign(&state, &q.key).await?;
+    let (url, expires_at) = crate::learning_tasks::audio::task_link(
+        &state,
+        &q.key,
+        q.practice_run.as_deref(),
+        id,
+        question,
+        "follow",
+    )
+    .await?;
     Ok(private(FollowAlongAudio { url, expires_at }))
 }
 

@@ -104,7 +104,9 @@ async fn grant(tx: &mut Tx<'_>, owner: Uuid, id: Uuid) -> Result<Grant> {
           SELECT count(*) AS item_count,count(custom_word) AS custom_count,COALESCE(array_agg(i.entry_id ORDER BY position) FILTER (WHERE i.entry_id IS NOT NULL),ARRAY[]::uuid[]) platform_entry_ids,
           sha256(convert_to(COALESCE(jsonb_agg(jsonb_build_array(item_id,learning_membership_id,custom_word,cp.publication_id,cp.wordlist_archive_generation,cp.teaching_eligible) ORDER BY position)::text,''),'UTF8')) content_hash
           FROM wordlist_items i LEFT JOIN learning_source.current_publications cp ON cp.entry_id=i.entry_id WHERE i.wordlist_id=w.id) items
-        WHERE w.id=$1 AND w.deleted_at IS NULL AND (w.state='published' OR (w.owner_user_id=$2 AND w.state='draft'
+        WHERE w.id=$1 AND w.deleted_at IS NULL
+        AND NOT EXISTS (SELECT FROM private_practice.grants WHERE wordlist_id=w.id)
+        AND (w.state='published' OR (w.owner_user_id=$2 AND w.state='draft'
         AND w.review_state='none' AND w.withdraw_reason IS NULL AND NOT EXISTS (
            SELECT FROM wordlist_review_requests r WHERE r.wordlist_id=w.id AND r.state='rejected'
              AND NOT EXISTS(SELECT FROM wordlist_review_requests newer WHERE newer.wordlist_id=w.id AND newer.state='approved' AND newer.created_at>r.created_at))))")

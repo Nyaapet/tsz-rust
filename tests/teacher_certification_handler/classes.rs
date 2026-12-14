@@ -175,8 +175,8 @@ async fn campus_text_belongs_to_one_class(pool: PgPool) {
 async fn campus_migration_preserves_disabled_names_and_members(pool: PgPool) {
     use sqlx::Acquire as _;
 
-    const UP: &str = include_str!("../../migrations/20261214030000_class_campus_name.up.sql");
-    const DOWN: &str = include_str!("../../migrations/20261214030000_class_campus_name.down.sql");
+    const UP: &str = include_str!("../../migrations/20261214040000_class_campus_name.up.sql");
+    const DOWN: &str = include_str!("../../migrations/20261214040000_class_campus_name.down.sql");
 
     let owner = user(&pool).await;
     let student = user(&pool).await;
@@ -328,6 +328,39 @@ async fn teaching_lifecycle(pool: PgPool) {
     }
     let path = format!("{CLASSES}/{}", classes[0]);
     let sources = format!("{path}/wordlists");
+    let operator = admin(&pool, AdminRole::SuperAdmin).await;
+    sqlx::query(
+        "INSERT INTO lexicon_next.test_resource_runs(run_id,actor_id) VALUES('teacher-private',$1)",
+    )
+    .bind(operator)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO private_practice.grants VALUES('teacher-private',$1,$2,now()+interval '1 hour',NULL)")
+        .bind(owner).bind(lists[0]).execute(&pool).await.unwrap();
+    let mut scoped = state.clone();
+    let options = (*pool.connect_options()).clone().options([
+        ("tsz.practice_users", owner.to_string()),
+        ("tsz.practice_admins", operator.to_string()),
+    ]);
+    scoped.pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_with(options)
+        .await
+        .unwrap();
+    let restricted = send(
+        &scoped,
+        "POST",
+        &format!("{sources}/preview"),
+        &teacher,
+        json!({"wordlist_ids":[lists[0]],"refresh_ids":[],"revision":0}),
+    )
+    .await;
+    scoped.pool.close().await;
+    assert_eq!(restricted.0, 422, "{restricted:?}");
+    sqlx::query("DELETE FROM private_practice.grants WHERE run_id='teacher-private'")
+        .execute(&pool)
+        .await
+        .unwrap();
     let mut draft = json!({"wordlist_ids":lists,"refresh_ids":[],"revision":0});
     let preview = send(
         &state,

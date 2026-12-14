@@ -478,8 +478,8 @@ pub async fn list(
     let (p, s) = page(&query)?;
     let mut tx = begin(pool, auth, &[]).await?;
     let state = query.state.unwrap_or(LearningTaskState::Active);
-    let total: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM learning_tasks WHERE user_id=$1 AND state=$2 AND question_type <> ALL($3::text[]) AND ($4 OR generation_policy<>'mastery_v1') AND ($5 OR choice_policy IS DISTINCT FROM 'mixed_tiered_v1') AND ($6 OR follow_along_mode IS NULL) AND ($7 OR translation_mode IS NULL)")
+    let mut total: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM learning_tasks WHERE user_id=$1 AND state=$2 AND private_practice.readable(user_id,wordlist_ids) AND question_type <> ALL($3::text[]) AND ($4 OR generation_policy<>'mastery_v1') AND ($5 OR choice_policy IS DISTINCT FROM 'mixed_tiered_v1') AND ($6 OR follow_along_mode IS NULL) AND ($7 OR translation_mode IS NULL)")
             .bind(auth.subject)
             .bind(state)
             .bind(unsupported_types)
@@ -490,11 +490,18 @@ pub async fn list(
             .fetch_one(&mut *tx)
             .await
             .map_err(AppError::internal)?;
-    let ids:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM learning_tasks WHERE user_id=$1 AND state=$2 AND question_type <> ALL($5::text[]) AND ($6 OR generation_policy<>'mastery_v1') AND ($7 OR choice_policy IS DISTINCT FROM 'mixed_tiered_v1') AND ($8 OR follow_along_mode IS NULL) AND ($9 OR translation_mode IS NULL) ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4").bind(auth.subject).bind(state).bind(i64::from(s)).bind(i64::from(p-1)*i64::from(s)).bind(unsupported_types).bind(include_mastery).bind(include_configured).bind(include_follow_along).bind(include_translation).fetch_all(&mut *tx).await.map_err(AppError::internal)?;
+    let ids:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM learning_tasks WHERE user_id=$1 AND state=$2 AND private_practice.readable(user_id,wordlist_ids) AND question_type <> ALL($5::text[]) AND ($6 OR generation_policy<>'mastery_v1') AND ($7 OR choice_policy IS DISTINCT FROM 'mixed_tiered_v1') AND ($8 OR follow_along_mode IS NULL) AND ($9 OR translation_mode IS NULL) ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4").bind(auth.subject).bind(state).bind(i64::from(s)).bind(i64::from(p-1)*i64::from(s)).bind(unsupported_types).bind(include_mastery).bind(include_configured).bind(include_follow_along).bind(include_translation).fetch_all(&mut *tx).await.map_err(AppError::internal)?;
     tx.commit().await.map_err(AppError::internal)?;
     let mut items = vec![];
     for id in ids {
-        items.push(detail(pool, auth, id).await?);
+        // A grant may expire or be revoked between pagination and hydration.
+        match detail(pool, auth, id).await {
+            Ok(item) => items.push(item),
+            Err(error) if error.status_code() == axum::http::StatusCode::NOT_FOUND => {
+                total -= 1;
+            }
+            Err(error) => return Err(error),
+        }
     }
     Ok(LearningPlanPage {
         items,

@@ -64,6 +64,7 @@ pub struct NextEntryStates {
 pub async fn read(
     State(state): State<AppState>,
     auth: AdminAuth,
+    headers: axum::http::HeaderMap,
     ApiQuery(query): ApiQuery<EntryStatesQuery>,
 ) -> Result<Json<NextEntryStates>, AppError> {
     let access = permissions::load(&state, &auth).await?;
@@ -88,6 +89,7 @@ pub async fn read(
         }
         ids.push(id);
     }
+    super::practice_copy::require_scope(&state, &headers, auth.subject, &ids).await?;
     let mut tx = super::repository::read_snapshot(&state.pool).await?;
     // Match publication::read even for archived entries. A shared sentence
     // edit does not advance the entry revision. Never expose frozen IDs here.
