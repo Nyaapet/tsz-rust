@@ -44,9 +44,7 @@ async fn summarize_with_coverage(
     let access = sources_for_units(tx, auth, &t.wordlist_ids, &refs).await?;
     let plan_meta = meta(tx, t.id).await?;
     let mastery = plan_meta.generation_policy == mastery::MODE;
-    let replacements =
-        super::replacement_options(tx, t, c, plan_meta.choice_policy.as_deref(), rows, &access)
-            .await?;
+    let replacements = super::replacement_options(tx, t, c, &plan_meta, rows, &access).await?;
     let mut available = 0;
     // Only an active, unexpired run may lend its deletion grace to its own units.
     let time = now(tx).await?;
@@ -216,9 +214,7 @@ pub async fn detail(pool: &PgPool, auth: &AuthUser, id: Uuid) -> Result<Learning
         let rows = units(&mut tx, c.id).await?;
         let refs: Vec<_> = rows.iter().map(|u| &u.question).collect();
         let access = sources_for_units(&mut tx, auth, &lists, &refs).await?;
-        let replacements =
-            super::replacement_options(&mut tx, &t, c, m.choice_policy.as_deref(), &rows, &access)
-                .await?;
+        let replacements = super::replacement_options(&mut tx, &t, c, &m, &rows, &access).await?;
         let ids =
             if t.question_type.as_deref() == Some(crate::question_bank::learning::MULTI_SELECT) {
                 mastery::eligible_structured(&mut tx, c.id, day).await?

@@ -38,6 +38,10 @@ pub(super) enum Relation {
 }
 
 impl Reading {
+    pub(super) fn gloss(&self) -> &str {
+        &self.sense.gloss
+    }
+
     pub(super) fn recall_topics(&self) -> impl Iterator<Item = &str> {
         self.sense
             .topic_keys
@@ -156,7 +160,19 @@ impl Contrast {
         evidence: &Evidence,
         terms: &[String],
     ) -> Option<Reading> {
-        let (translations, glosses) = evidence.aligned_labels(row, terms)?;
+        self.unique_alignment(row, evidence, terms).ok().flatten()
+    }
+
+    /// An absent translation may be reviewed. Multiple matches are a hard veto.
+    pub(super) fn unique_alignment(
+        &self,
+        row: &QuestionCandidate,
+        evidence: &Evidence,
+        terms: &[String],
+    ) -> Result<Option<Reading>, &'static str> {
+        let Some((translations, glosses)) = evidence.aligned_labels(row, terms) else {
+            return Ok(None);
+        };
         let published: HashSet<_> = std::iter::once(&row.definition)
             .chain(terms)
             .flat_map(|text| atoms(text))
@@ -173,8 +189,11 @@ impl Contrast {
                 .any(|term| published.contains(&term) && translated.contains(&term))
                 || glosses.contains(&key_v1(&reading.sense.gloss))
         });
-        let matched_reading = matched.next()?;
-        matched.next().is_none().then_some(matched_reading)
+        let first = matched.next();
+        if matched.next().is_some() {
+            return Err("同一释义命中多个正式词典读法");
+        }
+        Ok(first)
     }
 
     pub(super) fn inventory(

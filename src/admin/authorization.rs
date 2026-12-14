@@ -240,6 +240,11 @@ pub const ROUTE_POLICIES: &[(&str, &str, RoutePolicy)] = &[
     ),
     (
         "POST",
+        "/lexicon-next/test-resources/multi-select-reviews",
+        RoutePolicy::All(&["words.access"]),
+    ),
+    (
+        "POST",
         "/lexicon-next/test-resources/practice",
         RoutePolicy::All(&["words.access", "words.create", "words.publish"]),
     ),

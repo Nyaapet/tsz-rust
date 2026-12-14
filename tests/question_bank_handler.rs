@@ -1,5 +1,7 @@
 mod account_deletion_support;
 mod learning_tasks_support;
+#[path = "question_bank_handler/private_reviews.rs"]
+mod private_reviews;
 #[path = "question_bank_handler/structured_context.rs"]
 mod structured_context;
 #[path = "question_bank_handler/structured_hints.rs"]

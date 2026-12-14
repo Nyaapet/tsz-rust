@@ -109,9 +109,7 @@ pub async fn start(
         let mut rows = units(&mut tx, c.id).await?;
         let refs: Vec<_> = rows.iter().map(|u| &u.question).collect();
         let mut access = sources_for_units(&mut tx, auth, &lists, &refs).await?;
-        let replacements =
-            super::replacement_options(&mut tx, &t, &c, m.choice_policy.as_deref(), &rows, &access)
-                .await?;
+        let replacements = super::replacement_options(&mut tx, &t, &c, &m, &rows, &access).await?;
         if !replacements.is_empty() {
             for (unit, candidate) in replacements {
                 sqlx::query("UPDATE learning_cycle_units SET prompt_snapshot=$2,answer_snapshot=$3,definition_id=$4,form_ids=$5,fingerprint=$6 WHERE id=$1")
