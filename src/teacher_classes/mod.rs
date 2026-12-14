@@ -11,7 +11,7 @@ mod sources;
 use crate::state::AppState;
 use axum::{
     Router,
-    routing::{delete, get, patch, post},
+    routing::{delete, get, post},
 };
 
 pub fn router() -> Router<AppState> {
@@ -57,14 +57,11 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/me/class-tasks/{id}/next", get(handler::next))
         .route("/api/v1/me/class-tasks/{id}/answers", post(handler::answer))
         .route(
-            "/api/v1/admin/campuses",
-            get(handler::admin_campuses).post(handler::add_campus),
-        )
-        .route("/api/v1/admin/campuses/{id}", patch(handler::edit_campus))
-        .route("/api/v1/teacher/campuses", get(handler::search_campuses))
-        .route(
             "/api/v1/teacher/classes",
             get(handler::classes).post(handler::create_class),
         )
-        .route("/api/v1/teacher/classes/{id}", get(handler::class_detail))
+        .route(
+            "/api/v1/teacher/classes/{id}",
+            get(handler::class_detail).patch(handler::update_class_campus),
+        )
 }

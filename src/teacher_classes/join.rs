@@ -25,8 +25,8 @@ async fn resolve(state: &AppState, user: Uuid, raw: String, apply: bool) -> Resu
         .with_retry_after(60));
     }
     let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
-    let mut info:JoinInfo=sqlx::query_as("SELECT c.id class_id,c.name class_name,p.name campus_name,u.display_name teacher_name,'none'::text status
-        FROM teacher_classes c JOIN campuses p ON p.id=c.campus_id JOIN users u ON u.id=c.teacher_id
+    let mut info:JoinInfo=sqlx::query_as("SELECT c.id class_id,c.name class_name,c.campus_name,u.display_name teacher_name,'none'::text status
+        FROM teacher_classes c JOIN users u ON u.id=c.teacher_id
         JOIN teacher_profiles t ON t.user_id=c.teacher_id AND t.verified
         WHERE c.code=$1 AND c.teacher_id<>$2 AND u.status='active' AND NOT EXISTS
         (SELECT FROM account_deletion_requests d WHERE d.user_id=u.id AND d.status='pending' AND d.effective_at<=clock_timestamp())
@@ -58,8 +58,8 @@ pub(super) async fn apply(s: &AppState, user: Uuid, input: ClassCodeInput) -> Re
 pub(super) async fn mine(state: &AppState, user: Uuid) -> Result<JoinList> {
     student(state, user).await?;
     let items=sqlx::query_as::<_,JoinInfo>("SELECT class_id,class_name,campus_name,teacher_name,status FROM (
-        SELECT DISTINCT ON(m.class_id) m.class_id,c.name class_name,p.name campus_name,u.display_name teacher_name,m.status,m.created_at
-        FROM class_members m JOIN teacher_classes c ON c.id=m.class_id JOIN campuses p ON p.id=c.campus_id
+        SELECT DISTINCT ON(m.class_id) m.class_id,c.name class_name,c.campus_name,u.display_name teacher_name,m.status,m.created_at
+        FROM class_members m JOIN teacher_classes c ON c.id=m.class_id
         JOIN users u ON u.id=c.teacher_id WHERE m.student_id=$1 ORDER BY m.class_id,m.created_at DESC,m.id DESC) r ORDER BY created_at DESC")
         .bind(user).fetch_all(&state.pool).await.map_err(AppError::internal)?;
     Ok(JoinList {

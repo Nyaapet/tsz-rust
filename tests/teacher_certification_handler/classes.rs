@@ -1,160 +1,239 @@
 use super::*;
 
-const CAMPUSES: &str = "/api/v1/admin/campuses";
-const SEARCH: &str = "/api/v1/teacher/campuses";
 const CLASSES: &str = "/api/v1/teacher/classes";
 
 #[sqlx::test]
-async fn directory_lifecycle_and_class_ownership(pool: PgPool) {
+async fn campus_text_belongs_to_one_class(pool: PgPool) {
     let state = AppState::for_test(pool.clone());
-    let root = state
-        .admin_token_manager
-        .generate(admin(&pool, AdminRole::SuperAdmin).await, "super_admin")
-        .unwrap();
-    let staff = state
-        .admin_token_manager
-        .generate(admin(&pool, AdminRole::Admin).await, "admin")
-        .unwrap();
     let owner = user(&pool).await;
     let other = user(&pool).await;
+    let student = user(&pool).await;
+    sqlx::query("INSERT INTO teacher_profiles(user_id,verified) VALUES($1,true),($2,true)")
+        .bind(owner)
+        .bind(other)
+        .execute(&pool)
+        .await
+        .unwrap();
     let teacher = state.token_manager.generate(owner, "student").unwrap();
     let colleague = state.token_manager.generate(other, "student").unwrap();
-    let input = json!({"name":" North 校区 "});
-    assert_eq!(
-        send(&state, "POST", CAMPUSES, &staff, input.clone())
-            .await
-            .0,
-        403
-    );
-    let (status, campus) = send(&state, "POST", CAMPUSES, &root, input).await;
-    assert_eq!(status, 201, "{campus}");
-    assert_eq!(campus["name"], "North 校区");
-    let path = format!("{CAMPUSES}/{}", campus["id"].as_str().unwrap());
-    assert_eq!(
-        send(
-            &state,
-            "POST",
-            CAMPUSES,
-            &root,
-            json!({"name":"north 校区"})
-        )
-        .await
-        .0,
-        409
-    );
-    for url in [SEARCH, CLASSES] {
-        assert_eq!(get(state.clone(), url, Some(teacher.clone())).await.0, 403);
+    let learner = state.token_manager.generate(student, "student").unwrap();
+
+    let (status, class) = send(
+        &state,
+        "POST",
+        CLASSES,
+        &teacher,
+        json!({"name":" A1 ", "campus_name":" North 校区 "}),
+    )
+    .await;
+    assert_eq!(status, 201, "{class}");
+    assert_eq!(class["name"], "A1");
+    assert_eq!(class["campus_name"], "North 校区");
+    assert!(class.get("campus_id").is_none());
+    let code = class["code"].as_str().unwrap();
+    let detail = format!("{CLASSES}/{}", class["id"].as_str().unwrap());
+    let lookup = format!("/api/v1/me/classes/lookup?code={code}");
+    let (status, same_name) = send(
+        &state,
+        "POST",
+        CLASSES,
+        &teacher,
+        json!({"name":"A2", "campus_name":"North 校区"}),
+    )
+    .await;
+    assert_eq!(status, 201, "{same_name}");
+    assert_eq!(same_name["campus_name"], "North 校区");
+
+    for input in [
+        json!({"name":"A3"}),
+        json!({"name":"A4", "campus_name":"   "}),
+    ] {
+        let (status, empty) = send(&state, "POST", CLASSES, &teacher, input).await;
+        assert_eq!(status, 201, "{empty}");
+        assert_eq!(empty.get("campus_name"), Some(&Value::Null));
     }
-    for id in [owner, other] {
-        sqlx::query("INSERT INTO teacher_profiles(user_id,verified) VALUES ($1,true)")
-            .bind(id)
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO user_roles(user_id,role) VALUES ($1,'teacher')")
-            .bind(id)
-            .execute(&pool)
-            .await
-            .unwrap();
-    }
-    assert_eq!(
-        get(
-            state.clone(),
-            &format!("{SEARCH}?q=ort"),
-            Some(teacher.clone())
-        )
-        .await
-        .1["items"][0],
-        campus
-    );
-    for name in ["  ".to_owned(), "班".repeat(51)] {
+
+    for (token, status) in [(&colleague, 404), (&learner, 403)] {
         assert_eq!(
             send(
                 &state,
-                "POST",
-                CLASSES,
-                &teacher,
-                json!({"campus_id":campus["id"],"name":name})
+                "PATCH",
+                &detail,
+                token,
+                json!({"campus_name":"南校区"})
             )
             .await
             .0,
-            422
+            status
         );
     }
-    let create = json!({"campus_id":campus["id"],"name":"春季 A1"});
-    let (status, class) = send(&state, "POST", CLASSES, &teacher, create.clone()).await;
-    assert_eq!(status, 201, "{class}");
-    let code = class["code"].as_str().unwrap();
-    assert_eq!(code.len(), 6);
-    let detail = format!("{CLASSES}/{}", class["id"].as_str().unwrap());
-    for q in ["a1", "NORTH", &code.to_lowercase()] {
+    assert_eq!(
+        send(
+            &state,
+            "PATCH",
+            &detail,
+            &teacher,
+            json!({"campus_name":"界".repeat(51)})
+        )
+        .await
+        .0,
+        422
+    );
+    assert_eq!(
+        send(&state, "PATCH", &detail, &teacher, json!({})).await.0,
+        422
+    );
+    assert_eq!(
+        get(state.clone(), &lookup, Some(learner.clone())).await.1["campus_name"],
+        "North 校区"
+    );
+
+    let (status, edited) = send(
+        &state,
+        "PATCH",
+        &detail,
+        &teacher,
+        json!({"campus_name":" South 校区 "}),
+    )
+    .await;
+    assert_eq!(status, 200, "{edited}");
+    assert_eq!(edited["campus_name"], "South 校区");
+    assert_eq!(edited["code"], code);
+    for (query, total) in [("SOUTH", 1), ("north", 1), ("%25", 0), (code, 1)] {
         assert_eq!(
             get(
                 state.clone(),
-                &format!("{CLASSES}?q={q}"),
+                &format!("{CLASSES}?q={query}"),
                 Some(teacher.clone())
             )
             .await
-            .1["items"][0],
-            class
+            .1["total"],
+            total
         );
     }
     assert_eq!(
+        get(state.clone(), &lookup, Some(learner.clone())).await.1["campus_name"],
+        "South 校区"
+    );
+
+    assert_eq!(
+        send(
+            &state,
+            "PATCH",
+            &detail,
+            &teacher,
+            json!({"campus_name":null})
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        get(state.clone(), &detail, Some(teacher.clone()))
+            .await
+            .1
+            .get("campus_name"),
+        Some(&Value::Null)
+    );
+    assert_eq!(
+        get(state.clone(), &lookup, Some(learner))
+            .await
+            .1
+            .get("campus_name"),
+        Some(&Value::Null)
+    );
+    assert_eq!(
         get(
             state.clone(),
-            &format!("{CLASSES}?q=%25"),
+            "/api/v1/teacher/campuses",
             Some(teacher.clone())
         )
         .await
-        .1["total"],
-        0
-    );
-    assert_eq!(
-        get(state.clone(), CLASSES, Some(colleague.clone())).await.1["total"],
-        0
-    );
-    assert_eq!(get(state.clone(), &detail, Some(colleague)).await.0, 404);
-    assert_eq!(
-        send(&state, "PATCH", &path, &root, json!({"name":"南校区"}))
-            .await
-            .0,
-        200
-    );
-    assert_eq!(
-        send(&state, "PATCH", &path, &root, json!({"enabled":false}))
-            .await
-            .0,
-        200
-    );
-    assert_eq!(
-        get(state.clone(), SEARCH, Some(teacher.clone())).await.1["total"],
-        0
-    );
-    assert_eq!(
-        get(state.clone(), CAMPUSES, Some(root.clone())).await.1["items"][0]["enabled"],
-        false
-    );
-    assert_eq!(send(&state, "POST", CLASSES, &teacher, create).await.0, 409);
-    assert_eq!(
-        get(state.clone(), &detail, Some(teacher.clone())).await.1["campus_name"],
-        "南校区"
-    );
-    assert_eq!(
-        send(&state, "PATCH", &path, &root, json!({"enabled":true}))
-            .await
-            .0,
-        200
-    );
-    assert_eq!(
-        get(state.clone(), SEARCH, Some(teacher.clone())).await.1["total"],
-        1
+        .0,
+        404
     );
     sqlx::query("UPDATE teacher_profiles SET verified=false WHERE user_id=$1")
         .bind(owner)
         .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(get(state, &detail, Some(teacher)).await.0, 403);
+    assert_eq!(
+        send(
+            &state,
+            "PATCH",
+            &detail,
+            &teacher,
+            json!({"campus_name":"北校区"})
+        )
+        .await
+        .0,
+        403
+    );
+}
+
+#[sqlx::test]
+async fn campus_migration_preserves_disabled_names_and_members(pool: PgPool) {
+    use sqlx::Acquire as _;
+
+    const UP: &str = include_str!("../../migrations/20261214030000_class_campus_name.up.sql");
+    const DOWN: &str = include_str!("../../migrations/20261214030000_class_campus_name.down.sql");
+
+    let owner = user(&pool).await;
+    let student = user(&pool).await;
+    let class = Uuid::now_v7();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(DOWN).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO campuses(id,name,enabled) VALUES ($1,'已停用校区',false)")
+        .bind(class)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO teacher_classes(id,teacher_id,campus_id,name,code) VALUES ($1,$2,$1,'旧班','ABC123')")
+        .bind(class)
+        .bind(owner)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO class_members(id,class_id,student_id,status,joined_at) VALUES(gen_random_uuid(),$1,$2,'approved',now())")
+        .bind(class)
+        .bind(student)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+
+    for _ in 0..2 {
+        sqlx::raw_sql(UP).execute(&mut *tx).await.unwrap();
+        let data: (Uuid, String, String, i64) = sqlx::query_as(
+            "SELECT id, code, campus_name, member_count FROM teacher_class_counts WHERE id=$1",
+        )
+        .bind(class)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(data, (class, "ABC123".into(), "已停用校区".into(), 1));
+        sqlx::raw_sql(DOWN).execute(&mut *tx).await.unwrap();
+    }
+    sqlx::raw_sql(UP).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE teacher_classes SET campus_name=NULL WHERE id=$1")
+        .bind(class)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let mut savepoint = tx.begin().await.unwrap();
+    let error = sqlx::raw_sql(DOWN)
+        .execute(&mut *savepoint)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("after teachers have saved them"));
+    savepoint.rollback().await.unwrap();
+    let preserved: (Option<String>, i64) =
+        sqlx::query_as("SELECT campus_name, member_count FROM teacher_class_counts WHERE id=$1")
+            .bind(class)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(preserved, (None, 1));
+    tx.rollback().await.unwrap();
 }
 
 #[sqlx::test]
@@ -174,12 +253,6 @@ async fn teaching_lifecycle(pool: PgPool) {
     let peer = state.token_manager.generate(second, "student").unwrap();
     let learner = state.token_manager.generate(student, "student").unwrap();
     sqlx::query("INSERT INTO student_profiles(user_id,cefr_level,english_variant) VALUES ($1,'A1','BrE'),($2,'B2','AmE')").bind(student).bind(second).execute(&pool).await.unwrap();
-    let campus: Uuid = sqlx::query_scalar(
-        "INSERT INTO campuses(id,name) VALUES(gen_random_uuid(),'教学实验') RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
     let mut classes = Vec::new();
     let mut members = Vec::new();
     let mut codes = Vec::new();
@@ -190,7 +263,7 @@ async fn teaching_lifecycle(pool: PgPool) {
             "POST",
             CLASSES,
             &teacher,
-            json!({"name":name,"campus_id":campus}),
+            json!({"name":name,"campus_name":"教学实验"}),
         )
         .await;
         let id = class["id"].as_str().unwrap();
@@ -575,12 +648,7 @@ async fn shared_senses_and_revised_grants(pool: PgPool) {
         .await
         .unwrap();
     let id = Uuid::now_v7();
-    sqlx::query("INSERT INTO campuses(id,name) VALUES($1,'南')")
-        .bind(id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO teacher_classes(id,name,code,teacher_id,campus_id) VALUES($1,'初一','ACX345',$2,$1)").bind(id).bind(owner).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO teacher_classes(id,name,code,teacher_id,campus_name) VALUES($1,'初一','ACX345',$2,'南')").bind(id).bind(owner).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO class_members(id,student_id,class_id,status,joined_at) VALUES(gen_random_uuid(),$1,$3,'approved',now()),(gen_random_uuid(),$2,$3,'approved',now())").bind(learner).bind(peer).bind(id).execute(&pool).await.unwrap();
     let entry = crate::wordlists_support::next::entry(&pool, "apple").await;
     let a = Uuid::now_v7();
@@ -720,12 +788,7 @@ async fn publication_grants_do_not_follow_privacy_or_roster_changes(pool: PgPool
         .await
         .unwrap();
     sqlx::query("INSERT INTO student_profiles(user_id,cefr_level,english_variant) VALUES($1,'A1','BrE'),($2,'B2','AmE')").bind(learner).bind(late).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO campuses(id,name) VALUES($1,'北校')")
-        .bind(id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO teacher_classes(id,name,code,teacher_id,campus_id) VALUES($1,'四班','CLASS4',$2,$1)").bind(id).bind(owner).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO teacher_classes(id,name,code,teacher_id,campus_name) VALUES($1,'四班','CLASS4',$2,'北校')").bind(id).bind(owner).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO class_members(id,student_id,class_id,status,joined_at) VALUES(gen_random_uuid(),$1,$2,'approved',now())").bind(learner).bind(id).execute(&pool).await.unwrap();
     let list = Uuid::now_v7();
     sqlx::query("INSERT INTO wordlists(id,name,owner_user_id,create_key,create_hash) VALUES($1,'个人草稿',$2,$1,'hash')").bind(list).bind(late).execute(&pool).await.unwrap();
@@ -849,12 +912,6 @@ async fn teacher_write_locks_the_account_before_certification(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let id = Uuid::now_v7();
-    sqlx::query("INSERT INTO campuses(id,name) VALUES ($1,'北校')")
-        .bind(id)
-        .execute(&pool)
-        .await
-        .unwrap();
     // Pause revocation immediately after it obtains the account lock. The creator must
     // block on that row without holding the certification lock needed by revocation.
     let mut revoke = pool.begin().await.unwrap();
@@ -864,14 +921,7 @@ async fn teacher_write_locks_the_account_before_certification(pool: PgPool) {
         .await
         .unwrap();
     let writer = tokio::spawn(async move {
-        send(
-            &state,
-            "POST",
-            CLASSES,
-            &token,
-            json!({"name":"一班","campus_id":id}),
-        )
-        .await
+        send(&state, "POST", CLASSES, &token, json!({"name":"一班"})).await
     });
     tokio::time::timeout(std::time::Duration::from_secs(5),async{
         loop{
