@@ -110,19 +110,32 @@ impl WorkView {
     }
 }
 
+pub(super) enum WorkScope<'a> {
+    Mine,
+    One(Uuid),
+    // The class view must sort by live status and progress before pagination.
+    Class { member: Uuid, ids: &'a [Uuid] },
+}
+
 // Page before joining the coverage and source aggregates. No per-task round trips.
-async fn load(
+pub(super) async fn load(
     tx: &mut Tx<'_>,
     user: Uuid,
-    work: Option<Uuid>,
+    scope: WorkScope<'_>,
     term: &str,
     limit: i64,
     offset: i64,
 ) -> Result<Vec<ClassWork>> {
+    let (work, member, ids) = match scope {
+        WorkScope::Mine => (None, None, None),
+        WorkScope::One(id) => (Some(id), None, None),
+        WorkScope::Class { member, ids } => (None, Some(member), Some(ids)),
+    };
     let day = today(tx).await?;
     let rows:Vec<WorkView>=sqlx::query_as("WITH page AS MATERIALIZED (
         SELECT w.* FROM class_works w JOIN class_tasks filter_task ON filter_task.id=w.task_id
         WHERE w.student_id=$1 AND ($2::uuid IS NULL OR w.id=$2) AND strpos(lower(filter_task.name),lower($5))>0
+        AND ($6::uuid[] IS NULL OR w.id=ANY($6))
         AND ($2 IS NOT NULL OR w.closed_progress IS NOT NULL OR EXISTS(SELECT FROM class_sources s WHERE s.task_id=w.task_id)
               OR EXISTS(SELECT FROM class_answers a WHERE a.work_id=w.id))
         ORDER BY w.created_at DESC,w.id DESC LIMIT $3 OFFSET $4)
@@ -131,7 +144,7 @@ async fn load(
             AND p.verified AND u.status='active' AND NOT EXISTS(SELECT FROM account_deletion_requests d WHERE d.user_id=u.id
                 AND d.status='pending' AND d.effective_at<=clock_timestamp())) active,
         ARRAY(SELECT c.name FROM class_recipients r JOIN class_members m ON m.id=r.member_id JOIN teacher_classes c ON c.id=r.class_id
-            WHERE r.work_id=w.id AND m.status='approved' ORDER BY c.name,c.id) class_names,
+            WHERE r.work_id=w.id AND m.status='approved' AND ($7::uuid IS NULL OR m.id=$7) ORDER BY c.name,c.id) class_names,
         v.total,v.answered,v.correct,v.today_answered,src.*,
         EXISTS(SELECT FROM class_available_goals g WHERE g.work_id=w.id AND NOT EXISTS(
             SELECT FROM class_answers a WHERE a.work_id=w.id AND a.goal_id=g.goal_id)) AS can_continue
@@ -139,12 +152,12 @@ async fn load(
         CROSS JOIN LATERAL (SELECT count(*) source_count,COALESCE(bool_or(NOT allowed),false) blocked,
             COALESCE(array_agg(name ORDER BY position) FILTER(WHERE allowed),ARRAY[]::text[]) wordlists
             FROM class_work_sources s WHERE s.work_id=w.id) src ORDER BY w.created_at DESC,w.id DESC")
-        .bind(user).bind(work).bind(limit).bind(offset).bind(term).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
+        .bind(user).bind(work).bind(limit).bind(offset).bind(term).bind(ids).bind(member).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
     Ok(rows.into_iter().map(|r| r.project(day)).collect())
 }
 
 async fn view(tx: &mut Tx<'_>, user: Uuid, id: Uuid) -> Result<ClassWork> {
-    load(tx, user, Some(id), "", 1, 0)
+    load(tx, user, WorkScope::One(id), "", 1, 0)
         .await?
         .pop()
         .ok_or_else(missing)
@@ -175,7 +188,7 @@ pub(super) async fn work(
         AND (w.closed_progress IS NOT NULL OR EXISTS(SELECT FROM class_sources s WHERE s.task_id=w.task_id)
               OR EXISTS(SELECT FROM class_answers a WHERE a.work_id=w.id))")
         .bind(auth.subject).bind(term).fetch_one(&mut *tx).await.map_err(AppError::internal)?;
-    let items = load(&mut tx, auth.subject, None, term, limit, offset).await?;
+    let items = load(&mut tx, auth.subject, WorkScope::Mine, term, limit, offset).await?;
     tx.commit().await.map_err(AppError::internal)?;
     Ok(ClassWorks { items, total })
 }

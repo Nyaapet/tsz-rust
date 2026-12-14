@@ -214,6 +214,18 @@ POST 的游标随查询与草稿范围绑定，切换范围后从首页重新查
 - `GET /me/class-tasks` 按页读取学生个人执行记录，`GET /me/class-tasks/{id}/next` 按现有授权获取下一题，`POST /me/class-tasks/{id}/answers` 提交题目 ID、答案和唯一请求键。每日沿用北京时间 04:00 边界。跨班重复接收只生成一份执行记录，最后一条来源失效时停止作答。
 - 本批新增 `20261214020000` 迁移，依赖首期班级表。有班级申请或任务后拒绝 down。先发布 API，前端恢复时保留已有任务与作答表。不能用旧二进制直接重启已升级的库。
 
+### 学生班级详情与退班
+
+本组路径均以 `/api/v1` 为前缀。读取前核对学生资格、学习设置和本次获批记录，未加入和不存在的班级都返回 404。响应禁止缓存。任务、词表和成员列表接受 `q`、`page`、`page_size`，返回筛选后的 `total`，页签总数取班级详情。
+
+- `GET /me/classes/joined` 返回全部在班记录。`GET /me/classes/{class_id}` 返回单班及本次 `membership_id`。教师资格或账号暂停时 `active=false`，隐藏班级码、校区、教师名和计数，子资源返回 404，保留退班入口。
+- `GET /me/classes/{class_id}/tasks` 和 `…/tasks/{task_id}` 返回目标班级内的作业，包含仍启用的固定任务。仅关联本次收到的执行记录，未分配时 `work` 和 `daily_count` 均为 null。列表按状态、主进度、发布时间和 ID 排序后分页。只读详情不取题，练习继续使用 `work.id`。
+- `GET /me/classes/{class_id}/wordlists` 和 `…/wordlists/{wordlist_id}` 读取固定任务授权版本与本人覆盖情况。`interaction` 可为 `none`、`own`、`platform` 或 `public`，互动仍走原词表接口。来源失效时只返回占位，已移除的来源返回 404。
+- `GET /me/classes/{class_id}/members` 按 `sort=progress|accuracy` 对全班固定任务排名，默认按进度。比例使用 0 至 100 整数，无分母时为 null。并列名次和 `my_page` 均基于筛选前的全班顺序。
+- `POST /me/classes/{class_id}/leave` 提交 `membership_id`，成功及同次重试返回 204，旧请求不能结束新入班记录。最后一条授权结束后保留学习历史，其他班仍授权的执行记录可继续。
+
+本次无迁移，原有教师、申请及个人练习接口保持兼容。先发布 API，再启用配套 Web。回退 API 前先回退 Web。主记录见前端仓库 `docs/features/teacher-classes/student-detail-design.md`。
+
 ## 2026-09-28：第五批教师认证与身份
 
 本批是同账号新增教师身份，学生身份与既有数据保留，不创建第二个账号。浏览器按用户 ID 保存工作台偏好，不修改 JWT、refresh 或用户全局 `last_active_role`；该偏好不授予任何权限。撤销以数据库资格为准，不等 access token 过期。前端在重新核验、聚焦或进入教师路由时发现撤销后回到学生工作台；离线页面不保证即时变化。
