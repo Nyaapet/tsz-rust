@@ -1516,3 +1516,7 @@ async fn notification_localization_is_a_read_time_view_and_read_retries_do_not_r
     let stored: (String, String, i64) = sqlx::query_as("SELECT kind,reason,(SELECT count(*) FROM user_notifications WHERE user_id=$2) FROM user_notifications WHERE id=$1").bind(target).bind(owner).fetch_one(&pool).await.unwrap();
     assert_eq!(stored, ("wordlist_deleted".into(), reason.into(), 6));
 }
+
+#[path = "teacher_certification_handler/classes.rs"]
+mod classes;
+mod wordlists_support;

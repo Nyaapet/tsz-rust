@@ -30,6 +30,7 @@ pub mod session;
 pub mod speech;
 pub mod state;
 pub mod teacher_certification;
+pub mod teacher_classes;
 pub mod test_resources;
 pub mod user;
 pub mod wordlists;
@@ -112,6 +113,7 @@ pub fn router(state: AppState) -> Router {
         .merge(question_bank::handler::router())
         .merge(learning_memory::handler::router())
         .merge(avatar::router())
+        .merge(teacher_classes::router())
         .merge(teacher_certification::router())
         .nest(admin::ADMIN_MOUNT, admin::router(state.clone()))
         .nest(

@@ -168,6 +168,32 @@ pub(crate) async fn record_answer(
     answer_id: Uuid,
     access: &SourceAccess,
 ) -> Result<(), AppError> {
+    record_spelling(
+        tx,
+        user,
+        question,
+        answer_id,
+        access,
+        SpellingSource::Personal(run),
+    )
+    .await
+}
+
+pub(crate) enum SpellingSource<'a> {
+    Personal(&'a RunRow),
+    Classroom(LearningContext),
+}
+
+/// Both sources have a unique persisted first answer. A class must separately prove
+/// the learner can access the source outside the class before recording a memory.
+pub(crate) async fn record_spelling(
+    tx: &mut Tx<'_>,
+    user: Uuid,
+    question: &QuestionRow,
+    answer_id: Uuid,
+    access: &SourceAccess,
+    source: SpellingSource<'_>,
+) -> Result<(), AppError> {
     if question
         .entry_id
         .as_ref()
@@ -197,14 +223,39 @@ pub(crate) async fn record_answer(
     if seen {
         return Ok(());
     }
-    let (correct, at): (bool, DateTime<Utc>) = sqlx::query_as(
-        "SELECT is_correct,accepted_at FROM learning_answers WHERE id=$1 AND question_id=$2",
-    )
-    .bind(answer_id)
-    .bind(question.id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(AppError::internal)?;
+    let (context, generation, grading, sql) = match source {
+        SpellingSource::Personal(run) => {
+            let versions = if run.generation_version
+                == crate::learning_tasks::question::WORDLIST_GENERATION_VERSION
+            {
+                (GENERATION_VERSION, GRADING_VERSION)
+            } else {
+                (
+                    run.generation_version.as_str(),
+                    run.grading_version.as_str(),
+                )
+            };
+            (
+                serde_json::from_value(run.settings_snapshot.clone())
+                    .map_err(AppError::internal)?,
+                versions.0,
+                versions.1,
+                "SELECT is_correct,accepted_at FROM learning_answers WHERE id=$1 AND question_id=$2",
+            )
+        }
+        SpellingSource::Classroom(context) => (
+            context,
+            GENERATION_VERSION,
+            GRADING_VERSION,
+            "SELECT correct,accepted_at FROM class_answers WHERE id=$1 AND goal_id=$2 AND question_type='spelling'",
+        ),
+    };
+    let (correct, at): (bool, DateTime<Utc>) = sqlx::query_as(sql)
+        .bind(answer_id)
+        .bind(question.id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
     let enabled_at: DateTime<Utc> =
         sqlx::query_scalar("SELECT enabled_at FROM learning_memory_enrollments WHERE user_id=$1")
             .bind(user)
@@ -214,28 +265,12 @@ pub(crate) async fn record_answer(
     if at < enabled_at {
         return Ok(());
     }
-    let context: LearningContext =
-        serde_json::from_value(run.settings_snapshot.clone()).map_err(AppError::internal)?;
     let prompt: LearningPrompt =
         serde_json::from_value(question.prompt_snapshot.clone()).map_err(AppError::internal)?;
     let answer: AnswerSnapshot =
         serde_json::from_value(question.answer_snapshot.clone()).map_err(AppError::internal)?;
-    let mut submitted_signature = signature(
-        question,
-        &context,
-        &prompt,
-        &answer,
-        if run.generation_version == crate::learning_tasks::question::WORDLIST_GENERATION_VERSION {
-            GENERATION_VERSION
-        } else {
-            &run.generation_version
-        },
-        if run.generation_version == crate::learning_tasks::question::WORDLIST_GENERATION_VERSION {
-            GRADING_VERSION
-        } else {
-            &run.grading_version
-        },
-    )?;
+    let mut submitted_signature =
+        signature(question, &context, &prompt, &answer, generation, grading)?;
     let canonical = current_candidate(question, &context, access)?;
     let current_signature = canonical
         .as_ref()

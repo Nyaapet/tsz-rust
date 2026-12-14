@@ -65,6 +65,7 @@ pub enum ErrorCode {
     PhoneUnbindForbidden,
     OtpRateLimited,
     OtpUnavailable,
+    ClassCodeRateLimited,
     LoginRateLimited,
     LoginUnavailable,
     CoinInvalidAmount,
@@ -168,7 +169,7 @@ pub struct ErrorDescriptor {
 }
 
 impl ErrorCode {
-    pub const ALL: [Self; 146] = [
+    pub const ALL: [Self; 147] = [
         Self::NotFound,
         Self::InvalidJson,
         Self::InvalidRequestBody,
@@ -222,6 +223,7 @@ impl ErrorCode {
         Self::PhoneUnbindForbidden,
         Self::OtpRateLimited,
         Self::OtpUnavailable,
+        Self::ClassCodeRateLimited,
         Self::LoginRateLimited,
         Self::LoginUnavailable,
         Self::CoinInvalidAmount,
@@ -583,6 +585,11 @@ impl ErrorCode {
                 "otp_unavailable",
                 "Verification service unavailable",
                 StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            Self::ClassCodeRateLimited => (
+                "class_code_rate_limited",
+                "Too many class code attempts",
+                StatusCode::TOO_MANY_REQUESTS,
             ),
             Self::LoginRateLimited => (
                 "login_rate_limited",

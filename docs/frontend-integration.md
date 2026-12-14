@@ -192,6 +192,27 @@ POST 的游标随查询与草稿范围绑定，切换范围后从首页重新查
 
 配套管理端先同步本仓 OpenAPI，再按后端 → Admin 顺序发布。旧管理端可以读取新增字段并继续发送无颜色的请求；新管理端若先连接旧后端，携带 `color` 的写入会因严格请求 DTO 被拒绝。已运行的旧后端查询可忽略新增列，但旧二进制重启时 SQLx migrator 会因缺少已应用的迁移版本而拒绝启动，不可直接回退旧制品。回退自定义色约束会将现有 HEX 颜色改为 `default`，也不是无损回退。
 
+## 教师班级与校区
+
+路径前缀为 `/api/v1`。列表支持 `q`、`page`、`page_size`，默认第 1 页、每页 20 条，最多 100 条，响应为 `{items, total}`。
+
+- 超级管理员使用 `GET|POST /admin/campuses` 查询或新增校区，使用 `PATCH /admin/campuses/{id}` 修改 `name` 或 `enabled`。新增默认启用。重名返回 409。
+- 已认证教师使用 `GET /teacher/campuses` 搜索启用校区。使用 `POST /teacher/classes` 提交 `name` 和选定的 `campus_id`，成功返回 201 和班级详情。名称去两端空白后限 1 到 50 字。校区不可用返回 409，需重新选择。
+- `GET /teacher/classes` 按名称、班级码或校区名称搜索本人班级。`GET /teacher/classes/{id}` 读取本人班级，其他教师的班级返回 404。校区改名同步到已有班级，停用只限制新建。
+
+后端新增接口和表，旧端可继续使用。新端依赖新接口。已写入校区或班级时禁止回退迁移，旧二进制因缺少迁移版本不能直接重启。优先回退前端并保留数据库及兼容 API。
+
+### 班级学习与教学任务
+
+所有路径同样以 `/api/v1` 为前缀，具体字段见本仓 OpenAPI。教师端只读写本人班级，学生侧使用绑定手机号的学生身份。成员 ID 标识一次申请及其获批后的在班期间。教师不能查询学生个人任务。
+
+- `GET /me/classes/lookup?code=…` 核对班级，`POST /me/classes/applications` 显式提交，`GET /me/classes` 查看各班最近状态。查码和提交共用每账号每分钟 20 次限制。待审及在班期间重试返回现状。
+- `GET /teacher/classes/{id}/applications`、`POST /teacher/classes/{id}/applications/{request_id}` 查询和审批，`GET /teacher/classes/{id}/members` 支持姓名搜索和 progress、accuracy、answered、joined 排序。成员路径支持 DELETE 移出和 GET 查看班内学习，传 `task_id` 限定另发作业。
+- `GET /teacher/classes/{id}/wordlists` 读取固定长期学习范围，追加 `/{wordlist_id}` 查看班内汇总。向 `/wordlists/preview` 提交完整所选 ID、需同步的 ID 和当前版本，确认后 PUT 到原词表集合。空集合暂停固定任务。本人可分享私密草稿只在本任务授权范围内可练，不能借班级访问作者备注。
+- `GET /teacher/tasks` 和 `GET /teacher/tasks/{id}` 支持 `class_id`。另发作业按 `POST /teacher/tasks/preview` → `POST /teacher/tasks` 发布，包含每日或长期、拼写或混合、目标班级和 1 至 5 份来源。预览后保存操作必须附带预览指纹及唯一请求键。409 版本变化应重新加载，网络不确定时按原键原请求重试。
+- `GET /me/class-tasks` 按页读取学生个人执行记录，`GET /me/class-tasks/{id}/next` 按现有授权获取下一题，`POST /me/class-tasks/{id}/answers` 提交题目 ID、答案和唯一请求键。每日沿用北京时间 04:00 边界。跨班重复接收只生成一份执行记录，最后一条来源失效时停止作答。
+- 本批新增 `20261214020000` 迁移，依赖首期班级表。有班级申请或任务后拒绝 down。先发布 API，前端恢复时保留已有任务与作答表。不能用旧二进制直接重启已升级的库。
+
 ## 2026-09-28：第五批教师认证与身份
 
 本批是同账号新增教师身份，学生身份与既有数据保留，不创建第二个账号。浏览器按用户 ID 保存工作台偏好，不修改 JWT、refresh 或用户全局 `last_active_role`；该偏好不授予任何权限。撤销以数据库资格为准，不等 access token 过期。前端在重新核验、聚焦或进入教师路由时发现撤销后回到学生工作台；离线页面不保证即时变化。

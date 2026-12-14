@@ -1,0 +1,753 @@
+use super::*;
+
+const CAMPUSES: &str = "/api/v1/admin/campuses";
+const SEARCH: &str = "/api/v1/teacher/campuses";
+const CLASSES: &str = "/api/v1/teacher/classes";
+
+#[sqlx::test]
+async fn directory_lifecycle_and_class_ownership(pool: PgPool) {
+    let state = AppState::for_test(pool.clone());
+    let root = state
+        .admin_token_manager
+        .generate(admin(&pool, AdminRole::SuperAdmin).await, "super_admin")
+        .unwrap();
+    let staff = state
+        .admin_token_manager
+        .generate(admin(&pool, AdminRole::Admin).await, "admin")
+        .unwrap();
+    let owner = user(&pool).await;
+    let other = user(&pool).await;
+    let teacher = state.token_manager.generate(owner, "student").unwrap();
+    let colleague = state.token_manager.generate(other, "student").unwrap();
+    let input = json!({"name":" North 校区 "});
+    assert_eq!(
+        send(&state, "POST", CAMPUSES, &staff, input.clone())
+            .await
+            .0,
+        403
+    );
+    let (status, campus) = send(&state, "POST", CAMPUSES, &root, input).await;
+    assert_eq!(status, 201, "{campus}");
+    assert_eq!(campus["name"], "North 校区");
+    let path = format!("{CAMPUSES}/{}", campus["id"].as_str().unwrap());
+    assert_eq!(
+        send(
+            &state,
+            "POST",
+            CAMPUSES,
+            &root,
+            json!({"name":"north 校区"})
+        )
+        .await
+        .0,
+        409
+    );
+    for url in [SEARCH, CLASSES] {
+        assert_eq!(get(state.clone(), url, Some(teacher.clone())).await.0, 403);
+    }
+    for id in [owner, other] {
+        sqlx::query("INSERT INTO teacher_profiles(user_id,verified) VALUES ($1,true)")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO user_roles(user_id,role) VALUES ($1,'teacher')")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        get(
+            state.clone(),
+            &format!("{SEARCH}?q=ort"),
+            Some(teacher.clone())
+        )
+        .await
+        .1["items"][0],
+        campus
+    );
+    for name in ["  ".to_owned(), "班".repeat(51)] {
+        assert_eq!(
+            send(
+                &state,
+                "POST",
+                CLASSES,
+                &teacher,
+                json!({"campus_id":campus["id"],"name":name})
+            )
+            .await
+            .0,
+            422
+        );
+    }
+    let create = json!({"campus_id":campus["id"],"name":"春季 A1"});
+    let (status, class) = send(&state, "POST", CLASSES, &teacher, create.clone()).await;
+    assert_eq!(status, 201, "{class}");
+    let code = class["code"].as_str().unwrap();
+    assert_eq!(code.len(), 6);
+    let detail = format!("{CLASSES}/{}", class["id"].as_str().unwrap());
+    for q in ["a1", "NORTH", &code.to_lowercase()] {
+        assert_eq!(
+            get(
+                state.clone(),
+                &format!("{CLASSES}?q={q}"),
+                Some(teacher.clone())
+            )
+            .await
+            .1["items"][0],
+            class
+        );
+    }
+    assert_eq!(
+        get(
+            state.clone(),
+            &format!("{CLASSES}?q=%25"),
+            Some(teacher.clone())
+        )
+        .await
+        .1["total"],
+        0
+    );
+    assert_eq!(
+        get(state.clone(), CLASSES, Some(colleague.clone())).await.1["total"],
+        0
+    );
+    assert_eq!(get(state.clone(), &detail, Some(colleague)).await.0, 404);
+    assert_eq!(
+        send(&state, "PATCH", &path, &root, json!({"name":"南校区"}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        send(&state, "PATCH", &path, &root, json!({"enabled":false}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        get(state.clone(), SEARCH, Some(teacher.clone())).await.1["total"],
+        0
+    );
+    assert_eq!(
+        get(state.clone(), CAMPUSES, Some(root.clone())).await.1["items"][0]["enabled"],
+        false
+    );
+    assert_eq!(send(&state, "POST", CLASSES, &teacher, create).await.0, 409);
+    assert_eq!(
+        get(state.clone(), &detail, Some(teacher.clone())).await.1["campus_name"],
+        "南校区"
+    );
+    assert_eq!(
+        send(&state, "PATCH", &path, &root, json!({"enabled":true}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        get(state.clone(), SEARCH, Some(teacher.clone())).await.1["total"],
+        1
+    );
+    sqlx::query("UPDATE teacher_profiles SET verified=false WHERE user_id=$1")
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(get(state, &detail, Some(teacher)).await.0, 403);
+}
+
+#[sqlx::test]
+async fn teaching_lifecycle(pool: PgPool) {
+    let state = AppState::for_test(pool.clone());
+    let owner = user(&pool).await;
+    let student = user(&pool).await;
+    let second = user(&pool).await;
+    for id in [owner, second] {
+        sqlx::query("INSERT INTO teacher_profiles(user_id,verified) VALUES($1,true)")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let teacher = state.token_manager.generate(owner, "student").unwrap();
+    let peer = state.token_manager.generate(second, "student").unwrap();
+    let learner = state.token_manager.generate(student, "student").unwrap();
+    sqlx::query("INSERT INTO student_profiles(user_id,cefr_level,english_variant) VALUES ($1,'A1','BrE'),($2,'B2','AmE')").bind(student).bind(second).execute(&pool).await.unwrap();
+    let campus: Uuid = sqlx::query_scalar(
+        "INSERT INTO campuses(id,name) VALUES(gen_random_uuid(),'教学实验') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut classes = Vec::new();
+    let mut members = Vec::new();
+    let mut codes = Vec::new();
+    let apply = "/api/v1/me/classes/applications";
+    for name in ["甲班", "乙班"] {
+        let (_, class) = send(
+            &state,
+            "POST",
+            CLASSES,
+            &teacher,
+            json!({"name":name,"campus_id":campus}),
+        )
+        .await;
+        let id = class["id"].as_str().unwrap();
+        let code = class["code"].as_str().unwrap();
+        let (status, info) = get(
+            state.clone(),
+            &format!("/api/v1/me/classes/lookup?code={code}"),
+            Some(learner.clone()),
+        )
+        .await;
+        assert_eq!(status, 200, "{info}");
+        assert_eq!(info["status"], "none");
+        let body = json!({"code":code});
+        for _ in 0..2 {
+            assert_eq!(
+                send(&state, "POST", apply, &learner, body.clone()).await.1["status"],
+                "pending"
+            );
+        }
+        let path = format!("{CLASSES}/{id}/applications");
+        assert_eq!(get(state.clone(), &path, Some(peer.clone())).await.0, 404);
+        let requests = get(state.clone(), &path, Some(teacher.clone())).await.1;
+        assert_eq!(requests["total"], 1, "{requests}");
+        let request = requests["items"][0]["id"].as_str().unwrap();
+        let decision = format!("{path}/{request}");
+        let approve = || send(&state, "POST", &decision, &teacher, json!({"approve":true}));
+        let (a, b) = tokio::join!(approve(), approve());
+        assert_eq!((a.0.as_u16(), b.0.as_u16()), (204, 204), "{a:?} {b:?}");
+        assert_eq!(
+            send(
+                &state,
+                "POST",
+                &decision,
+                &teacher,
+                json!({"approve":false})
+            )
+            .await
+            .0,
+            409
+        );
+        let roster = get(
+            state.clone(),
+            &format!("{CLASSES}/{id}/members?sort=joined"),
+            Some(teacher.clone()),
+        )
+        .await
+        .1;
+        assert_eq!(roster["total"], 1, "{roster}");
+        members.push(roster["items"][0]["id"].as_str().unwrap().to_owned());
+        classes.push(id.to_owned());
+        codes.push(code.to_owned());
+    }
+    let mut lists = Vec::new();
+    for word in [
+        "red", "blue", "green", "black", "white", "orange", "yellow", "purple",
+    ] {
+        let id = Uuid::now_v7();
+        sqlx::query("INSERT INTO wordlists(id,owner_user_id,name,create_key,create_hash) VALUES($1,$2,$3,$1,'hash')").bind(id).bind(owner).bind(word).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,custom_word,position) VALUES($1,gen_random_uuid(),$2,0)").bind(id).bind(json!({"word":word,"definition":"颜色"})).execute(&pool).await.unwrap();
+        lists.push(id);
+    }
+    let path = format!("{CLASSES}/{}", classes[0]);
+    let sources = format!("{path}/wordlists");
+    let mut draft = json!({"wordlist_ids":lists,"refresh_ids":[],"revision":0});
+    let preview = send(
+        &state,
+        "POST",
+        &format!("{sources}/preview"),
+        &teacher,
+        draft.clone(),
+    )
+    .await
+    .1;
+    assert_eq!(preview["min_questions"], 8, "{preview}");
+    draft["fingerprint"] = preview["fingerprint"].clone();
+    draft["idempotency_key"] = json!(Uuid::now_v7());
+    for _ in 0..2 {
+        let result = send(&state, "PUT", &sources, &teacher, draft.clone()).await;
+        assert_eq!(result.0, 204, "{result:?}");
+    }
+    let header = get(state.clone(), &path, Some(teacher.clone())).await.1;
+    assert_eq!(header["wordlist_count"], 8);
+    assert_eq!(header["task_count"], 1);
+    let works = "/api/v1/me/class-tasks";
+    let board = get(state.clone(), works, Some(learner.clone())).await.1;
+    assert_eq!(board["total"], 1, "{board}");
+    let work = board["items"][0]["id"].as_str().unwrap();
+    let exercise = format!("{works}/{work}/next");
+    let q = get(state.clone(), &exercise, Some(learner.clone())).await.1;
+    assert!(q["question"]["id"].is_string(), "{q}");
+    assert!(q["question"]["answer"].is_null());
+    assert_eq!(
+        get(state.clone(), &exercise, Some(peer.clone())).await.0,
+        404
+    );
+    let input = json!({"question_id":q["question"]["id"],"answer":"incorrect","idempotency_key":Uuid::now_v7()});
+    let answer_path = format!("{works}/{work}/answers");
+    for _ in 0..2 {
+        let a = send(&state, "POST", &answer_path, &learner, input.clone()).await;
+        assert_eq!(a.0, 200, "{a:?}");
+        assert_eq!(a.1["correct"], false);
+    }
+    let member = format!("{path}/members/{}", members[0]);
+    let report = get(state.clone(), &member, Some(teacher.clone())).await.1;
+    assert_eq!(report["member"]["progress"]["covered"], 1, "{report}");
+    assert_eq!(report["wordlists"].as_array().unwrap().len(), 8);
+    // The response for the last usable target can be lost just as other grants expire.
+    sqlx::query("UPDATE class_sources SET grant_generation=grant_generation+1 WHERE task_id=$1 AND wordlist_id<>$2")
+        .bind(classes[0].parse::<Uuid>().unwrap()).bind(lists[0]).execute(&pool).await.unwrap();
+    let paused = get(state.clone(), works, Some(learner.clone())).await.1;
+    assert_eq!(paused["items"][0]["status"], "paused", "{paused}");
+    assert_eq!(paused["items"][0]["progress"]["total"], 8);
+    assert_eq!(
+        send(&state, "POST", &answer_path, &learner, input.clone())
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        get(state.clone(), &exercise, Some(learner.clone())).await.1["question"],
+        Value::Null
+    );
+    let tasks = "/api/v1/teacher/tasks";
+    let mut job = json!({"name":"颜色作业","kind":"daily","question_type":"spelling","daily_count":1,"start_date":null,"end_date":null,"wordlist_ids":&lists[..2],"class_ids":classes});
+    let preview = send(
+        &state,
+        "POST",
+        &format!("{tasks}/preview"),
+        &teacher,
+        job.clone(),
+    )
+    .await
+    .1;
+    assert_eq!(preview["participating"], 1, "{preview}");
+    job["fingerprint"] = preview["fingerprint"].clone();
+    job["idempotency_key"] = json!(Uuid::now_v7());
+    let (status, published) = send(&state, "POST", tasks, &teacher, job.clone()).await;
+    assert_eq!(status, 201, "{published}");
+    assert_eq!(
+        send(&state, "POST", tasks, &teacher, job).await.1["id"],
+        published["id"]
+    );
+    let board = get(state.clone(), works, Some(learner.clone())).await.1;
+    assert_eq!(board["total"], 2, "{board}");
+    let daily = board["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["kind"] == "daily")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let daily_path = format!("{works}/{daily}/next");
+    let remove = send(&state, "DELETE", &member, &teacher, Value::Null).await;
+    assert_eq!(remove.0, 204, "{remove:?}");
+    assert_eq!(
+        get(state.clone(), &member, Some(teacher.clone())).await.0,
+        404
+    );
+    assert_eq!(
+        get(state.clone(), &exercise, Some(learner.clone())).await.1["work"]["status"],
+        "expired"
+    );
+    let late = send(&state, "POST", &answer_path, &learner, input).await;
+    assert_eq!(late.0, 409);
+    let q = get(state.clone(), &daily_path, Some(learner.clone()))
+        .await
+        .1;
+    assert_eq!(q["work"]["class_names"], json!(["乙班"]));
+    assert!(q["question"]["id"].is_string());
+    let prompt = q["question"]["id"].clone();
+    let answer = json!({"question_id":prompt,"answer":"red","idempotency_key":Uuid::now_v7()});
+    assert_eq!(
+        send(
+            &state,
+            "POST",
+            &format!("{works}/{daily}/answers"),
+            &learner,
+            answer
+        )
+        .await
+        .0,
+        200
+    );
+    let next = get(state.clone(), &daily_path, Some(learner.clone()))
+        .await
+        .1;
+    assert_eq!(next["work"]["today_answered"], 1);
+    assert!(next["question"].is_null());
+    // Simulate a new learning day. The second day only includes the one remaining target.
+    sqlx::query("UPDATE class_answers SET business_day=business_day-1 WHERE work_id=$1")
+        .bind(daily.parse::<Uuid>().unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let tail = get(state.clone(), &daily_path, Some(learner.clone()))
+        .await
+        .1;
+    assert_eq!(tail["work"]["today_total"], 1);
+    assert_eq!(tail["work"]["today_answered"], 0);
+    let tail_body = json!({"question_id":tail["question"]["id"],"answer":"blue","idempotency_key":Uuid::now_v7()});
+    let url = format!("{works}/{daily}/answers");
+    assert_eq!(send(&state, "POST", &url, &learner, tail_body).await.0, 200);
+    let task_url = format!(
+        "{tasks}/{}?class_id={}",
+        published["id"].as_str().unwrap(),
+        classes[1]
+    );
+    let report = get(state.clone(), &task_url, Some(teacher.clone())).await.1;
+    assert_eq!(report["task"]["completed"], 1, "{report}");
+    assert_eq!(report["task"]["today"], 100.0);
+    assert_eq!(report["task"]["average"], 100.0);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM class_progress_sources")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    sqlx::query("UPDATE class_task_reports SET created_at=created_at-interval '1 day'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let yesterday = get(state.clone(), &task_url, Some(teacher.clone())).await.1;
+    assert!(yesterday["task"]["today"].is_null());
+    assert_eq!(yesterday["task"]["average"], 100.0);
+    let path2 = format!("{CLASSES}/{}/members/{}", classes[1], members[1]);
+    assert_eq!(
+        send(&state, "DELETE", &path2, &teacher, Value::Null)
+            .await
+            .0,
+        204
+    );
+    assert_eq!(
+        get(state.clone(), &daily_path, Some(learner.clone()))
+            .await
+            .1["work"]["status"],
+        "expired"
+    );
+    assert_eq!(
+        send(&state, "POST", apply, &learner, json!({"code":codes[0]}))
+            .await
+            .1["status"],
+        "pending"
+    );
+    let frozen = get(state.clone(), &task_url, Some(teacher.clone())).await.1;
+    assert_eq!(frozen["task"]["completed"], 1);
+    assert_eq!(frozen["members"], json!([]));
+    let queue = format!("{path}/applications");
+    let request = get(state.clone(), &queue, Some(teacher.clone())).await.1["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(request, members[0]);
+    assert_eq!(
+        send(
+            &state,
+            "POST",
+            &format!("{queue}/{request}"),
+            &teacher,
+            json!({"approve":true})
+        )
+        .await
+        .0,
+        204
+    );
+    let board = get(state.clone(), works, Some(learner.clone())).await.1;
+    let live: Vec<_> = board["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["status"] == "ready")
+        .collect();
+    assert_eq!(live.len(), 1, "{board}");
+    assert_eq!(live[0]["progress"]["covered"], 0);
+    assert_eq!(live[0]["kind"], "fixed");
+    let revision = get(state.clone(), &sources, Some(teacher.clone())).await.1["revision"].clone();
+    let mut clear = json!({"revision":revision,"wordlist_ids":[],"refresh_ids":[]});
+    let proposal = send(
+        &state,
+        "POST",
+        &format!("{sources}/preview"),
+        &teacher,
+        clear.clone(),
+    )
+    .await
+    .1;
+    clear["idempotency_key"] = json!(Uuid::now_v7());
+    clear["fingerprint"] = proposal["fingerprint"].clone();
+    assert_eq!(send(&state, "PUT", &sources, &teacher, clear).await.0, 204);
+    let summary = get(state.clone(), &path, Some(teacher.clone())).await.1;
+    assert_eq!(summary["wordlist_count"], 0);
+    assert_eq!(summary["task_count"], 1);
+    let retired = get(state.clone(), &exercise, Some(learner.clone())).await.1;
+    assert_eq!(
+        retired["work"]["progress"]["covered"], 1,
+        "removed students keep their history"
+    );
+    assert_eq!(retired["work"]["progress"]["total"], 8);
+    assert_eq!(retired["work"]["wordlists"], json!([]));
+}
+
+#[sqlx::test]
+async fn shared_senses_and_revised_grants(pool: PgPool) {
+    let mut state = AppState::for_test(pool.clone());
+    state.learning_memory_enabled = true;
+    let owner = user(&pool).await;
+    let learner = user(&pool).await;
+    let peer = user(&pool).await;
+    let teacher = state.token_manager.generate(owner, "student").unwrap();
+    let student = state.token_manager.generate(learner, "student").unwrap();
+    sqlx::query("INSERT INTO teacher_profiles(user_id,verified) VALUES($1,true)")
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO student_profiles(user_id,cefr_level,english_variant) VALUES($1,'A1','BrE'),($2,'B2','AmE')").bind(learner).bind(peer).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO learning_memory_enrollments(user_id,enabled) VALUES($1,true)")
+        .bind(learner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let id = Uuid::now_v7();
+    sqlx::query("INSERT INTO campuses(id,name) VALUES($1,'南')")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO teacher_classes(id,name,code,teacher_id,campus_id) VALUES($1,'初一','ACX345',$2,$1)").bind(id).bind(owner).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO class_members(id,student_id,class_id,status,joined_at) VALUES(gen_random_uuid(),$1,$3,'approved',now()),(gen_random_uuid(),$2,$3,'approved',now())").bind(learner).bind(peer).bind(id).execute(&pool).await.unwrap();
+    let entry = crate::wordlists_support::next::entry(&pool, "apple").await;
+    let a = Uuid::now_v7();
+    let b = Uuid::now_v7();
+    for list in [a, b] {
+        sqlx::query("INSERT INTO wordlists(id,name,create_key,create_hash,owner_user_id,state) VALUES($1,'词表',$1,'hash',$2,'published')").bind(list).bind(owner).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO wordlist_items(wordlist_id,entry_id,position) VALUES($1,$2,0)")
+            .bind(list)
+            .bind(entry)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let url = format!("{CLASSES}/{id}/wordlists");
+    let preview = format!("{url}/preview");
+    let mut input = json!({"wordlist_ids":[a,b],"revision":0,"refresh_ids":[]});
+    let p = send(&state, "POST", &preview, &teacher, input.clone())
+        .await
+        .1;
+    assert_eq!(p["max_questions"], 1, "{p}");
+    input["fingerprint"] = p["fingerprint"].clone();
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    assert_eq!(
+        send(&state, "PUT", &url, &teacher, input.clone()).await.0,
+        204
+    );
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    assert_eq!(send(&state, "PUT", &url, &teacher, input).await.0, 409);
+    let board = get(
+        state.clone(),
+        "/api/v1/me/class-tasks",
+        Some(student.clone()),
+    )
+    .await
+    .1;
+    let work = board["items"][0]["id"].as_str().unwrap();
+    let next = format!("/api/v1/me/class-tasks/{work}/next");
+    let q = get(state.clone(), &next, Some(student.clone())).await.1;
+    let path = format!("/api/v1/me/class-tasks/{work}/answers");
+    let reply = json!({"question_id":q["question"]["id"],"answer":"apple","idempotency_key":Uuid::now_v7()});
+    let (status, feedback) = send(&state, "POST", &path, &student, reply.clone()).await;
+    assert_eq!(status, 200, "{feedback}");
+    assert_eq!(feedback["correct"], true, "{feedback}");
+    assert_eq!(send(&state, "POST", &path, &student, reply).await.0, 200);
+    for list in [a, b] {
+        let stats = get(
+            state.clone(),
+            &format!("{url}/{list}"),
+            Some(teacher.clone()),
+        )
+        .await
+        .1;
+        assert_eq!(stats["progress"]["covered"], 1, "{stats}");
+        assert_eq!(stats["progress"]["total"], 2);
+        let personal = get(
+            state.clone(),
+            &format!("/api/v1/me/wordlists/{list}/learning-progress"),
+            Some(student.clone()),
+        )
+        .await
+        .1;
+        assert_eq!(
+            personal["items"][0]["units"][0]["results"][0]["answered"], 1,
+            "{personal}"
+        );
+    }
+    let mut remove = json!({"wordlist_ids":[b],"revision":1,"refresh_ids":[]});
+    let p = send(&state, "POST", &preview, &teacher, remove.clone())
+        .await
+        .1;
+    assert_eq!(p["removed"], 0, "{p}");
+    remove["fingerprint"] = p["fingerprint"].clone();
+    remove["idempotency_key"] = json!(Uuid::now_v7());
+    let r = send(&state, "PUT", &url, &teacher, remove).await;
+    assert_eq!(r.0, 204, "{r:?}");
+    let q = get(state.clone(), &next, Some(student.clone())).await.1;
+    assert_eq!(q["work"]["progress"]["covered"], 1, "{q}");
+    let task = get(
+        state.clone(),
+        &format!("/api/v1/teacher/tasks/{id}"),
+        Some(teacher.clone()),
+    )
+    .await
+    .1;
+    assert_eq!(task["task"]["average"], 50.0, "{task}");
+    assert_eq!(task["task"]["median"], 50.0);
+    assert_eq!(task["task"]["accuracy"], 100.0);
+    sqlx::query("UPDATE wordlists SET state='withdrawn' WHERE id=$1")
+        .bind(b)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let hidden = get(state.clone(), &format!("{url}/{b}"), Some(teacher.clone()))
+        .await
+        .1;
+    assert_eq!(hidden["units"], json!([]));
+    let board = get(
+        state.clone(),
+        "/api/v1/me/class-tasks",
+        Some(state.token_manager.generate(peer, "student").unwrap()),
+    )
+    .await
+    .1;
+    assert_eq!(board["items"][0]["status"], "paused");
+    let memory: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM learning_memory_events WHERE user_id=$1")
+            .bind(learner)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(memory, 1);
+}
+
+#[sqlx::test]
+async fn publication_grants_do_not_follow_privacy_or_roster_changes(pool: PgPool) {
+    let owner = user(&pool).await;
+    let learner = user(&pool).await;
+    let late = user(&pool).await;
+    let state = AppState::for_test(pool.clone());
+    let teacher = state.token_manager.generate(owner, "student").unwrap();
+    let student = state.token_manager.generate(learner, "student").unwrap();
+    let later = state.token_manager.generate(late, "student").unwrap();
+    let id = Uuid::now_v7();
+    sqlx::query("INSERT INTO teacher_profiles(user_id,verified) VALUES($1,true)")
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO student_profiles(user_id,cefr_level,english_variant) VALUES($1,'A1','BrE'),($2,'B2','AmE')").bind(learner).bind(late).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO campuses(id,name) VALUES($1,'北校')")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO teacher_classes(id,name,code,teacher_id,campus_id) VALUES($1,'四班','CLASS4',$2,$1)").bind(id).bind(owner).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO class_members(id,student_id,class_id,status,joined_at) VALUES(gen_random_uuid(),$1,$2,'approved',now())").bind(learner).bind(id).execute(&pool).await.unwrap();
+    let list = Uuid::now_v7();
+    sqlx::query("INSERT INTO wordlists(id,name,owner_user_id,create_key,create_hash) VALUES($1,'个人草稿',$2,$1,'hash')").bind(list).bind(late).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,position,custom_word,private_note) VALUES($1,gen_random_uuid(),0,$2,'HIDDEN')").bind(list).bind(json!({"word":"lake","definition":"湖泊"})).execute(&pool).await.unwrap();
+    let tasks = "/api/v1/teacher/tasks";
+    let preview = format!("{tasks}/preview");
+    let mut draft = json!({"class_ids":[id],"name":"景色","kind":"longterm","question_type":"mixed","wordlist_ids":[list],"start_date":null,"end_date":null,"daily_count":null});
+    assert_eq!(
+        send(&state, "POST", &preview, &teacher, draft.clone())
+            .await
+            .0,
+        422
+    );
+    sqlx::query("UPDATE wordlists SET state='published' WHERE id=$1")
+        .bind(list)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let proposal = send(&state, "POST", &preview, &teacher, draft.clone())
+        .await
+        .1;
+    assert_eq!(proposal["participating"], 1);
+    let mut stale = draft.clone();
+    stale["fingerprint"] = proposal["fingerprint"].clone();
+    stale["idempotency_key"] = json!(Uuid::now_v7());
+    sqlx::query("INSERT INTO class_members(id,student_id,class_id,status,joined_at) VALUES(gen_random_uuid(),$1,$2,'approved',now())").bind(late).bind(id).execute(&pool).await.unwrap();
+    assert_eq!(send(&state, "POST", tasks, &teacher, stale).await.0, 409);
+    let proposal = send(&state, "POST", &preview, &teacher, draft.clone())
+        .await
+        .1;
+    draft["fingerprint"] = proposal["fingerprint"].clone();
+    draft["idempotency_key"] = json!(Uuid::now_v7());
+    let (status, job) = send(&state, "POST", tasks, &teacher, draft).await;
+    assert_eq!(status, 201, "{job}");
+    assert_eq!(job["participating"], 2);
+    let board = "/api/v1/me/class-tasks";
+    let work = get(state.clone(), board, Some(student.clone())).await.1["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let other = get(state.clone(), board, Some(later.clone())).await.1["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // An earlier learning day cannot lend a start to today's daily batch.
+    sqlx::query("UPDATE class_tasks SET kind='daily',daily_count=1 WHERE id=$1")
+        .bind(job["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE class_works SET started_at=clock_timestamp()-interval '1 day' WHERE id=$1")
+        .bind(other.parse::<Uuid>().unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let path = format!("{board}/{work}/next");
+    let first = get(state.clone(), &path, Some(student.clone())).await.1;
+    assert!(first["question"]["id"].is_string(), "{first}");
+    assert!(!first.to_string().contains("HIDDEN"));
+    sqlx::query("INSERT INTO wordlist_deletion_events(id,wordlist_id,public_generation,prior_state,deleted_at,grace_until,deleted_by_user_id)
+        SELECT gen_random_uuid(),id,learning_public_generation,state,clock_timestamp(),clock_timestamp()+interval '7 day',owner_user_id FROM wordlists WHERE id=$1")
+    .bind(list).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE wordlists SET deleted_at=clock_timestamp() WHERE id=$1")
+        .bind(list)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        get(state.clone(), &path, Some(student.clone())).await.1["question"],
+        first["question"]
+    );
+    let excluded = get(state.clone(), &format!("{board}/{other}/next"), Some(later))
+        .await
+        .1;
+    assert_eq!(excluded["work"]["status"], "paused", "{excluded}");
+    assert_eq!(excluded["question"], Value::Null);
+    sqlx::query("UPDATE teacher_profiles SET verified=false WHERE user_id=$1")
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let body = json!({"question_id":first["question"]["id"],"answer":"lake","idempotency_key":Uuid::now_v7()});
+    assert_eq!(
+        send(
+            &state,
+            "POST",
+            &format!("{board}/{work}/answers"),
+            &student,
+            body
+        )
+        .await
+        .0,
+        409
+    );
+    assert_eq!(get(state.clone(), tasks, Some(teacher)).await.0, 403);
+}

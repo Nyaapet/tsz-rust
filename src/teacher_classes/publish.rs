@@ -1,0 +1,336 @@
+//! The preview fingerprint binds both the recipients and the authorised teaching content.
+//! A receipt is checked before the revision so an uncertain response can be retried.
+use super::{
+    common::*,
+    model::*,
+    reports,
+    sources::{self, Scope},
+};
+use crate::{error::AppError, platform::hash_json, state::AppState};
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+use uuid::Uuid;
+
+pub(super) fn fingerprint(value: &impl Serialize) -> Result<String> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    Ok(URL_SAFE_NO_PAD.encode(hash_json(value)?))
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct Recipient {
+    member_id: Uuid,
+    student_id: Uuid,
+    class_id: Uuid,
+    profile: Option<String>,
+}
+async fn roster(tx: &mut Tx<'_>, ids: &[Uuid]) -> Result<Vec<Recipient>> {
+    sqlx::query_as("SELECT m.id member_id,m.student_id,m.class_id,s.cefr_level || '/' || s.english_variant AS profile
+        FROM class_members m JOIN users u ON u.id=m.student_id LEFT JOIN student_profiles s ON s.user_id=u.id
+        WHERE m.class_id=ANY($1) AND m.status='approved' AND u.status='active'
+        AND NOT EXISTS(SELECT FROM account_deletion_requests d WHERE d.user_id=u.id AND d.status='pending' AND d.effective_at<=clock_timestamp())
+        ORDER BY m.student_id,m.class_id")
+        .bind(ids).fetch_all(&mut **tx).await.map_err(AppError::internal)
+}
+
+async fn receipt(tx: &mut Tx<'_>, owner: Uuid, key: Uuid, hash: &[u8]) -> Result<Option<Uuid>> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("class/{owner}/{key}"))
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+    if let Some((task, prior)) = sqlx::query_as::<_, (Uuid, Vec<u8>)>(
+        "SELECT task_id,request_hash FROM class_receipts WHERE teacher_id=$1 AND key=$2",
+    )
+    .bind(owner)
+    .bind(key)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::internal)?
+    {
+        if hash != prior {
+            return Err(changed());
+        }
+        return Ok(Some(task));
+    }
+    Ok(None)
+}
+async fn record(tx: &mut Tx<'_>, owner: Uuid, key: Uuid, hash: Vec<u8>, task: Uuid) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO class_receipts(teacher_id,key,request_hash,task_id) VALUES($1,$2,$3,$4)",
+    )
+    .bind(owner)
+    .bind(key)
+    .bind(hash)
+    .bind(task)
+    .execute(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
+    Ok(())
+}
+
+async fn distribute(tx: &mut Tx<'_>, task: Uuid, people: &[Recipient]) -> Result<()> {
+    // One execution for a student even if several of the teacher's classes overlap.
+    sqlx::query("WITH recipients AS (
+        SELECT * FROM jsonb_to_recordset($2) AS x(member_id uuid, student_id uuid, class_id uuid, profile text)
+        WHERE NOT EXISTS (SELECT FROM class_recipients r WHERE r.task_id=$1 AND r.member_id=x.member_id)
+      ), works AS (
+        INSERT INTO class_works(id,task_id,student_id,profile)
+        SELECT gen_random_uuid(),$1,student_id,profile FROM recipients GROUP BY student_id,profile RETURNING id,student_id
+      ) INSERT INTO class_recipients(task_id,class_id,student_id,work_id,member_id)
+        SELECT $1,r.class_id,r.student_id,w.id,r.member_id FROM recipients r JOIN works w USING(student_id)")
+        .bind(task).bind(sqlx::types::Json(people)).execute(&mut **tx).await.map_err(AppError::internal)?;
+    Ok(())
+}
+
+fn counts(scope: &Scope) -> BTreeMap<String, i64> {
+    let mut counts = BTreeMap::new();
+    for g in &scope.goals {
+        *counts.entry(g.profile.clone()).or_default() += 1
+    }
+    counts
+}
+
+async fn fixed_scope(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    id: Uuid,
+    edit: &SourceEdit,
+) -> Result<(SourcePreview, Scope, Vec<Recipient>)> {
+    if sources::revision(tx, id).await? != edit.revision {
+        return Err(changed());
+    }
+    let people = roster(tx, &[id]).await?;
+    let profiles = sources::profiles();
+    let scope = sources::prepare(
+        tx,
+        owner,
+        Some(id),
+        &edit.wordlist_ids,
+        &edit.refresh_ids,
+        &profiles,
+        false,
+    )
+    .await?;
+    let sizes = counts(&scope);
+    let mut active: BTreeSet<_> = people.iter().filter_map(|r| r.profile.as_ref()).collect();
+    if active.is_empty() {
+        active.extend(&profiles)
+    }
+    let range: Vec<_> = active
+        .iter()
+        .map(|p| sizes.get(*p).copied().unwrap_or(0))
+        .collect();
+    let delta: Vec<_> = active.iter().filter_map(|p| scope.deltas.get(*p)).collect();
+    let preview = SourcePreview {
+        fingerprint: fingerprint(&(id, edit, &people, &scope.digest))?,
+        member_count: people.len() as i64,
+        added: delta.iter().map(|d| d.0).max().unwrap_or(0),
+        removed: delta.iter().map(|d| d.1).max().unwrap_or(0),
+        private_count: scope
+            .grants
+            .iter()
+            .filter(|g| g.public_generation.is_none())
+            .count() as i64,
+        min_questions: range.iter().min().copied().unwrap_or(0),
+        max_questions: range.iter().max().copied().unwrap_or(0),
+    };
+    Ok((preview, scope, people))
+}
+pub(super) async fn preview_sources(
+    state: &AppState,
+    owner: Uuid,
+    id: Uuid,
+    input: SourceEdit,
+) -> Result<SourcePreview> {
+    let mut tx = teacher(state, owner).await?;
+    owned(&mut tx, owner, id, false).await?;
+    Ok(fixed_scope(&mut tx, owner, id, &input).await?.0)
+}
+
+pub(super) async fn save_sources(
+    state: &AppState,
+    owner: Uuid,
+    id: Uuid,
+    input: ConfirmSources,
+) -> Result<()> {
+    let mut tx = teacher(state, owner).await?;
+    let hash = hash_json(&(id, &input))?;
+    if receipt(&mut tx, owner, input.idempotency_key, &hash)
+        .await?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let name = owned(&mut tx, owner, id, true).await?;
+    if input.revision > 0 {
+        reports::archive_fixed(&mut tx, id).await?;
+    }
+    let edit = SourceEdit {
+        wordlist_ids: input.wordlist_ids,
+        refresh_ids: input.refresh_ids,
+        revision: input.revision,
+    };
+    let (preview, scope, people) = fixed_scope(&mut tx, owner, id, &edit).await?;
+    if input.fingerprint != preview.fingerprint {
+        return Err(changed());
+    }
+    if !scope.grants.is_empty() && scope.goals.is_empty() {
+        return Err(invalid("没有可练的学习目标"));
+    }
+    sqlx::query("INSERT INTO class_tasks(id,teacher_id,name,kind,question_type) VALUES($1,$2,$3,'fixed','spelling')
+        ON CONFLICT(id) DO UPDATE SET revision=class_tasks.revision+1")
+        .bind(id).bind(owner).bind(format!("{name} · 班级长期任务")).execute(&mut *tx).await.map_err(AppError::internal)?;
+    sqlx::query("INSERT INTO class_targets(task_id,class_id) VALUES($1,$1) ON CONFLICT DO NOTHING")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(AppError::internal)?;
+    sources::store(&mut tx, id, &scope).await?;
+    distribute(&mut tx, id, &people).await?;
+    sqlx::query("UPDATE class_works SET started_at=NULL,added=COALESCE(($2::jsonb->profile->>0)::int,0),removed=COALESCE(($2::jsonb->profile->>1)::int,0)
+        WHERE task_id=$1 AND EXISTS(SELECT FROM class_recipients r JOIN class_members m ON m.id=r.member_id WHERE r.work_id=class_works.id AND m.status='approved')")
+        .bind(id).bind(sqlx::types::Json(&scope.deltas)).execute(&mut *tx).await.map_err(AppError::internal)?;
+    record(&mut tx, owner, input.idempotency_key, hash, id).await?;
+    tx.commit().await.map_err(AppError::internal)
+}
+
+async fn assignment(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    d: &TaskDraft,
+    write: bool,
+) -> Result<(TaskPreview, Scope, Vec<Recipient>)> {
+    let ids: BTreeSet<Uuid> = d.class_ids.iter().copied().collect();
+    if ids.len() != d.class_ids.len()
+        || !(1..=100).contains(&ids.len())
+        || !(1..=5).contains(&d.wordlist_ids.len())
+        || !(1..=50).contains(&d.name.trim().chars().count())
+        || d.name.chars().any(char::is_control)
+        || !matches!(d.question_type.as_str(), "spelling" | "mixed")
+    {
+        return Err(invalid("请检查任务名称、班级、词表和题型"));
+    }
+    let day = today(tx).await?;
+    match d.kind.as_str() {
+        "daily"
+            if d.daily_count.is_some_and(|n| (1..=200).contains(&n))
+                && match (d.start_date, d.end_date) {
+                    (Some(a), Some(b)) => a >= day && b >= a,
+                    (None, None) => true,
+                    _ => false,
+                } => {}
+        "longterm" if d.daily_count.is_none() && d.start_date.is_none() && d.end_date.is_none() => {
+        }
+        _ => return Err(invalid("任务类型、每日题量或日期计划无效")),
+    }
+    let mut classes = Vec::new();
+    for id in ids {
+        let name = owned(tx, owner, id, write).await?;
+        classes.push(ClassTarget {
+            id,
+            name,
+            member_count: 0,
+        });
+    }
+    let people = roster(tx, &d.class_ids).await?;
+    for c in &mut classes {
+        c.member_count = people.iter().filter(|r| r.class_id == c.id).count() as i64;
+    }
+    let learners: BTreeMap<_, _> = people
+        .iter()
+        .map(|r| (r.student_id, r.profile.as_ref()))
+        .collect();
+    let profiles = learners.values().filter_map(|p| p.cloned()).collect();
+    let scope = sources::prepare(
+        tx,
+        owner,
+        None,
+        &d.wordlist_ids,
+        &[],
+        &profiles,
+        d.question_type == "mixed",
+    )
+    .await?;
+    let sizes = counts(&scope);
+    let eligible: Vec<_> = learners
+        .values()
+        .filter_map(|p| sizes.get((*p)?).copied())
+        .collect();
+    let max_questions = eligible.iter().copied().max().unwrap_or(0);
+    let insufficient_days = match (d.start_date, d.end_date, d.daily_count) {
+        (Some(a), Some(b), Some(n)) => ((b - a).num_days() + 1) * n < max_questions,
+        _ => false,
+    };
+    let preview = TaskPreview {
+        fingerprint: fingerprint(&(d, &people, &scope.digest, day))?,
+        classes,
+        participating: eligible.len() as i64,
+        excluded: (learners.len() - eligible.len()) as i64,
+        missing_settings: learners.values().filter(|s| s.is_none()).count() as i64,
+        min_questions: eligible.iter().copied().min().unwrap_or(0),
+        max_questions,
+        insufficient_days,
+        private_count: scope
+            .grants
+            .iter()
+            .filter(|g| g.public_generation.is_none())
+            .count() as i64,
+    };
+    Ok((preview, scope, people))
+}
+pub(super) async fn preview_task(
+    state: &AppState,
+    owner: Uuid,
+    draft: TaskDraft,
+) -> Result<TaskPreview> {
+    let mut tx = teacher(state, owner).await?;
+    Ok(assignment(&mut tx, owner, &draft, false).await?.0)
+}
+pub(super) async fn publish(
+    state: &AppState,
+    owner: Uuid,
+    input: PublishTask,
+) -> Result<ClassTask> {
+    let mut tx = teacher(state, owner).await?;
+    let hash = hash_json(&input)?;
+    let id = if let Some(id) = receipt(&mut tx, owner, input.idempotency_key, &hash).await? {
+        id
+    } else {
+        let d = &TaskDraft {
+            name: input.name,
+            kind: input.kind,
+            question_type: input.question_type,
+            wordlist_ids: input.wordlist_ids,
+            class_ids: input.class_ids,
+            daily_count: input.daily_count,
+            start_date: input.start_date,
+            end_date: input.end_date,
+        };
+        let (preview, scope, people) = assignment(&mut tx, owner, d, true).await?;
+        if input.fingerprint != preview.fingerprint {
+            return Err(changed());
+        }
+        if preview.insufficient_days || preview.participating == 0 {
+            return Err(invalid("请检查接收学生和可用学习日"));
+        }
+        let id = Uuid::now_v7();
+        sqlx::query("INSERT INTO class_tasks(id,teacher_id,name,kind,question_type,daily_count,start_date,end_date)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+            .bind(id).bind(owner).bind(d.name.trim()).bind(&d.kind).bind(&d.question_type)
+            .bind(d.daily_count.map(|n|n as i32)).bind(d.start_date).bind(d.end_date)
+            .execute(&mut *tx).await.map_err(AppError::internal)?;
+        sqlx::query("INSERT INTO class_targets(task_id,class_id) SELECT $1,unnest($2::uuid[])")
+            .bind(id)
+            .bind(&d.class_ids)
+            .execute(&mut *tx)
+            .await
+            .map_err(AppError::internal)?;
+        sources::store(&mut tx, id, &scope).await?;
+        distribute(&mut tx, id, &people).await?;
+        record(&mut tx, owner, input.idempotency_key, hash, id).await?;
+        id
+    };
+    let summary = reports::summary(&mut tx, id, None).await?.0;
+    tx.commit().await.map_err(AppError::internal)?;
+    Ok(summary)
+}
