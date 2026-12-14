@@ -67,6 +67,17 @@ class MigrationRuntime(FakeRuntime):
         return copy.deepcopy(self.rows)
 
 
+class WordlistUpgradeRuntime(MigrationRuntime):
+    def __init__(self, upgraded):
+        super().__init__(new_interval())
+        self.upgraded = upgraded
+
+    def sql(self, statement):
+        if self.app_starts == 1:
+            return json.dumps({"id": '"fixture"', "name": '"preserved"', "owner_admin_id": "null"})
+        return json.dumps(self.upgraded) if self.upgraded is not None else ""
+
+
 class ColumnRuntime(MigrationRuntime):
     def __init__(self, *, lose_data=False, new_rows=0):
         super().__init__(new_interval())
@@ -180,6 +191,33 @@ class MigrationCompatibilityTests(unittest.TestCase):
             self.assertFalse(result["rollback_schema_safe"])
             self.assertEqual(runtime.app_starts, 2)
             self.assertTrue(result["cleanup"]["complete"])
+
+    def test_forward_upgrade_accepts_an_additive_wordlist_column(self):
+        with tempfile.TemporaryDirectory() as directory:
+            args = args_fixture(Path(directory))
+            args.recovery_mode = "forward_only"
+            runtime = WordlistUpgradeRuntime({
+                "classroom_generation": "0", "name": '"preserved"',
+                "id": '"fixture"', "owner_admin_id": "null",
+            })
+            receipt = rehearse(args, runtime_factory=lambda: runtime)
+            self.assertEqual(receipt["checks"]["upgrade_and_persistence"], "passed")
+            self.assertTrue(receipt["cleanup"]["complete"])
+
+    def test_forward_upgrade_still_rejects_loss_or_changes_to_existing_wordlist_data(self):
+        for updated in (
+            None,
+            {"id": '"fixture"', "name": '"renamed"', "owner_admin_id": "null", "classroom_generation": "0"},
+            {"id": '"fixture"', "name": '"preserved"', "classroom_generation": "0"},
+            {"id": '"fixture"', "name": '"preserved"', "owner_admin_id": '"null"', "classroom_generation": "0"},
+        ):
+            with self.subTest(upgraded=updated), tempfile.TemporaryDirectory() as directory:
+                args = args_fixture(Path(directory))
+                args.recovery_mode = "forward_only"
+                runtime = WordlistUpgradeRuntime(updated)
+                with self.assertRaisesRegex(VerificationError, "^existing_wordlist_changed_by_upgrade$"):
+                    rehearse(args, runtime_factory=lambda: runtime)
+                self.assertTrue(json.loads(args.output.read_text())["cleanup"]["complete"])
 
     def test_complete_interval_is_not_only_last_commit(self):
         interval = migration_interval(new_interval(), LEDGER)
