@@ -950,6 +950,7 @@ pub(super) async fn multi_select(
             }
         }
         let snapshot = MultiSelectSnapshot {
+            list_scoped: false,
             structure_id: id,
             prompt: frame.text.to_owned(),
             highlight_start: frame.start,

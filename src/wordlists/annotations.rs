@@ -54,6 +54,13 @@ pub fn response<T: Serialize>(
     {
         for item in items {
             if let Some(item) = item.as_object_mut() {
+                if is_edit
+                    && !headers
+                        .get("X-TSZ-Wordlist-Meanings")
+                        .is_some_and(|v| v == "v1")
+                {
+                    item.remove("meaning_selection");
+                }
                 if !annotations {
                     item.remove("author_note");
                 }
@@ -71,6 +78,12 @@ pub fn response<T: Serialize>(
             "x-tsz-sentence-formatting, x-tsz-wordlist-annotations, x-tsz-wordlist-custom-items",
         ),
     );
+    if is_edit {
+        response.headers_mut().append(
+            header::VARY,
+            HeaderValue::from_static("x-tsz-wordlist-meanings"),
+        );
+    }
     Ok(response)
 }
 

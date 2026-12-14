@@ -249,6 +249,15 @@ pub async fn start(
             )
             .await?;
         }
+        if choice_task {
+            crate::question_bank::list_choices::refresh_run(
+                &mut tx,
+                run_id,
+                &c.settings_snapshot,
+                t.question_type.as_deref() == Some(choice_learning::CHOICE),
+            )
+            .await?;
+        }
         if m.translation_mode.is_some() && m.generation_policy == mastery::MODE {
             translation::rotate_review_examples(&mut tx, run_id).await?;
         }

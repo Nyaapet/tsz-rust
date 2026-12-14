@@ -157,7 +157,8 @@ pub fn validate_items(name: &str, items: &[WordlistContentItem]) -> Result<(), A
         match (&item.entry_id, &item.custom_word) {
             (Some(entry), None) if item.item_id == *entry && entries.insert(*entry) => {}
             (None, Some(custom))
-                if !custom.word.trim().is_empty()
+                if item.meaning_selection.is_none()
+                    && !custom.word.trim().is_empty()
                     && custom.word.chars().count() <= 50
                     && !custom.definition.trim().is_empty()
                     && custom.definition.chars().count() <= 200 => {}
@@ -174,6 +175,7 @@ type ContentRow = (
     Uuid,
     Option<Uuid>,
     Option<sqlx::types::Json<CustomWord>>,
+    Option<sqlx::types::Json<WordlistMeaningSelection>>,
     String,
 );
 pub async fn content_items(
@@ -181,12 +183,13 @@ pub async fn content_items(
     id: Uuid,
 ) -> Result<Vec<WordlistContentItem>, AppError> {
     let rows: Vec<ContentRow> = sqlx::query_as(
-        "SELECT item_id,entry_id,custom_word,author_note FROM wordlist_items WHERE wordlist_id=$1 ORDER BY position"
+        "SELECT item_id,entry_id,custom_word,meaning_selection,author_note FROM wordlist_items WHERE wordlist_id=$1 ORDER BY position"
     ).bind(id).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
     Ok(rows
         .into_iter()
         .map(
-            |(item_id, entry_id, custom_word, author_note)| WordlistContentItem {
+            |(item_id, entry_id, custom_word, meanings, author_note)| WordlistContentItem {
+                meaning_selection: meanings.map(|v| v.0),
                 item_id,
                 entry_id,
                 custom_word: custom_word.map(|v| v.0),
@@ -195,6 +198,57 @@ pub async fn content_items(
         )
         .collect())
 }
+async fn check_selections(tx: &mut Tx<'_>, items: &[WordlistContentItem]) -> Result<(), AppError> {
+    let ids: Vec<_> = items
+        .iter()
+        .filter(|i| i.meaning_selection.is_some())
+        .filter_map(|i| i.entry_id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let entries = read_entries(tx, &ids).await?;
+    for item in items {
+        let Some(selection) = &item.meaning_selection else {
+            continue;
+        };
+        let Some(entry) = entries
+            .get(&item.item_id)
+            .filter(|e| e.publication_id == selection.publication_id)
+        else {
+            return Err(AppError::conflict(
+                ErrorCode::WordListConflict,
+                None,
+                "词条版本已变化，请重新选择练习释义",
+            ));
+        };
+        if selection.definition_ids.len() > 3 {
+            return Err(invalid("最多选择三个独立义项"));
+        }
+        let mut senses = HashSet::new();
+        let mut texts = Vec::<&str>::new();
+        for id in &selection.definition_ids {
+            let Some((sense, text)) = entry.pos.iter().flat_map(|p| &p.senses).find_map(|s| {
+                let d = s
+                    .definitions
+                    .iter()
+                    .find(|d| d.id == *id && d.definition_mode == "zh_definition")?;
+                Some((s.id, d.texts.first()?.content.text()))
+            }) else {
+                return Err(invalid("请选择该词条的中文释义"));
+            };
+            if !senses.insert(sense)
+                || texts
+                    .iter()
+                    .any(|v| crate::question_bank::semantics::meanings_overlap(v, text))
+            {
+                return Err(invalid("同一义项或重叠的释义只能选择一次"));
+            }
+            texts.push(text);
+        }
+    }
+    Ok(())
+}
 async fn write_items(
     tx: &mut Tx<'_>,
     id: Uuid,
@@ -202,6 +256,7 @@ async fn write_items(
 ) -> Result<(), AppError> {
     let entry_ids: Vec<_> = items.iter().filter_map(|i| i.entry_id).collect();
     lock_entries(tx, &entry_ids, true).await?;
+    check_selections(tx, items).await?;
     let keys: Vec<_> = items.iter().map(|i| i.item_id).collect();
     // Preserve retained rows (including private notes and learning membership IDs).
     // A stable item can change text but cannot change source or platform identity.
@@ -234,7 +289,7 @@ async fn write_items(
         .execute(&mut **tx)
         .await
         .map_err(AppError::internal)?;
-    sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,entry_id,custom_word,position,author_note) SELECT $1,(x.value->>'item_id')::uuid,(x.value->>'entry_id')::uuid,x.value->'custom_word',(x.n-1)::integer,x.value->>'author_note' FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS x(value,n) ON CONFLICT(wordlist_id,item_id) DO UPDATE SET position=excluded.position,custom_word=excluded.custom_word,author_note=excluded.author_note")
+    sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,entry_id,custom_word,position,author_note,meaning_selection) SELECT $1,(x.value->>'item_id')::uuid,(x.value->>'entry_id')::uuid,x.value->'custom_word',(x.n-1)::integer,x.value->>'author_note',x.value->'meaning_selection' FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS x(value,n) ON CONFLICT(wordlist_id,item_id) DO UPDATE SET position=excluded.position,custom_word=excluded.custom_word,author_note=excluded.author_note,meaning_selection=COALESCE(excluded.meaning_selection,wordlist_items.meaning_selection)")
         .bind(id).bind(serde_json::to_value(items).map_err(AppError::internal)?).execute(&mut **tx).await.map_err(AppError::internal)?;
     Ok(())
 }
@@ -256,6 +311,7 @@ pub async fn create(
                     .ok_or_else(|| invalid("自定义词缺少稳定标识"))?,
                 entry_id: i.entry_id,
                 custom_word: i.custom_word.clone(),
+                meaning_selection: i.meaning_selection.clone(),
                 author_note: i.author_note.clone(),
             })
         })
@@ -434,6 +490,7 @@ pub async fn update(
                     item_id: *entry,
                     entry_id: Some(*entry),
                     custom_word: None,
+                    meaning_selection: None,
                     author_note: c
                         .author_notes
                         .as_ref()

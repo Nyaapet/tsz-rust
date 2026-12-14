@@ -4,6 +4,7 @@ mod contrast;
 mod review;
 mod review_evidence;
 mod selection;
+pub(crate) use review::wordlist_suggestions;
 pub(crate) use selection::curated;
 
 pub(crate) use review::run_worker as run_multiselect_review_worker;
@@ -31,6 +32,8 @@ pub struct MultiSelectOption {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct MultiSelectSnapshot {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) list_scoped: bool,
     pub structure_id: Uuid,
     pub prompt: String,
     /// Half-open character range in the frozen prompt (Unicode scalar values).
@@ -409,6 +412,13 @@ pub(crate) async fn configured_pool(
     let mut eligible = Vec::new();
     let mut spellable = 0;
     let mut selectables = 0;
+    use crate::question_bank::list_choices;
+    let mut list = if include_multi_select {
+        list_choices::Pool::for_sources(tx, sources, ctx).await?
+    } else {
+        list_choices::Pool::default()
+    };
+    list.prepare = prepare_multiselect_review;
     let mut preparations = prepare_multiselect_review.then(BTreeMap::new);
     for mut candidate in base.candidates {
         let unit = candidate
@@ -419,7 +429,21 @@ pub(crate) async fn configured_pool(
         let spell = catalog
             .spelling(&candidate, unit)
             .filter(|(prompt, _)| !candidate.answer.keys.iter().any(|key| leaks(prompt, key)));
-        let generated = if include_multi_select && let Some(m) = unit {
+        let generated = if include_multi_select && list.applies(&candidate) {
+            match list
+                .preview(tx, &mut candidate, ctx, list_choices::Direction::Multi)
+                .await?
+            {
+                Ok(()) => Ok(vec![
+                    candidate
+                        .answer
+                        .multi_select
+                        .take()
+                        .expect("validated wordlist selection"),
+                ]),
+                Err(e) => Err(e),
+            }
+        } else if include_multi_select && let Some(m) = unit {
             let mut result = selection::multi_select(
                 tx,
                 &mut catalog,
@@ -541,6 +565,7 @@ mod tests {
             })
             .collect();
         let mut snapshot = MultiSelectSnapshot {
+            list_scoped: false,
             evidence: None,
             structure_id: Uuid::nil(),
             prompt: "draw".into(),

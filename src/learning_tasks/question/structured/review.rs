@@ -25,6 +25,8 @@ pub(super) struct Positive {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Context {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    wordlist: bool,
     version: String,
     pub entry_id: Uuid,
     pub publication_id: Uuid,
@@ -116,6 +118,7 @@ impl Context {
             )
         });
         Some(Self {
+            wordlist: false,
             version: VERSION.into(),
             entry_id: material.entry,
             publication_id: material.publication,
@@ -240,4 +243,93 @@ pub(super) async fn enqueue(
     .fetch_one(&mut **tx)
     .await
     .map_err(AppError::internal)
+}
+
+/// Cache only vetted reference suggestions for an exact published target.
+/// The requesting learner, list, answers and notes are deliberately absent.
+pub(crate) async fn wordlist_suggestions(
+    tx: &mut Tx<'_>,
+    rows: &[QuestionCandidate],
+    level: &str,
+    prepare: bool,
+) -> Result<(HashMap<QuestionSource, String>, bool), AppError> {
+    let Some(first) = rows.first() else {
+        return Ok(Default::default());
+    };
+    if rows.len() > 3
+        || rows
+            .iter()
+            .any(|r| !within(&r.definition, 1000) || r.part_of_speech != first.part_of_speech)
+        || !within(&first.spelling, 255)
+    {
+        return Ok(Default::default());
+    }
+    let generation:Option<i64>=sqlx::query_scalar("SELECT wordlist_archive_generation FROM learning_source.next_entries WHERE id=$1 AND current_publication_id=$2 AND teaching_eligible AND nullif(current_setting('tsz.practice_run',true),'') IS NULL")
+        .bind(first.source.entry_id).bind(first.source.publication_id).fetch_optional(&mut **tx).await.map_err(AppError::internal)?;
+    let Some(archive_generation) = generation else {
+        return Ok(Default::default());
+    };
+    let others: BTreeSet<_> = first
+        .other_definitions
+        .iter()
+        .filter(|d| !rows.iter().any(|r| r.definition == **d))
+        .cloned()
+        .collect();
+    if others.len() > 32 || others.iter().any(|s| !within(s, 1000)) {
+        return Ok(Default::default());
+    }
+    let contrast = super::contrast::Contrast::open(tx).await?;
+    let mut positives: Vec<_> = rows
+        .iter()
+        .map(|r| Positive {
+            source: r.source.clone(),
+            definition: r.definition.clone(),
+            visible: true,
+        })
+        .collect();
+    positives.sort_by_key(|r| r.source.definition_id);
+    let context = Context {
+        wordlist: true,
+        version: VERSION.to_owned(),
+        entry_id: first.source.entry_id,
+        publication_id: first.source.publication_id,
+        archive_generation,
+        evidence_revision: evidence_revision(tx, contrast.revision()).await?,
+        structure_id: positives[0].source.definition_id,
+        word: first.spelling.clone(),
+        prompt: first.spelling.clone(),
+        part_of_speech: first.part_of_speech.clone(),
+        profile: first.answer_profile.clone(),
+        level: level.to_owned(),
+        positives,
+        other_meanings: others.into_iter().collect(),
+    };
+    let key = context.key()?;
+    let saved:Option<Json<Outcome>>=sqlx::query_scalar("SELECT result FROM learning_source.multiselect_review_jobs WHERE cache_key=$1 AND NOT pending")
+        .bind(&key).fetch_optional(&mut **tx).await.map_err(AppError::internal)?.flatten();
+    if let Some(Json(result)) = saved {
+        if result.paused {
+            return Ok(Default::default());
+        }
+        return Ok((
+            result
+                .approved
+                .into_iter()
+                .map(|r| (r.source, r.fingerprint))
+                .collect(),
+            false,
+        ));
+    }
+    let queued = prepare
+        && enqueue(
+            tx,
+            &key,
+            &Preparation {
+                context,
+                units: vec![],
+                refresh: None,
+            },
+        )
+        .await?;
+    Ok((HashMap::new(), queued))
 }

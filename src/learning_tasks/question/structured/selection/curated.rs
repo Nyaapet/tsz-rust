@@ -113,6 +113,7 @@ impl Sheet {
             }
         }
         MultiSelectSnapshot {
+            list_scoped: false,
             structure_id: self.selection.structure_id,
             prompt: self.prompt.clone(),
             highlight_start: self.start,

@@ -18,6 +18,8 @@ struct Claim {
 
 #[derive(Serialize)]
 struct Prompt<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<&'static str>,
     word: &'a str,
     prompt: &'a str,
     part_of_speech: &'a str,
@@ -254,7 +256,9 @@ async fn process(
     let refs: Vec<_> = context.positives.iter().map(|p| p.source.clone()).collect();
     let positive_examples = examples_for(&mut tx, &refs, &context.profile).await?;
     tx.commit().await.map_err(AppError::internal)?;
+    let minimum = if context.wordlist { 1 } else { 2 };
     let prompt = Prompt {
+        scope: context.wordlist.then_some("wordlist"),
         word: &context.word,
         prompt: &context.prompt,
         part_of_speech: &context.part_of_speech,
@@ -288,7 +292,7 @@ async fn process(
     .filter(|row| within(&row.spelling, 255) && within(&row.definition, 1000))
     .take(12)
     .collect();
-    if candidates.len() < 2 {
+    if candidates.len() < minimum {
         return Ok(Outcome::default());
     }
     let refs: Vec<_> = candidates.iter().map(|c| c.source.clone()).collect();
@@ -314,7 +318,7 @@ async fn process(
             approved: vec![],
         });
     };
-    if first.len() < 2 {
+    if first.len() < minimum {
         return Ok(Outcome::default());
     }
     request.candidates.reverse();

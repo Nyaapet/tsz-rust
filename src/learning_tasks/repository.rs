@@ -706,6 +706,7 @@ pub fn question_view(
         .as_ref()
         .filter(|_| visible)
         .map(|multi| LearningMultiSelect {
+            list_scoped: multi.list_scoped.then_some(true),
             text: multi.prompt.clone(),
             highlight_start: multi.highlight_start,
             highlight_end: multi.highlight_end,

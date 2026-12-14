@@ -107,9 +107,20 @@ pub struct CustomWord {
     #[schema(min_length = 1, max_length = 200)]
     pub definition: String,
 }
+/// Omission preserves an existing selection. An explicit empty list opts out.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WordlistMeaningSelection {
+    pub publication_id: Uuid,
+    #[schema(max_items = 3)]
+    pub definition_ids: Vec<Uuid>,
+}
 #[derive(Clone, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WordlistContentItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub meaning_selection: Option<WordlistMeaningSelection>,
     pub item_id: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -124,6 +135,9 @@ pub struct WordlistContentItem {
 #[derive(Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateWordlistItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub meaning_selection: Option<WordlistMeaningSelection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub entry_id: Option<Uuid>,
