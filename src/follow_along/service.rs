@@ -188,49 +188,70 @@ pub async fn entry(
     state: &AppState,
     auth: &AuthUser,
     wordlist: Uuid,
+    include_readiness: bool,
 ) -> Result<FollowAlongEntry, AppError> {
     let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
     preview_locale(&mut tx, auth, wordlist).await?;
+    let available = state.follow_along_speech.is_some()
+        || (include_readiness
+            && sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM follow_along_runs
+                            WHERE user_id=$1 AND wordlist_id=$2 AND NOT completed)",
+            )
+            .bind(auth.subject)
+            .bind(wordlist)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(AppError::internal)?);
     tx.commit().await.map_err(AppError::internal)?;
-    Ok(FollowAlongEntry {
-        available: state.follow_along_speech.is_some(),
-    })
+    Ok(FollowAlongEntry { available })
 }
 
 pub async fn availability(
     state: &AppState,
     auth: &AuthUser,
     wordlist: Uuid,
+    include_readiness: bool,
 ) -> Result<FollowAlongAvailability, AppError> {
     let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
     let locale = preview_locale(&mut tx, auth, wordlist).await?;
     let available = state.follow_along_speech.is_some();
-    let eligible_count = if available {
-        let active_count: Option<i32> = sqlx::query_scalar(
-            "SELECT count(q.id)::int FROM follow_along_runs r
-             JOIN follow_along_questions q ON q.run_id=r.id
-             WHERE r.user_id=$1 AND r.wordlist_id=$2 AND NOT r.completed GROUP BY r.id",
-        )
-        .bind(auth.subject)
-        .bind(wordlist)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(AppError::internal)?;
-        match active_count {
-            Some(count) => count,
-            None => source::candidates(&mut tx, wordlist, locale, None)
-                .await?
-                .len() as i32,
-        }
-    } else {
-        0
+    let active: Option<(i32, sqlx::types::Json<FollowAlongLocale>)> =
+        if available || include_readiness {
+            sqlx::query_as(
+                "SELECT count(*) OVER ()::int, q.snapshot->'locale'
+             FROM follow_along_runs r JOIN follow_along_questions q ON q.run_id=r.id
+             WHERE r.user_id=$1 AND r.wordlist_id=$2 AND NOT r.completed
+             ORDER BY q.position LIMIT 1",
+            )
+            .bind(auth.subject)
+            .bind(wordlist)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(AppError::internal)?
+        } else {
+            None
+        };
+    let eligible_count = match (available, &active) {
+        (false, _) => 0,
+        (true, Some((count, _))) => *count,
+        (true, None) => source::candidates(&mut tx, wordlist, locale, None)
+            .await?
+            .len() as i32,
     };
-    // A preview does not hold account or list locks while projecting the candidates.
+    let readiness = include_readiness.then_some(match active {
+        Some((_, sqlx::types::Json(locale))) => FollowAlongReadiness::Resume { locale },
+        None if !available => FollowAlongReadiness::Unavailable,
+        None if eligible_count > 0 => FollowAlongReadiness::Start { locale },
+        None => FollowAlongReadiness::Empty { locale },
+    });
+    // Recheck access after projecting without account or wordlist writer locks.
     preview_locale(&mut tx, auth, wordlist).await?;
     tx.commit().await.map_err(AppError::internal)?;
     Ok(FollowAlongAvailability {
         available,
         eligible_count,
+        readiness,
     })
 }
 

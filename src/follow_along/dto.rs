@@ -14,6 +14,18 @@ pub struct FollowAlongEntry {
 pub struct FollowAlongAvailability {
     pub available: bool,
     pub eligible_count: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub readiness: Option<FollowAlongReadiness>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FollowAlongReadiness {
+    Start { locale: FollowAlongLocale },
+    Resume { locale: FollowAlongLocale },
+    Empty { locale: FollowAlongLocale },
+    Unavailable,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, ToSchema)]

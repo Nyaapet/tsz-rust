@@ -61,27 +61,44 @@ fn private<T: Serialize>(value: T) -> (HeaderMap, Json<T>) {
     (headers, Json(value))
 }
 
+fn wants_readiness(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-tsz-learning-capabilities")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .any(|item| item.trim() == "follow-along-readiness-v1")
+        })
+}
+
 #[utoipa::path(get, path="/api/v1/me/wordlists/{wordlist_id}/follow-along/entry", tag="follow_along",
-    params(("wordlist_id"=Uuid, Path)), security(("bearer_auth"=[])),
+    params(("wordlist_id"=Uuid, Path), ("x-tsz-learning-capabilities"=Option<String>, Header,
+        description="follow-along-readiness-v1 also enables the entry for resumable rounds.")), security(("bearer_auth"=[])),
     responses((status=200, body=FollowAlongEntry), (status=400), (status=401), (status=403), (status=404), (status=409)))]
 pub(crate) async fn entry(
     State(state): State<AppState>,
     auth: AuthUser,
     ApiPath(wordlist): ApiPath<Uuid>,
+    headers: HeaderMap,
 ) -> Result<(HeaderMap, Json<FollowAlongEntry>), AppError> {
-    Ok(private(service::entry(&state, &auth, wordlist).await?))
+    Ok(private(
+        service::entry(&state, &auth, wordlist, wants_readiness(&headers)).await?,
+    ))
 }
 
 #[utoipa::path(get, path="/api/v1/me/wordlists/{wordlist_id}/follow-along", tag="follow_along",
-    params(("wordlist_id"=Uuid, Path)), security(("bearer_auth"=[])),
+    params(("wordlist_id"=Uuid, Path), ("x-tsz-learning-capabilities"=Option<String>, Header,
+        description="follow-along-readiness-v1 negotiates the current practice state and accent.")), security(("bearer_auth"=[])),
     responses((status=200, body=FollowAlongAvailability), (status=400), (status=401), (status=403), (status=404), (status=409)))]
 pub(crate) async fn availability(
     State(state): State<AppState>,
     auth: AuthUser,
     ApiPath(wordlist): ApiPath<Uuid>,
+    headers: HeaderMap,
 ) -> Result<(HeaderMap, Json<FollowAlongAvailability>), AppError> {
     Ok(private(
-        service::availability(&state, &auth, wordlist).await?,
+        service::availability(&state, &auth, wordlist, wants_readiness(&headers)).await?,
     ))
 }
 

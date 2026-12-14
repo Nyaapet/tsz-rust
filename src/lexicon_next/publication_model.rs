@@ -81,15 +81,44 @@ pub struct NextPublicationPreview {
     pub issues: Vec<NextPublicationIssue>,
     pub warnings: Vec<NextPublicationIssue>,
     pub can_publish: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub follow_along_readiness: Option<Vec<NextFollowAlongReadiness>>,
 }
-#[derive(Serialize, Deserialize, ToSchema)]
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NextFollowAlongState {
+    MissingSource,
+    NotPrepared,
+    Preparing,
+    Ready,
+    Unavailable,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NextFollowAlongReadiness {
+    pub locale: crate::follow_along::dto::FollowAlongLocale,
+    pub state: NextFollowAlongState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub form_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub pronunciation_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub message: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NextPublicationSnapshot {
     pub draft: NextDraft,
     pub sentence_resources: Vec<NextSentence>,
     pub relation_targets: Vec<NextPublicationRelation>,
 }
-#[derive(Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NextPublicationRelation {
     pub entry_id: Uuid,

@@ -371,6 +371,15 @@ pub(crate) fn has_configured_audio(editor: &SharedFormsStepContentV3) -> bool {
     !selections(&json!(editor)).is_empty()
 }
 
+pub(crate) fn configured_readings(
+    editor: &SharedFormsStepContentV3,
+) -> HashSet<(Uuid, AccentGroup)> {
+    selections(&json!(editor))
+        .into_iter()
+        .map(|selection| (selection.reading, selection.accent()))
+        .collect()
+}
+
 pub(crate) async fn prepare(
     state: &AppState,
     auth: &AdminAuth,
