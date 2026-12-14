@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import sys
 import time
+import uuid
 
 from artifact_test_runtime import IsolatedRuntime, VerificationError, digest, install_signals, write_receipt
 from deployment_manifest import EXPECTED_REPOSITORY, LEGACY_REPOSITORY
@@ -74,6 +75,17 @@ def same_ledger(expected, actual):
         return sorted((r["version"], r["checksum"], r["success"]) for r in rows)
     if normalized(expected) != normalized(actual):
         raise VerificationError("baseline_ledger_mismatch")
+
+
+def wordlist_fields(runtime, wordlist_id):
+    wordlist_id = uuid.UUID(wordlist_id)
+    # Keep each JSON value in PostgreSQL's canonical form. This distinguishes
+    # a SQL null from an absent column or the string "null".
+    row = runtime.sql(
+        "SELECT (SELECT jsonb_object_agg(key, value::text)"
+        " FROM jsonb_each(to_jsonb(w))) FROM wordlists w WHERE w.id='" + str(wordlist_id) + "'"
+    )
+    return json.loads(row) if row else {}
 
 
 def catalog_recovery_state(runtime):
@@ -158,11 +170,12 @@ def rehearse(args, runtime_factory=IsolatedRuntime):
         runtime.stop_app()
         baseline_snapshot = runtime.snapshot() if recovery_mode != "forward_only" else None
         baseline_columns = runtime.table_columns() if interval["versions"] and recovery_mode != "forward_only" else None
-        fixture_before = runtime.sql("SELECT row_to_json(w) FROM wordlists w WHERE id='" + wordlist["id"] + "'")
+        fixture_before = wordlist_fields(runtime, wordlist["id"])
         runtime.start_app(args.artifact)
         verify_ledger(info, runtime.ledger())
-        fixture_after = runtime.sql("SELECT row_to_json(w) FROM wordlists w WHERE id='" + wordlist["id"] + "'")
-        if fixture_before != fixture_after:
+        fixture_after = wordlist_fields(runtime, wordlist["id"])
+        # A new defaulted column may appear, but existing values and columns must survive.
+        if not fixture_before or any(fixture_after.get(key) != value for key, value in fixture_before.items()):
             raise VerificationError("existing_wordlist_changed_by_upgrade")
         runtime.client().roundtrip(wordlist=wordlist)
         runtime.stop_app()
