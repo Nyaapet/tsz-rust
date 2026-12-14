@@ -404,6 +404,12 @@ async fn author_controls_publication_and_admin_cannot_author_even_with_legacy_gr
 async fn management_permissions_and_migration_rollback_guard(pool: PgPool) {
     // Empty migration rollback and reapply preserve the prior schema.
     sqlx::raw_sql(include_str!(
+        "../../migrations/20261214020000_class_learning.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
         "../../migrations/20261012120000_wordlist_management.down.sql"
     ))
     .execute(&pool)
@@ -431,14 +437,24 @@ async fn management_permissions_and_migration_rollback_guard(pool: PgPool) {
     let manager = admin(&pool).await;
     let a = entry(&pool, "permissions").await;
     let id = legacy_platform(&pool, manager, &[a]).await;
-    assert!(
-        sqlx::raw_sql(include_str!(
-            "../../migrations/20261012120000_wordlist_management.down.sql"
-        ))
-        .execute(&pool)
-        .await
-        .is_err()
+    let error = sqlx::raw_sql(include_str!(
+        "../../migrations/20261012120000_wordlist_management.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    let error = error.as_database_error().unwrap();
+    assert_eq!(error.code().as_deref(), Some("P0001"));
+    assert_eq!(
+        error.message(),
+        "wordlist management data requires explicit migration before rollback"
     );
+    sqlx::raw_sql(include_str!(
+        "../../migrations/20261214020000_class_learning.up.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
     let viewer = admin(&pool).await;
     sqlx::query("UPDATE admins SET role='admin' WHERE id=$1")
         .bind(viewer)

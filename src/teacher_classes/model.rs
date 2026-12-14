@@ -1,0 +1,426 @@
+use chrono::{DateTime, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+use sqlx::FromRow;
+use utoipa::{IntoParams, ToSchema};
+use uuid::Uuid;
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ClassSearch {
+    pub q: Option<String>,
+    #[param(minimum = 1)]
+    pub page: Option<u32>,
+    #[param(minimum = 1, maximum = 100)]
+    pub page_size: Option<u32>,
+}
+
+#[derive(Serialize, FromRow, ToSchema)]
+pub struct Campus {
+    pub id: Uuid,
+    pub name: String,
+    pub enabled: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct CampusList {
+    pub items: Vec<Campus>,
+    pub total: i64,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateCampus {
+    #[schema(min_length = 1, max_length = 50)]
+    pub name: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateCampus {
+    #[schema(min_length = 1, max_length = 50)]
+    pub name: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateTeacherClass {
+    #[schema(min_length = 1, max_length = 50)]
+    pub name: String,
+    pub campus_id: Uuid,
+}
+
+#[derive(Serialize, FromRow, ToSchema)]
+pub struct TeacherClass {
+    pub missing_settings: i64,
+    pub member_count: i64,
+    pub wordlist_count: i64,
+    pub task_count: i64,
+    pub pending_count: i64,
+
+    pub id: Uuid,
+    pub name: String,
+    pub code: String,
+    pub campus_id: Uuid,
+    pub campus_name: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct TeacherClassList {
+    pub items: Vec<TeacherClass>,
+    pub total: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema, FromRow)]
+#[serde(deny_unknown_fields)]
+pub struct JoinInfo {
+    pub class_id: Uuid,
+    pub class_name: String,
+    pub campus_name: String,
+    pub teacher_name: String,
+    pub status: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema, FromRow)]
+#[serde(deny_unknown_fields)]
+pub struct ClassRequest {
+    pub id: Uuid,
+    pub student_name: String,
+    pub avatar_url: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ClassProgress {
+    pub covered: i64,
+    pub total: i64,
+    pub answered: i64,
+    pub correct: i64,
+    pub graded: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClassMember {
+    pub class_id: Uuid,
+    pub id: Uuid,
+    pub student_name: String,
+    pub avatar_url: String,
+    #[schema(required = true)]
+    pub cefr_level: Option<String>,
+    #[schema(required = true)]
+    pub english_variant: Option<String>,
+    pub joined_at: DateTime<Utc>,
+    pub progress: ClassProgress,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema, FromRow)]
+#[serde(deny_unknown_fields)]
+pub struct ClassSource {
+    pub id: Uuid,
+    pub name: String,
+    pub author_name: String,
+    pub is_private: bool,
+    pub available: bool,
+    pub changed: bool,
+    pub item_count: i64,
+    pub custom_count: i64,
+    #[schema(required = true)]
+    pub min_questions: Option<i64>,
+    #[schema(required = true)]
+    pub max_questions: Option<i64>,
+    pub like_count: i64,
+    pub favorite_count: i64,
+    pub tip_amount: String,
+    pub other_task_count: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClassUnit {
+    pub word: String,
+    pub definition: String,
+    pub answered: i64,
+    pub correct: i64,
+    pub question_type: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClassStudyList {
+    pub source: ClassSource,
+    pub progress: ClassProgress,
+    pub units: Vec<ClassUnit>,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClassStudy {
+    pub member: ClassMember,
+    pub wordlists: Vec<ClassStudyList>,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema, FromRow)]
+#[serde(deny_unknown_fields)]
+pub struct ClassTarget {
+    pub id: Uuid,
+    pub name: String,
+    pub member_count: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClassTask {
+    pub id: Uuid,
+    pub name: String,
+    pub kind: String,
+    pub question_type: String,
+    pub classes: Vec<ClassTarget>,
+    pub item_count: i64,
+    #[schema(required = true)]
+    pub daily_count: Option<i64>,
+    #[schema(required = true)]
+    pub start_date: Option<NaiveDate>,
+    #[schema(required = true)]
+    pub end_date: Option<NaiveDate>,
+    pub status: String,
+    #[schema(required = true)]
+    pub average: Option<f64>,
+    #[schema(required = true)]
+    pub median: Option<f64>,
+    #[schema(required = true)]
+    pub today: Option<f64>,
+    #[schema(required = true)]
+    pub accuracy: Option<f64>,
+    pub completed: i64,
+    pub participating: i64,
+    pub started: i64,
+    pub excluded: i64,
+    pub blocked: bool,
+    pub wordlist_count: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClassTaskDetail {
+    pub task: ClassTask,
+    pub members: Vec<ClassMember>,
+    pub sources: Vec<ClassSource>,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TaskDraft {
+    pub name: String,
+    pub class_ids: Vec<Uuid>,
+    pub wordlist_ids: Vec<Uuid>,
+    pub kind: String,
+    pub question_type: String,
+    #[schema(required = true)]
+    pub daily_count: Option<i64>,
+    #[schema(required = true)]
+    pub start_date: Option<NaiveDate>,
+    #[schema(required = true)]
+    pub end_date: Option<NaiveDate>,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TaskPreview {
+    pub fingerprint: String,
+    pub classes: Vec<ClassTarget>,
+    pub participating: i64,
+    pub excluded: i64,
+    pub min_questions: i64,
+    pub max_questions: i64,
+    pub private_count: i64,
+    pub insufficient_days: bool,
+    pub missing_settings: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourcePreview {
+    pub fingerprint: String,
+    pub member_count: i64,
+    pub added: i64,
+    pub removed: i64,
+    pub private_count: i64,
+    pub min_questions: i64,
+    pub max_questions: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClassSources {
+    pub revision: i64,
+    pub items: Vec<ClassSource>,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClassWork {
+    pub added: i64,
+    pub removed: i64,
+    pub revision: i64,
+    pub id: Uuid,
+    pub name: String,
+    pub class_names: Vec<String>,
+    pub kind: String,
+    pub status: String,
+    pub progress: ClassProgress,
+    pub today_answered: i64,
+    pub today_total: i64,
+    #[schema(required = true)]
+    pub end_date: Option<NaiveDate>,
+    pub blocked: bool,
+    pub wordlists: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClassExercise {
+    pub id: Uuid,
+    pub definition: String,
+    pub part_of_speech: String,
+    pub options: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClassAnswer {
+    pub correct: bool,
+    pub answer: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClassTurn {
+    pub work: ClassWork,
+    #[schema(required = true)]
+    pub question: Option<ClassExercise>,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClassResponse {
+    pub question_id: Uuid,
+    pub answer: String,
+    pub idempotency_key: Uuid,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct JoinList {
+    pub items: Vec<JoinInfo>,
+    pub total: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ClassRequests {
+    pub items: Vec<ClassRequest>,
+    pub total: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ClassMembers {
+    pub items: Vec<ClassMember>,
+    pub total: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ClassTasks {
+    pub items: Vec<ClassTask>,
+    pub total: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ClassWorks {
+    pub items: Vec<ClassWork>,
+    pub total: i64,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClassCodeInput {
+    pub code: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClassDecision {
+    pub approve: bool,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmSources {
+    pub wordlist_ids: Vec<Uuid>,
+    pub refresh_ids: Vec<Uuid>,
+    pub revision: i64,
+    pub fingerprint: String,
+    pub idempotency_key: Uuid,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PublishTask {
+    pub name: String,
+    pub class_ids: Vec<Uuid>,
+    pub wordlist_ids: Vec<Uuid>,
+    pub kind: String,
+    pub question_type: String,
+    #[schema(required = true)]
+    pub daily_count: Option<i64>,
+    #[schema(required = true)]
+    pub start_date: Option<NaiveDate>,
+    #[schema(required = true)]
+    pub end_date: Option<NaiveDate>,
+    pub fingerprint: String,
+    pub idempotency_key: Uuid,
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in=Query)]
+pub struct CodeQuery {
+    pub code: String,
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in=Query)]
+pub struct ClassFilter {
+    pub class_id: Option<Uuid>,
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in=Query)]
+pub struct StudyQuery {
+    pub task_id: Option<Uuid>,
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in=Query)]
+pub struct TaskQuery {
+    pub q: Option<String>,
+    pub page: Option<u32>,
+    pub page_size: Option<u32>,
+    pub class_id: Option<Uuid>,
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in=Query)]
+pub struct MemberQuery {
+    pub q: Option<String>,
+    pub page: Option<u32>,
+    pub page_size: Option<u32>,
+    pub sort: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourceEdit {
+    pub wordlist_ids: Vec<Uuid>,
+    pub refresh_ids: Vec<Uuid>,
+    pub revision: i64,
+}

@@ -558,6 +558,9 @@ pub const ROUTE_POLICIES: &[(&str, &str, RoutePolicy)] = &[
         "/users/{id}/identity-documents/{file_id}",
         RoutePolicy::All(&["users.read_identity"]),
     ),
+    ("GET", "/campuses", RoutePolicy::SuperAdmin),
+    ("POST", "/campuses", RoutePolicy::SuperAdmin),
+    ("PATCH", "/campuses/{id}", RoutePolicy::SuperAdmin),
     ("GET", "/users", RoutePolicy::All(&["users.access"])),
     ("GET", "/users/{id}", RoutePolicy::All(&["users.access"])),
     ("PATCH", "/users/{id}", RoutePolicy::All(&["users.edit"])),
@@ -1189,6 +1192,7 @@ mod tests {
             (include_str!("../lexicon_next/mod.rs"), "/lexicon-next"),
             (include_str!("../question_bank/handler.rs"), ""),
             (include_str!("../speech/preview/router.rs"), "/speech"),
+            (include_str!("../teacher_classes/mod.rs"), ""),
             (include_str!("../teacher_certification/mod.rs"), ""),
             (include_str!("../wordlists/custom_audio/handler.rs"), ""),
         ];

@@ -229,6 +229,13 @@ async fn answer_counts(
               AND NOT (a.grading_version=$4 AND a.normalized_answer='skipped')
               AND NOT (a.grading_version=$5 AND a.submitted_answer='')
             UNION ALL
+            SELECT s.membership,a.unit_key,CASE WHEN a.question_type='choice' THEN 'choice_id_v1' ELSE 'spelling_exact_v1' END,a.correct
+            FROM class_progress_sources s JOIN class_answers a ON a.id=s.answer_id
+            JOIN class_works w ON w.id=a.work_id
+            WHERE w.student_id=$1 AND s.wordlist_id=$2 AND s.public_generation IS NOT DISTINCT FROM $3
+              AND (s.custom_word IS NULL OR EXISTS (SELECT FROM wordlist_items i WHERE i.wordlist_id=$2
+                AND i.learning_membership_id=s.membership AND i.custom_word=s.custom_word))
+            UNION ALL
             SELECT q.membership_id, NULL, $4,
                    CASE WHEN q.disposition='confirmed' THEN true END
             FROM follow_along_runs r JOIN follow_along_questions q ON q.run_id=r.id

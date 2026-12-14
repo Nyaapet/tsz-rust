@@ -238,7 +238,7 @@ pub async fn sources(
     auth: &AuthUser,
     ids: &[Uuid],
 ) -> Result<SourceAccess, AppError> {
-    source_access(tx, auth, ids, SourceScope::All, None).await
+    source_access(tx, auth.subject, ids, SourceScope::All, None).await
 }
 /// Grace is scoped to a run, not a task or user: only a run that was already in
 /// flight when the wordlist was deleted may finish from its frozen questions.
@@ -251,8 +251,14 @@ pub async fn sources_for_questions(
 ) -> Result<SourceAccess, AppError> {
     let refs: Vec<_> = questions.iter().collect();
     let entries: Vec<_> = questions.iter().filter_map(|q| q.entry_id).collect();
-    let mut access =
-        source_access(tx, auth, ids, SourceScope::Selected(&entries), Some(run)).await?;
+    let mut access = source_access(
+        tx,
+        auth.subject,
+        ids,
+        SourceScope::Selected(&entries),
+        Some(run),
+    )
+    .await?;
     add_choice_sources(tx, &mut access, &refs, LearningSourceUse::ExistingQuestion).await?;
     Ok(access)
 }
@@ -263,7 +269,8 @@ pub async fn sources_for_units(
     questions: &[&QuestionRow],
 ) -> Result<SourceAccess, AppError> {
     let entries: Vec<_> = questions.iter().filter_map(|q| q.entry_id).collect();
-    let mut access = source_access(tx, auth, ids, SourceScope::Selected(&entries), None).await?;
+    let mut access =
+        source_access(tx, auth.subject, ids, SourceScope::Selected(&entries), None).await?;
     access
         .entries
         .retain(|_, publication| LearningSourceUse::NewQuestion.accepts(publication));
@@ -276,7 +283,7 @@ pub async fn sources_for_entries(
     ids: &[Uuid],
     entries: &[Uuid],
 ) -> Result<SourceAccess, AppError> {
-    source_access(tx, auth, ids, SourceScope::Selected(entries), None).await
+    source_access(tx, auth.subject, ids, SourceScope::Selected(entries), None).await
 }
 async fn add_choice_sources(
     tx: &mut Tx<'_>,
@@ -366,12 +373,20 @@ pub(super) async fn progress_memberships(
     auth: &AuthUser,
     id: Uuid,
 ) -> Result<SourceAccess, AppError> {
-    source_access(tx, auth, &[id], SourceScope::Memberships, None).await
+    source_access(tx, auth.subject, &[id], SourceScope::Memberships, None).await
 }
 
+/// The caller must check teacher ownership and the class sharing policy before projection.
+pub(crate) async fn sources_for_owner(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    ids: &[Uuid],
+) -> Result<SourceAccess, AppError> {
+    source_access(tx, owner, ids, SourceScope::All, None).await
+}
 async fn source_access(
     tx: &mut Tx<'_>,
-    auth: &AuthUser,
+    subject: Uuid,
     ids: &[Uuid],
     scope: SourceScope<'_>,
     run: Option<&RunRow>,
@@ -389,8 +404,7 @@ async fn source_access(
         let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users u WHERE id=$1 AND status='active' AND NOT EXISTS(SELECT 1 FROM account_deletion_requests d WHERE d.user_id=u.id AND d.status='pending' AND d.effective_at<=clock_timestamp()))").bind(owner).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
         let in_grace = grace.contains_key(&id);
         if in_grace
-            || ((owner.is_none() || active)
-                && (owner == Some(auth.subject) || state == "published"))
+            || ((owner.is_none() || active) && (owner == Some(subject) || state == "published"))
         {
             lists.insert(
                 id,
@@ -399,7 +413,7 @@ async fn source_access(
                     if in_grace {
                         None
                     } else {
-                        (owner != Some(auth.subject)).then_some(generation)
+                        (owner != Some(subject)).then_some(generation)
                     },
                 ),
             );

@@ -7,6 +7,8 @@ const DOWN: &str = include_str!("../migrations/20261006040000_wordlists.down.sql
 async fn empty_roundtrip_and_content_prevents_destructive_down(pool: PgPool) {
     let mut tx = pool.begin().await.unwrap();
     sqlx::raw_sql(concat!(
+        include_str!("../migrations/20261214020000_class_learning.down.sql"),
+        "\n",
         include_str!("../migrations/20261208104500_multiselect_topic_recall.down.sql"),
         "\n",
         include_str!("../migrations/20261208103000_multiselect_evidence.down.sql"),
@@ -164,6 +166,8 @@ async fn empty_roundtrip_and_content_prevents_destructive_down(pool: PgPool) {
     .execute(&mut *tx)
     .await
     .unwrap();
+    // This fixture restores the wordlist schema for the assertions below,
+    // without reapplying the learning migrations that the classroom views need.
     sqlx::query("SET LOCAL enable_seqscan=off")
         .execute(&mut *tx)
         .await

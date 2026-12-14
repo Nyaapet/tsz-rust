@@ -168,6 +168,32 @@ pub(crate) async fn record_answer(
     answer_id: Uuid,
     access: &SourceAccess,
 ) -> Result<(), AppError> {
+    record_spelling(
+        tx,
+        user,
+        question,
+        answer_id,
+        access,
+        SpellingSource::Personal(run),
+    )
+    .await
+}
+
+pub(crate) enum SpellingSource<'a> {
+    Personal(&'a RunRow),
+    Classroom(LearningContext, &'a [(Uuid, Uuid, Option<i64>)]),
+}
+
+/// Both sources have a unique persisted first answer. A class must separately prove
+/// the learner can access the source outside the class before recording a memory.
+pub(crate) async fn record_spelling(
+    tx: &mut Tx<'_>,
+    user: Uuid,
+    question: &QuestionRow,
+    answer_id: Uuid,
+    access: &SourceAccess,
+    source: SpellingSource<'_>,
+) -> Result<(), AppError> {
     if question
         .entry_id
         .as_ref()
@@ -197,14 +223,46 @@ pub(crate) async fn record_answer(
     if seen {
         return Ok(());
     }
-    let (correct, at): (bool, DateTime<Utc>) = sqlx::query_as(
-        "SELECT is_correct,accepted_at FROM learning_answers WHERE id=$1 AND question_id=$2",
-    )
-    .bind(answer_id)
-    .bind(question.id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(AppError::internal)?;
+    let personal = [(
+        question.source_wordlist_id,
+        question.source_membership_id,
+        question.source_public_generation,
+    )];
+    let (context, generation, grading, sql, sources) = match source {
+        SpellingSource::Personal(run) => {
+            let versions = if run.generation_version
+                == crate::learning_tasks::question::WORDLIST_GENERATION_VERSION
+            {
+                (GENERATION_VERSION, GRADING_VERSION)
+            } else {
+                (
+                    run.generation_version.as_str(),
+                    run.grading_version.as_str(),
+                )
+            };
+            (
+                serde_json::from_value(run.settings_snapshot.clone())
+                    .map_err(AppError::internal)?,
+                versions.0,
+                versions.1,
+                "SELECT is_correct,accepted_at FROM learning_answers WHERE id=$1 AND question_id=$2",
+                &personal[..],
+            )
+        }
+        SpellingSource::Classroom(context, sources) => (
+            context,
+            GENERATION_VERSION,
+            GRADING_VERSION,
+            "SELECT correct,accepted_at FROM class_answers WHERE id=$1 AND goal_id=$2 AND question_type='spelling'",
+            sources,
+        ),
+    };
+    let (correct, at): (bool, DateTime<Utc>) = sqlx::query_as(sql)
+        .bind(answer_id)
+        .bind(question.id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
     let enabled_at: DateTime<Utc> =
         sqlx::query_scalar("SELECT enabled_at FROM learning_memory_enrollments WHERE user_id=$1")
             .bind(user)
@@ -214,28 +272,12 @@ pub(crate) async fn record_answer(
     if at < enabled_at {
         return Ok(());
     }
-    let context: LearningContext =
-        serde_json::from_value(run.settings_snapshot.clone()).map_err(AppError::internal)?;
     let prompt: LearningPrompt =
         serde_json::from_value(question.prompt_snapshot.clone()).map_err(AppError::internal)?;
     let answer: AnswerSnapshot =
         serde_json::from_value(question.answer_snapshot.clone()).map_err(AppError::internal)?;
-    let mut submitted_signature = signature(
-        question,
-        &context,
-        &prompt,
-        &answer,
-        if run.generation_version == crate::learning_tasks::question::WORDLIST_GENERATION_VERSION {
-            GENERATION_VERSION
-        } else {
-            &run.generation_version
-        },
-        if run.generation_version == crate::learning_tasks::question::WORDLIST_GENERATION_VERSION {
-            GRADING_VERSION
-        } else {
-            &run.grading_version
-        },
-    )?;
+    let mut submitted_signature =
+        signature(question, &context, &prompt, &answer, generation, grading)?;
     let canonical = current_candidate(question, &context, access)?;
     let current_signature = canonical
         .as_ref()
@@ -335,16 +377,18 @@ pub(crate) async fn record_answer(
             .bind(schedule.stage.as_str()).bind(schedule.interval_step).bind(schedule.due_at)
             .bind(schedule.last_feedback_at).bind(at).execute(&mut **tx).await.map_err(AppError::internal)?;
     }
-    // A deleted wordlist's in-flight grace is not permission for a new review source.
-    if access.members.get(&(
-        question.source_wordlist_id,
-        question.entry_id.expect("platform memory"),
-    )) == Some(&question.source_membership_id)
-        && !access.grace.contains_key(&question.source_wordlist_id)
-    {
+    // One answer advances the memory once. Each independent, still-current public
+    // source can keep the memory available even if a different list is withdrawn.
+    let entry = question.entry_id.expect("platform memory");
+    for &(list, membership, public_generation) in sources {
+        if access.members.get(&(list, entry)) != Some(&membership)
+            || access.grace.contains_key(&list)
+        {
+            continue;
+        }
         sqlx::query("INSERT INTO learning_memory_sources(memory_id,user_id,wordlist_id,membership_id,public_generation,entry_archive_generation,observed_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(memory_id,wordlist_id) DO UPDATE SET membership_id=EXCLUDED.membership_id,public_generation=EXCLUDED.public_generation,entry_archive_generation=EXCLUDED.entry_archive_generation,observed_at=EXCLUDED.observed_at")
-            .bind(id).bind(user).bind(question.source_wordlist_id).bind(question.source_membership_id)
-            .bind(question.source_public_generation).bind(question.entry_archive_generation).bind(at)
+            .bind(id).bind(user).bind(list).bind(membership)
+            .bind(public_generation).bind(question.entry_archive_generation).bind(at)
             .execute(&mut **tx).await.map_err(AppError::internal)?;
     }
     write_event(

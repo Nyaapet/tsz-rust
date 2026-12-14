@@ -97,6 +97,13 @@ async fn migration_rollback_preserves_even_cancelled_zero_balance_consent(pool: 
     let down = include_str!("../migrations/20261006010000_account_deletion.down.sql");
     let up = include_str!("../migrations/20261006010000_account_deletion.up.sql");
     let mut tx = pool.begin().await.unwrap();
+    // The fully migrated fixture includes classroom views over account deletion requests.
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261214020000_class_learning.down.sql"
+    ))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
     sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
     sqlx::raw_sql(up).execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();
@@ -104,7 +111,13 @@ async fn migration_rollback_preserves_even_cancelled_zero_balance_consent(pool: 
     let req = apply(&state, &auth, "0").await;
     service::cancel(&state, &auth, req.id).await.unwrap();
     let mut tx = pool.begin().await.unwrap();
-    assert!(sqlx::raw_sql(down).execute(&mut *tx).await.is_err());
+    let error = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+    let error = error.as_database_error().unwrap();
+    assert_eq!(error.code().as_deref(), Some("P0001"));
+    assert_eq!(
+        error.message(),
+        "cannot remove account deletion consent or lifecycle evidence"
+    );
     tx.rollback().await.unwrap();
 }
 
