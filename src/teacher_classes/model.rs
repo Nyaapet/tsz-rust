@@ -43,15 +43,16 @@ pub struct ClassNameSuggestions {
 pub struct CreateTeacherClass {
     #[schema(min_length = 1, max_length = 50)]
     pub name: String,
-    #[schema(max_length = 50)]
+    /// 学校名称为单行文字，去首尾空白后最多 50 个字符；空白按 null 保存。
     pub campus_name: Option<String>,
 }
 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateClassCampus {
+    /// 学校名称为单行文字，去首尾空白后最多 50 个字符；空白按 null 保存。
     #[serde(deserialize_with = "Deserialize::deserialize")]
-    #[schema(required = true, max_length = 50)]
+    #[schema(required = true)]
     pub campus_name: Option<String>,
 }
 

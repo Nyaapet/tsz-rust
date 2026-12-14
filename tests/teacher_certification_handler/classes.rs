@@ -87,6 +87,33 @@ async fn name_suggestions_require_teacher_and_default_to_own_classes(pool: PgPoo
     assert_eq!(status, 422);
 }
 
+#[test]
+fn campus_patch_openapi_declares_bad_requests() {
+    use utoipa::OpenApi;
+
+    let spec = serde_json::to_value(tsz_rust::openapi::ApiDoc::openapi()).unwrap();
+    let responses = &spec["paths"]["/api/v1/teacher/classes/{id}"]["patch"]["responses"];
+    assert!(responses.get("400").is_some());
+}
+
+#[test]
+fn campus_request_openapi_describes_the_normalized_length() {
+    use utoipa::OpenApi;
+
+    let spec = serde_json::to_value(tsz_rust::openapi::ApiDoc::openapi()).unwrap();
+    let schemas = &spec["components"]["schemas"];
+    for name in ["CreateTeacherClass", "UpdateClassCampus"] {
+        let campus = &schemas[name]["properties"]["campus_name"];
+        assert!(campus.get("maxLength").is_none(), "{name}: {campus}");
+        let description = campus["description"].as_str().unwrap();
+        assert!(description.contains("去首尾空白后最多 50 个字符"));
+    }
+    assert_eq!(
+        schemas["UpdateClassCampus"]["required"],
+        json!(["campus_name"])
+    );
+}
+
 #[sqlx::test]
 async fn campus_text_belongs_to_one_class(pool: PgPool) {
     let state = AppState::for_test(pool.clone());
@@ -201,6 +228,18 @@ async fn campus_text_belongs_to_one_class(pool: PgPool) {
         "South 校区"
     );
 
+    let boundary = "界".repeat(50);
+    let (status, edited) = send(
+        &state,
+        "PATCH",
+        &detail,
+        &teacher,
+        json!({"campus_name":format!(" {boundary} ")}),
+    )
+    .await;
+    assert_eq!(status, 200, "{edited}");
+    assert_eq!(edited["campus_name"], boundary);
+
     assert_eq!(
         send(
             &state,
@@ -254,6 +293,36 @@ async fn campus_text_belongs_to_one_class(pool: PgPool) {
         .0,
         403
     );
+}
+
+#[sqlx::test]
+async fn campus_patch_returns_bad_request_for_invalid_path_or_json(pool: PgPool) {
+    let owner = user(&pool).await;
+    let state = AppState::for_test(pool);
+    let token = state.token_manager.generate(owner, "student").unwrap();
+    for (id, body, code) in [
+        (
+            "not-a-uuid".to_owned(),
+            r#"{"campus_name":null}"#,
+            "invalid_path_parameter",
+        ),
+        (Uuid::now_v7().to_string(), "{", "invalid_json"),
+    ] {
+        let response = tsz_rust::router(state.clone())
+            .oneshot(
+                Request::patch(format!("{CLASSES}/{id}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let problem: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(problem["code"], code);
+    }
 }
 
 #[sqlx::test]

@@ -63,7 +63,7 @@ pub async fn class_detail(
 
 #[utoipa::path(patch,path="/api/v1/teacher/classes/{id}",tag="teacher-classes",params(("id"=Uuid,Path)),
     request_body=UpdateClassCampus,
-    responses((status=200,body=TeacherClass),(status=401),(status=403),(status=404),(status=422)),security(("bearer_auth"=[])))]
+    responses((status=200,body=TeacherClass),(status=400),(status=401),(status=403),(status=404),(status=422)),security(("bearer_auth"=[])))]
 pub async fn update_class_campus(
     State(state): State<AppState>,
     auth: AuthUser,
