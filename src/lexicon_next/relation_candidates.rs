@@ -42,7 +42,7 @@ async fn published_senses(
             SELECT snapshot->'draft' AS draft FROM lexicon_next.publications
             WHERE entry_id=e.id ORDER BY lifecycle_revision DESC LIMIT 1
          ) p ON true
-         WHERE e.status='published' AND e.target_language='en' AND e.medium_locale=$2
+         WHERE e.status='published' AND NOT EXISTS(SELECT FROM private_practice.copies managed WHERE managed.entry_id=e.id) AND e.target_language='en' AND e.medium_locale=$2
            AND e.id<>$1 AND (
              e.id=ANY($5) OR lexicon.question_candidate_key_v1(p.draft->>'headword')=ANY($3)
              OR ($4<>'' AND starts_with(lexicon.question_candidate_key_v1(p.draft->>'headword'),$4))

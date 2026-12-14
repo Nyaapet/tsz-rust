@@ -21,6 +21,11 @@ pub enum WordlistState {
 #[serde(deny_unknown_fields)]
 pub struct Wordlist {
     pub id: Uuid,
+    /// Present only on an authorized, time-limited personal practice list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    #[sqlx(default)]
+    pub practice_expires_at: Option<DateTime<Utc>>,
     #[schema(required = true)]
     pub owner_user_id: Option<Uuid>,
     pub owner_name: String,

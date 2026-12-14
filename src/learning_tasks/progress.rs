@@ -239,7 +239,7 @@ async fn answer_counts(
             SELECT q.membership_id, NULL, $4,
                    CASE WHEN q.disposition='confirmed' THEN true END
             FROM follow_along_runs r JOIN follow_along_questions q ON q.run_id=r.id
-            JOIN lexicon_next.dictionary_publications p ON p.entry_id=q.entry_id
+            JOIN private_practice.dictionary_publications p ON p.entry_id=q.entry_id
             WHERE r.user_id=$1 AND r.wordlist_id=$2
               AND r.public_generation IS NOT DISTINCT FROM $3
               AND q.disposition IN ('confirmed','uncertain')

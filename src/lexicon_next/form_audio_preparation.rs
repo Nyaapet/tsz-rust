@@ -31,7 +31,11 @@ impl Status {
     pub(super) fn blocking_issue(&self, entry: Uuid) -> Option<(Uuid, &str, &str)> {
         match self {
             Self::Unneeded | Self::Ready => None,
-            Self::Missing(_) => Some((entry, "form_audio_unprepared", "请检查发布以准备词形配音")),
+            Self::Missing(_) => Some((
+                entry,
+                "form_audio_unprepared",
+                "词形配音尚未准备，请启动复核和配音。",
+            )),
             Self::Running { node, message } => Some((*node, "form_audio_preparing", message)),
             Self::Failed { message, node, .. } => Some((*node, "form_audio_failed", message)),
         }

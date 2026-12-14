@@ -26,6 +26,8 @@ mod learning_publication;
 pub use learning_publication::backfill_learning_publications;
 pub mod list_model;
 pub mod model;
+pub(crate) mod practice;
+pub(crate) mod practice_copy;
 mod preview_timing;
 pub mod publication_model;
 pub mod publications;
@@ -125,6 +127,14 @@ pub fn router() -> Router<AppState> {
         .route(
             "/test-fixtures/dialect-pair",
             axum::routing::post(test_fixtures::create),
+        )
+        .route(
+            "/test-resources/copy-draft",
+            axum::routing::post(practice_copy::copy_draft),
+        )
+        .route(
+            "/test-resources/practice",
+            axum::routing::post(practice::practice),
         )
         .route(
             "/test-resources/purge",
@@ -489,6 +499,7 @@ pub async fn read(
 ) -> Result<Json<NextEntry>, AppError> {
     let access = permissions::load(&state, &auth).await?;
     access.require("words.access")?;
+    practice_copy::require_scope(&state, &headers, auth.subject, &[id]).await?;
     let mut tx = repository::read_snapshot(&state.pool).await?;
     let mut entry = repository::get_on(&mut tx, id).await?;
     load_editor_resources(&mut tx, &mut entry, &headers, &access).await?;
@@ -689,6 +700,7 @@ pub async fn view(
     let access = permissions::load(&state, &auth).await?;
     access.require("words.access")?;
     language::require_medium(&query.medium_locale)?;
+    practice_copy::require_scope(&state, &headers, auth.subject, &[id]).await?;
     let mut tx = repository::read_snapshot(&state.pool).await?;
     let mut entry = repository::get_on(&mut tx, id).await?;
     if supports_medium_ownership(&headers)
@@ -957,6 +969,7 @@ pub async fn workspace_read(
     permissions::load(&state, &auth)
         .await?
         .require("words.access")?;
+    practice_copy::require_scope(&state, &headers, auth.subject, &[id]).await?;
     let mut result = workspace::get(&state.pool, id).await?;
     publication_statuses(&headers, std::slice::from_mut(&mut result));
     Ok(Json(result))
@@ -999,11 +1012,13 @@ pub async fn workspace_annotation(
     State(state): State<AppState>,
     auth: AdminAuth,
     ApiPath(id): ApiPath<Uuid>,
+    headers: axum::http::HeaderMap,
     ApiJson(input): ApiJson<NextAnnotationInput>,
 ) -> Result<Json<NextAnnotationResult>, AppError> {
     permissions::load(&state, &auth)
         .await?
         .require("words.edit")?;
+    practice_copy::require_scope(&state, &headers, auth.subject, &[id]).await?;
     Ok(Json(
         workspace::annotation(&state.pool, &auth, id, input).await?,
     ))
@@ -1012,11 +1027,14 @@ pub async fn workspace_annotation(
 pub async fn workspace_command(
     State(state): State<AppState>,
     auth: AdminAuth,
+    headers: axum::http::HeaderMap,
     ApiJson(input): ApiJson<NextListCommand>,
 ) -> Result<Json<NextListCommandResult>, AppError> {
     permissions::load(&state, &auth)
         .await?
         .require("words.access")?;
+    let ids: Vec<_> = input.items.iter().map(|item| item.entry_id).collect();
+    practice_copy::require_scope(&state, &headers, auth.subject, &ids).await?;
     Ok(Json(workspace::command(&state.pool, &auth, input).await?))
 }
 

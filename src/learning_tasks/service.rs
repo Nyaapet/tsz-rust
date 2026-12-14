@@ -175,7 +175,7 @@ pub(super) async fn candidates_for_sources(
             &custom,
             spelling,
             multiple,
-            prepare_multiselect_review,
+            prepare_multiselect_review && access.practice_run.is_none(),
         )
         .await?;
         if multiple && choice::multi_allows_single(policy) {

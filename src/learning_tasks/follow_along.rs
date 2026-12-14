@@ -37,6 +37,7 @@ pub(crate) async fn begin_run<'a>(
 pub(crate) struct CurrentQuestion {
     pub question: Question,
     pub key: String,
+    pub practice_run: Option<String>,
 }
 
 pub(crate) fn question_view(
@@ -97,7 +98,11 @@ pub(crate) async fn require_current(
     let key = frozen_audio_key(tx, &question)
         .await?
         .ok_or_else(unavailable)?;
-    Ok(CurrentQuestion { question, key })
+    Ok(CurrentQuestion {
+        question,
+        key,
+        practice_run: access.practice_run,
+    })
 }
 
 pub(crate) async fn attach_attempt_parent(tx: &mut Tx<'_>, q: &Question) -> Result<(), AppError> {

@@ -13,7 +13,8 @@ pub type Tx<'a> = Transaction<'a, Postgres>;
 // SQL interpolation below is limited to these fixed fragments and a boolean lock mode.
 // All request values are bind parameters.
 pub const VISIBLE_OWNER: &str = "(w.owner_admin_id IS NOT NULL OR (u.status='active' AND NOT EXISTS(SELECT 1 FROM account_deletion_requests d WHERE d.user_id=u.id AND d.status='pending' AND d.effective_at<=clock_timestamp())))";
-pub const META: &str = "SELECT w.id,w.owner_user_id,COALESCE(u.display_name,a.display_name) AS owner_name,w.name,w.state,w.revision,(SELECT count(*) FROM wordlist_items i WHERE i.wordlist_id=w.id) AS item_count,w.created_at,w.updated_at FROM wordlists w LEFT JOIN users u ON u.id=w.owner_user_id LEFT JOIN admins a ON a.id=w.owner_admin_id";
+pub const META: &str = "SELECT w.id,w.owner_user_id,COALESCE(u.display_name,a.display_name) AS owner_name,w.name,w.state,w.revision,
+    (SELECT expires_at FROM private_practice.grants g WHERE g.wordlist_id=w.id AND g.run_id=current_setting('tsz.practice_run',true)) AS practice_expires_at,(SELECT count(*) FROM wordlist_items i WHERE i.wordlist_id=w.id) AS item_count,w.created_at,w.updated_at FROM wordlists w LEFT JOIN users u ON u.id=w.owner_user_id LEFT JOIN admins a ON a.id=w.owner_admin_id";
 fn invalid(message: &str) -> AppError {
     AppError::bad_request(ErrorCode::ValidationFailed, message)
 }
@@ -74,6 +75,9 @@ pub async fn lock_list(
     owner: Option<Uuid>,
     write: bool,
 ) -> Result<Wordlist, AppError> {
+    if write {
+        crate::private_practice::require_editable(tx, id).await?;
+    }
     lock_list_metadata(tx, id, owner, write).await?;
     meta(tx, id).await
 }
@@ -534,6 +538,7 @@ async fn read_lock_metadata(
 ) -> Result<(Option<Uuid>, WordlistState, i64), AppError> {
     if let Some(auth) = auth {
         lock_user(tx, auth).await?;
+        crate::private_practice::authorize(tx, auth.subject, &[id]).await?;
         return lock_list_metadata(tx, id, Some(auth.subject), false).await;
     }
     let owner: Option<Uuid> = sqlx::query_scalar(
@@ -566,7 +571,7 @@ pub async fn availability(
     let mut tx = pool.begin().await.map_err(AppError::internal)?;
     let (owner, _, revision) = read_lock_metadata(&mut tx, id, auth).await?;
     let (available_count, unavailable_count, custom_count) = sqlx::query_as(
-        "SELECT count(*) FILTER(WHERE p.publication_id IS NOT NULL OR i.custom_word IS NOT NULL),count(*) FILTER(WHERE p.publication_id IS NULL AND i.custom_word IS NULL),count(*) FILTER(WHERE i.custom_word IS NOT NULL) FROM wordlist_items i LEFT JOIN learning_source.current_publications p ON p.entry_id=i.entry_id WHERE i.wordlist_id=$1",
+        "SELECT count(*) FILTER(WHERE p.publication_id IS NOT NULL OR i.custom_word IS NOT NULL),count(*) FILTER(WHERE p.publication_id IS NULL AND i.custom_word IS NULL),count(*) FILTER(WHERE i.custom_word IS NOT NULL) FROM wordlist_items i LEFT JOIN private_practice.current_publications p ON p.entry_id=i.entry_id WHERE i.wordlist_id=$1",
     ).bind(id).fetch_one(&mut *tx).await.map_err(AppError::internal)?;
     eligible_owner(&mut tx, owner).await?;
     tx.commit().await.map_err(AppError::internal)?;
@@ -659,7 +664,7 @@ pub async fn read_entries_view(
     } else {
         None
     };
-    let rows:Vec<(Uuid,Uuid,serde_json::Value,bool)>=sqlx::query_as("SELECT p.entry_id,p.publication_id,p.snapshot,p.is_next FROM learning_source.current_publications p WHERE p.entry_id=ANY($1)").bind(entry_ids).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
+    let rows:Vec<(Uuid,Uuid,serde_json::Value,bool)>=sqlx::query_as("SELECT p.entry_id,p.publication_id,p.snapshot,p.is_next FROM private_practice.current_publications p WHERE p.entry_id=ANY($1)").bind(entry_ids).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
     rows.into_iter()
         .map(|(id, p, s, is_next)| {
             let entry = if is_next {
@@ -716,7 +721,7 @@ pub async fn item_rows(
         page_size: query.page_size,
     })?;
     // Use only visible current publication labels for both matching and ordering.
-    let from = "wordlist_items i LEFT JOIN learning_source.current_publications p ON p.entry_id=i.entry_id";
+    let from = "wordlist_items i LEFT JOIN private_practice.current_publications p ON p.entry_id=i.entry_id";
     let filter = "i.wordlist_id=$1 AND ($2='' OR strpos(lower(COALESCE(i.custom_word->>'word',p.snapshot#>>'{presentation,label}')),lower($2))>0)";
     let total = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) FROM {from} WHERE {filter}"

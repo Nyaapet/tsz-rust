@@ -728,6 +728,7 @@ pub async fn read(
     permissions::load(&state, &auth)
         .await?
         .require("sentences.access")?;
+    super::practice_copy::require_scope(&state, &headers, auth.subject, &[id]).await?;
     Ok((
         [(VARY, DETAILS_HEADER)],
         Json(for_client(get(&state.pool, id).await?, &headers)),
@@ -951,7 +952,7 @@ fn filter(
         query.push(") AND ");
     }
     query
-        .push("s.target_language=")
+        .push("NOT EXISTS(SELECT FROM private_practice.sentences managed WHERE managed.sentence_id=s.id) AND s.target_language=")
         .push_bind(&selection.target_language);
     if let Some(entry) = referencing_entry {
         query.push(

@@ -503,6 +503,7 @@ pub async fn operation(
     wordlists.sort();
     for id in wordlists {
         if space == LibrarySpace::Owned && input.action != LibraryAction::Move {
+            crate::private_practice::require_editable(&mut tx, id).await?;
             let deleted: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
                 "SELECT deleted_at FROM wordlists WHERE id=$1 AND owner_user_id=$2 FOR UPDATE",
             )

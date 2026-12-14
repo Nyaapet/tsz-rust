@@ -143,7 +143,7 @@ pub async fn prepare_review(
     let allowed: HashSet<Uuid> = if refs.is_empty() {
         HashSet::new()
     } else {
-        sqlx::query_scalar("SELECT publication_id FROM learning_source.current_publications WHERE is_next AND teaching_eligible AND publication_id=ANY($1)")
+        sqlx::query_scalar("SELECT publication_id FROM private_practice.current_publications WHERE is_next AND teaching_eligible AND publication_id=ANY($1)")
             .bind(refs.into_iter().collect::<Vec<_>>()).fetch_all(&mut **tx).await.map_err(AppError::internal)?.into_iter().collect()
     };
     let mut ids = Vec::new();

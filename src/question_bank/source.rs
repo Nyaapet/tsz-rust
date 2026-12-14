@@ -19,7 +19,7 @@ pub(crate) async fn sense_equivalents(
 ) -> Result<HashMap<(Uuid, Uuid), Vec<String>>, AppError> {
     let rows: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
         "SELECT p.id,(s->>'id')::uuid,t->>'text' FROM lexicon_next.publications p
-         JOIN learning_source.next_entries eligible ON eligible.current_publication_id=p.id AND eligible.id=p.entry_id
+         JOIN private_practice.current_publications eligible ON eligible.publication_id=p.id AND eligible.entry_id=p.entry_id AND eligible.is_next AND eligible.teaching_eligible
          JOIN lexicon_next.entries e ON e.id=p.entry_id
          CROSS JOIN LATERAL jsonb_array_elements(p.snapshot#>'{draft,senses}') s
          CROSS JOIN LATERAL jsonb_array_elements(s->'equivalents') t
@@ -126,14 +126,23 @@ async fn project_candidates(
     structured_entries: &HashSet<Uuid>,
 ) -> Result<CandidateRows, AppError> {
     validate_context(level, profile)?;
+    let publications = published::read_learning_in(tx, ids).await?;
+    let mut allowed: Vec<_> = publications.values().filter(|p| usage.accepts(p)).collect();
+    allowed.sort_unstable_by_key(|p| p.entry_id);
+    project_documents(allowed, level, profile, structured_entries)
+}
+
+pub(crate) fn project_documents(
+    allowed: Vec<&published::CurrentPublication>,
+    level: &str,
+    profile: &str,
+    structured_entries: &HashSet<Uuid>,
+) -> Result<CandidateRows, AppError> {
     let dialect = if profile == "BrE" {
         Dialect::Uk
     } else {
         Dialect::Us
     };
-    let publications = published::read_learning_in(tx, ids).await?;
-    let mut allowed: Vec<_> = publications.values().filter(|p| usage.accepts(p)).collect();
-    allowed.sort_unstable_by_key(|p| p.entry_id);
     let mut result = CandidateRows::default();
     for publication in allowed {
         let id = publication.entry_id;

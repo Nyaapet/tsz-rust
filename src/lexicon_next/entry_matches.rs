@@ -31,7 +31,7 @@ pub struct NextEntryMatches {
 // Look up matching forms by normalized spelling first. IN keeps one entry when several
 // locales match. The fallback uses the headword only for entries without current forms.
 fn filter(sql: &mut QueryBuilder<Postgres>, surface: &str, language: &str, medium: Option<&str>) {
-    sql.push(" WHERE e.status<>'archived' AND e.target_language=")
+    sql.push(" WHERE NOT EXISTS(SELECT FROM private_practice.copies managed WHERE managed.entry_id=e.id) AND e.status<>'archived' AND e.target_language=")
         .push_bind(language);
     if let Some(locale) = medium {
         sql.push(" AND e.medium_locale=").push_bind(locale);
@@ -121,7 +121,7 @@ pub async fn find(
         .map_err(AppError::internal)?;
     let annotation_items = if include_annotation_rule {
         let mut rows = super::workspace::select(input.medium_locale.as_deref());
-        rows.push(" WHERE e.status<>'archived' AND e.target_language=")
+        rows.push(" WHERE NOT EXISTS(SELECT FROM private_practice.copies managed WHERE managed.entry_id=e.id) AND e.status<>'archived' AND e.target_language=")
             .push_bind(&input.target_language)
             .push(r#" AND lexicon_next.headword_key(e.headword) COLLATE "und-x-icu" = lower("#)
             .push_bind(&surface.key)

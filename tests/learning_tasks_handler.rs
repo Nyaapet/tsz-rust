@@ -11,6 +11,103 @@ use uuid::Uuid;
 use wordlists_support::historical_run_entry;
 
 #[sqlx::test]
+async fn private_practice_requires_the_exact_student_list_and_live_batch(pool: PgPool) {
+    use wordlists_support::next::{draft_entry_in, publish, scoped_command};
+    let (mut state, owner, ordinary) = setup(&pool).await;
+    let (_, source, saved) =
+        draft_entry_in(&state, "pencil", &["铅笔", "专用词义"], None, |_| {}).await;
+    let actor = wordlists_support::admin(&pool).await;
+    let list = Uuid::now_v7();
+    let batch = Some("lesson-123");
+    wordlists_support::next::enable_practice(&mut state, actor, owner.subject);
+    let copy=scoped_command(&state,actor,"POST","/test-resources/copy-draft",json!({
+        "entry_id":source,"revision":saved["revision"],"lifecycle_revision":1,"sentence_revisions":{}
+    }),batch).await;
+    let entry: Uuid = serde_json::from_value(copy["id"].clone()).unwrap();
+    let entry_path = format!("/entries/{entry}");
+    let copy = scoped_command(&state, actor, "GET", &entry_path, Value::Null, batch).await;
+    let result = publish(&state, actor, &entry_path, &copy, batch).await;
+    let publication: Uuid = serde_json::from_value(result["id"].clone()).unwrap();
+    let path = "/api/v1/me/learning-tasks/preview";
+    let body = json!({"task_type":"longterm","wordlist_ids":[list]});
+    let visible:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM learning_source.current_publications WHERE entry_id=$1 UNION ALL SELECT FROM lexicon_next.dictionary_publications WHERE entry_id=$1 UNION ALL SELECT FROM learning_source.next_choice_candidates WHERE entry_id=$1)")
+        .bind(entry).fetch_one(&pool).await.unwrap();
+    assert!(!visible);
+    let deadline = chrono::Utc::now() + chrono::Duration::hours(1);
+    for _ in 0..2 {
+        let result=scoped_command(&state,actor,"POST","/test-resources/practice",json!({
+            "action":"open","student_id":owner.subject,"wordlist_id":list,"publication_ids":[publication],
+            "expires_at":deadline,"name":"私有练习"
+        }),batch).await;
+        assert_eq!(result["wordlist_id"], json!(list));
+    }
+    assert_eq!(
+        call(&state, &owner, "POST", path, body.clone()).await.0,
+        404
+    );
+    let options = (*pool.connect_options()).clone().options([
+        ("tsz.practice_users", owner.subject.to_string()),
+        ("tsz.practice_admins", actor.to_string()),
+    ]);
+
+    state.pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .unwrap();
+    let detail = format!("/api/v1/me/wordlists/{list}");
+    let (status, meta) = call(&state, &owner, "GET", &detail, Value::Null).await;
+    assert_eq!(status, 200, "{meta}");
+    assert!(meta["practice_expires_at"].is_string(), "{meta}");
+    let (status, meta) = call(
+        &state,
+        &owner,
+        "GET",
+        &format!("/api/v1/me/wordlists/{ordinary}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(meta.get("practice_expires_at").is_none());
+    let (_, preview) = call(&state, &owner, "POST", path, body.clone()).await;
+    assert_eq!(preview["eligible_count"], 2, "{preview}");
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM private_practice.current_publications WHERE entry_id=$1",
+    )
+    .bind(entry)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 0, "transaction scope must not leak to the next user");
+    let mixed = json!({"task_type":"longterm","wordlist_ids":[list,ordinary]});
+    assert_eq!(call(&state, &owner, "POST", path, mixed).await.0, 404);
+    let task = create(&state, &owner, list, "longterm").await;
+    let run = start(&state, &owner, &task).await;
+    let items = questions(&state, &owner, &run).await;
+    assert_eq!(items["items"].as_array().unwrap().len(), 2, "{items}");
+    let answer = answer_body(&items["items"][0], "pencil");
+    assert_eq!(
+        call(&state, &owner, "POST", &answer_path(&run), answer)
+            .await
+            .0,
+        200
+    );
+    let resumed = questions(&state, &owner, &run).await;
+    assert!(resumed["items"][0]["feedback"].is_object(), "{resumed}");
+    scoped_command(
+        &state,
+        actor,
+        "POST",
+        "/test-resources/practice",
+        json!({"action":"stop","wordlist_id":list}),
+        batch,
+    )
+    .await;
+    assert_eq!(call(&state, &owner, "POST", path, body).await.0, 404);
+    state.pool.close().await;
+}
+
+#[sqlx::test]
 async fn mixed_historical_wordlist_preview_counts_the_retired_source(pool: PgPool) {
     let (state, auth, list) = setup(&pool).await;
     let legacy = wordlists_support::full_entry(&pool, "historical").await;

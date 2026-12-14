@@ -2,7 +2,7 @@ SELECT c.dataset_id,c.source_key,c.normalized_term,
     CASE c.pos WHEN 'adj' THEN 'adjective' WHEN 'adv' THEN 'adverb' WHEN 'prep' THEN 'preposition'
         WHEN 'pron' THEN 'pronoun' WHEN 'det' THEN 'determiner' WHEN 'conj' THEN 'conjunction'
         WHEN 'intj' THEN 'interjection' WHEN 'num' THEN 'numeral' ELSE c.pos END AS pos,
-    COALESCE(s.meanings, CASE WHEN $2 AND jsonb_array_length(c.senses)<=256 THEN (
+    COALESCE(s.meanings, CASE WHEN ($2 OR nullif(current_setting('tsz.practice_run',true),'') IS NOT NULL) AND jsonb_array_length(c.senses)<=256 THEN (
         SELECT jsonb_agg(jsonb_build_object(
             'supported',dictionary.choice_supported(m), 'tags',dictionary.choice_strings(m,'tags'),
             'glosses',dictionary.choice_strings(m,'glosses'),
