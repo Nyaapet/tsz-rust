@@ -8,7 +8,7 @@ use crate::question_bank::{
 use std::collections::{BTreeMap, HashSet};
 
 pub(super) struct Catalogue {
-    private: bool,
+    pub(super) private: bool,
     pub rows: Vec<QuestionCandidate>,
     pub positives: HashMap<(QuestionSource, String), QuestionCandidate>,
     pub local: HashSet<Uuid>,

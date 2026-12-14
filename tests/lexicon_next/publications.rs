@@ -1452,6 +1452,10 @@ async fn published_audio_survives_draft_removal_and_reclamation(pool: PgPool) {
 #[sqlx::test]
 async fn publication_migration_round_trip_preserves_existing_drafts(pool: PgPool) {
     sqlx::raw_sql(concat!(
+        include_str!("../../migrations/20261214060000_private_recommendations.down.sql"),
+        "\n",
+        include_str!("../../migrations/20261214050000_private_multiselect_reviews.down.sql"),
+        "\n",
         include_str!("../../migrations/20261214030000_private_practice.down.sql"),
         "\n",
         include_str!("../../migrations/20261214020000_class_learning.down.sql"),
@@ -1510,6 +1514,10 @@ async fn publication_migration_round_trip_preserves_existing_drafts(pool: PgPool
         include_str!("../../migrations/20261203090000_lexicon_next_consumers.up.sql"),
         "\n",
         include_str!("../../migrations/20261214030000_private_practice.up.sql"),
+        "\n",
+        include_str!("../../migrations/20261214050000_private_multiselect_reviews.up.sql"),
+        "\n",
+        include_str!("../../migrations/20261214060000_private_recommendations.up.sql"),
     ))
     .execute(&pool)
     .await

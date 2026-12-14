@@ -23,10 +23,10 @@ pub struct Meaning {
     #[serde(skip)]
     topics: HashSet<String>,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, utoipa::ToSchema)]
 pub(crate) struct DictionarySenseId {
     dataset_id: i64,
-    source_key: String,
+    pub(crate) source_key: String,
     index: usize,
 }
 #[derive(sqlx::FromRow)]
@@ -418,6 +418,24 @@ impl Evidence {
         let mut matched = self.translation_matches(target, equivalents);
         let id = matched.next()?.id.as_ref()?;
         matched.next().is_none().then_some(id)
+    }
+
+    /// Bind the reviewed translation and its source gloss to the same unique reading.
+    pub(crate) fn review_reading(
+        &self,
+        row: &QuestionCandidate,
+        terms: &[String],
+    ) -> Option<(DictionarySenseId, Vec<String>, Vec<String>)> {
+        let id = self.explicit_sense(row, terms)?;
+        let (_, meaning) = self
+            .senses
+            .iter()
+            .find(|(_, m)| m.id.as_ref() == Some(id))?;
+        Some((
+            id.clone(),
+            meaning.translations.clone(),
+            meaning.glosses.clone(),
+        ))
     }
 
     pub(crate) fn aligned_labels(

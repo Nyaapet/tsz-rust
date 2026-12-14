@@ -28,6 +28,7 @@ pub mod list_model;
 pub mod model;
 pub(crate) mod practice;
 pub(crate) mod practice_copy;
+pub(crate) mod practice_reviews;
 mod preview_timing;
 pub mod publication_model;
 pub mod publications;
@@ -131,6 +132,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/test-resources/copy-draft",
             axum::routing::post(practice_copy::copy_draft),
+        )
+        .route(
+            "/test-resources/multi-select-reviews",
+            axum::routing::post(practice_reviews::command),
         )
         .route(
             "/test-resources/practice",

@@ -120,6 +120,11 @@ pub struct Config {
     #[serde(default)]
     pub multiselect_review_enabled: bool,
     #[serde(default)]
+    pub private_recommendations_enabled: bool,
+    /// Recommendation UI and writes are limited to this exact test-resource run.
+    #[serde(default)]
+    pub private_recommendations_run_id: Option<String>,
+    #[serde(default)]
     pub class_name_suggestions_shared: bool,
     /// Enable the shared example requirements for publishing new lexicon revisions.
     #[serde(default)]

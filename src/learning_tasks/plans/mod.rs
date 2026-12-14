@@ -92,7 +92,7 @@ async fn replacement_options(
     tx: &mut Tx<'_>,
     task: &LearningTask,
     cycle: &CycleRow,
-    policy: Option<&str>,
+    plan: &PlanMeta,
     rows: &[Unit],
     access: &SourceAccess,
 ) -> Result<std::collections::HashMap<Uuid, Candidate>, AppError> {
@@ -141,8 +141,8 @@ async fn replacement_options(
         &settings,
         Some(MULTI_SELECT),
         true,
-        policy,
-        false,
+        plan.choice_policy.as_deref(),
+        plan.extra_questions(),
     )
     .await?;
     for candidate in pool.candidates {

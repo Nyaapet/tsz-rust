@@ -4,6 +4,7 @@ mod contrast;
 mod review;
 mod review_evidence;
 mod selection;
+pub(crate) use selection::curated;
 
 pub(crate) use review::run_worker as run_multiselect_review_worker;
 pub(crate) use review::schedule as schedule_multiselect_preparation;
@@ -44,6 +45,8 @@ pub struct MultiSelectSnapshot {
 /// shuffled at materialization, so evidence is keyed by published definition ID.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct MultiSelectEvidence {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reviewed: Option<curated::Stamp>,
     catalog_revision: Vec<u8>,
     formal_revision: Option<String>,
     target_readings: BTreeSet<String>,
@@ -342,15 +345,50 @@ pub async fn replay_contextual_single(
     Ok(rows)
 }
 
+pub(crate) struct PoolOptions {
+    pub spelling: bool,
+    pub multiple: bool,
+    pub prepare: bool,
+    pub strict_private: bool,
+}
+
 pub async fn build_pool(
     tx: &mut Tx<'_>,
     sources: &[LearningSource],
     ctx: &LearningContext,
     custom: &[Candidate],
-    include_spelling: bool,
-    include_multi_select: bool,
-    prepare_multiselect_review: bool,
+    spelling: bool,
+    multiple: bool,
+    prepare: bool,
 ) -> Result<CandidatePool, AppError> {
+    configured_pool(
+        tx,
+        sources,
+        ctx,
+        custom,
+        PoolOptions {
+            spelling,
+            multiple,
+            prepare,
+            strict_private: false,
+        },
+    )
+    .await
+}
+
+pub(crate) async fn configured_pool(
+    tx: &mut Tx<'_>,
+    sources: &[LearningSource],
+    ctx: &LearningContext,
+    custom: &[Candidate],
+    options: PoolOptions,
+) -> Result<CandidatePool, AppError> {
+    let PoolOptions {
+        spelling: include_spelling,
+        multiple: include_multi_select,
+        prepare: prepare_multiselect_review,
+        strict_private,
+    } = options;
     crate::question_bank::source::validate_context(&ctx.cefr_level, &ctx.english_variant)?;
     let mut base = build_with_policy(sources, ctx, false, true)?;
     let dialect = if ctx.english_variant == "BrE" {
@@ -361,6 +399,11 @@ pub async fn build_pool(
     let materials = load_materials(sources, ctx);
     let mut catalog =
         catalogue::Catalogue::load(tx, &materials, custom, ctx, include_multi_select).await?;
+    let policy = if catalog.private && include_multi_select {
+        curated::Policy::load(tx).await?
+    } else {
+        curated::Policy::default()
+    };
     base.candidates.extend(custom.iter().cloned());
     use crate::learning_tasks::plans::{dto::PracticeQuestionType as Kind, readiness::TypeSupply};
     let mut eligible = Vec::new();
@@ -377,7 +420,7 @@ pub async fn build_pool(
             .spelling(&candidate, unit)
             .filter(|(prompt, _)| !candidate.answer.keys.iter().any(|key| leaks(prompt, key)));
         let generated = if include_multi_select && let Some(m) = unit {
-            selection::multi_select(
+            let mut result = selection::multi_select(
                 tx,
                 &mut catalog,
                 m,
@@ -386,7 +429,25 @@ pub async fn build_pool(
                 &ctx.cefr_level,
                 preparations.as_mut(),
             )
-            .await?
+            .await?;
+            if let Ok(templates) = &mut result {
+                templates.retain(|s| policy.allows(s, true));
+                if templates.is_empty() {
+                    result = Err("insufficient_distractors")
+                }
+            }
+            if strict_private
+                && ctx.cefr_level == "B1"
+                && ctx.english_variant == "AmE"
+                && matches!(
+                    result,
+                    Err("evidence_incomplete" | "insufficient_distractors")
+                )
+                && let Some(template) = policy.fallback(tx, &mut catalog, m, &materials).await?
+            {
+                result = Ok(vec![template]);
+            }
+            result
         } else {
             Err("missing_structure")
         };

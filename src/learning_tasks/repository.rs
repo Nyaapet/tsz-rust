@@ -223,6 +223,7 @@ pub struct CustomSource {
 }
 pub struct SourceAccess {
     pub practice_run: Option<String>,
+    denied_multiselect: std::collections::HashSet<Uuid>,
     pub custom: Vec<CustomSource>,
     pub multi_publications: std::collections::HashSet<(Uuid, Uuid)>,
     pub choice_fingerprints: std::collections::HashSet<String>,
@@ -260,7 +261,14 @@ pub async fn sources_for_questions(
         Some(run),
     )
     .await?;
-    add_choice_sources(tx, &mut access, &refs, LearningSourceUse::ExistingQuestion).await?;
+    add_choice_sources(
+        tx,
+        &mut access,
+        &refs,
+        LearningSourceUse::ExistingQuestion,
+        Some(run.started_at),
+    )
+    .await?;
     Ok(access)
 }
 pub async fn sources_for_units(
@@ -275,7 +283,14 @@ pub async fn sources_for_units(
     access
         .entries
         .retain(|_, publication| LearningSourceUse::NewQuestion.accepts(publication));
-    add_choice_sources(tx, &mut access, questions, LearningSourceUse::NewQuestion).await?;
+    add_choice_sources(
+        tx,
+        &mut access,
+        questions,
+        LearningSourceUse::NewQuestion,
+        None,
+    )
+    .await?;
     Ok(access)
 }
 pub async fn sources_for_entries(
@@ -291,9 +306,15 @@ async fn add_choice_sources(
     access: &mut SourceAccess,
     questions: &[&QuestionRow],
     usage: LearningSourceUse,
+    started_at: Option<DateTime<Utc>>,
 ) -> Result<(), AppError> {
     let mut ids = Vec::new();
     let mut multi_ids = Vec::new();
+    let policy = if access.practice_run.is_some() {
+        super::question::structured::curated::Policy::load(tx).await?
+    } else {
+        Default::default()
+    };
     for q in questions {
         if let Some(value) = q
             .answer_snapshot
@@ -302,6 +323,12 @@ async fn add_choice_sources(
         {
             let multi: super::question::structured::MultiSelectSnapshot =
                 serde_json::from_value(value.clone()).map_err(AppError::internal)?;
+            if !started_at.map_or_else(
+                || policy.allows(&multi, true),
+                |started_at| policy.allows_existing(&multi, started_at),
+            ) {
+                access.denied_multiselect.insert(q.id);
+            }
             multi_ids.extend(multi.options.iter().map(|o| o.source.entry_id));
         }
         if let Some(value) = q.answer_snapshot.get("choice").filter(|v| !v.is_null()) {
@@ -333,6 +360,26 @@ async fn add_choice_sources(
     if !ids.is_empty() {
         access.choice_fingerprints =
             crate::question_bank::learning::fingerprints(tx, &ids, usage).await?;
+    }
+    if matches!(usage, LearningSourceUse::ExistingQuestion) && !access.denied_multiselect.is_empty()
+    {
+        // Emergency withdrawal denies unanswered attempts, never historical feedback.
+        let answered: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT question_id FROM learning_answers WHERE question_id=ANY($1)",
+        )
+        .bind(
+            access
+                .denied_multiselect
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+        )
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+        for id in answered {
+            access.denied_multiselect.remove(&id);
+        }
     }
     Ok(())
 }
@@ -467,6 +514,7 @@ async fn source_access(
         practice_run,
         custom,
         multi_publications: Default::default(),
+        denied_multiselect: Default::default(),
         choice_fingerprints: Default::default(),
         lists,
         entries,
@@ -486,6 +534,9 @@ impl SourceAccess {
         self.available(q) && super::question::valid_question(q)
     }
     pub fn available(&self, q: &QuestionRow) -> bool {
+        if self.denied_multiselect.contains(&q.id) {
+            return false;
+        }
         if let Some(item) = q.custom_item_id {
             let Ok(snapshot) = serde_json::from_value::<AnswerSnapshot>(q.answer_snapshot.clone())
             else {

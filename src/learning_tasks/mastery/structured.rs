@@ -148,6 +148,7 @@ pub async fn prepare_review(
     };
     let mut ids = Vec::new();
     let mut updated = Vec::new();
+    let policy = crate::learning_tasks::question::structured::curated::Policy::load(tx).await?;
     for row in rows {
         let spelling = allow_spelling && row.snapshot.form_spelling && prefer_spelling(&row);
         let mut snap = row.snapshot.0;
@@ -163,6 +164,7 @@ pub async fn prepare_review(
                         .options
                         .iter()
                         .all(|o| allowed.contains(&o.source.publication_id))
+                        && policy.allows(&alt, true)
                         && diagnostic.rank(&alt) > diagnostic.rank(&selected)
                     {
                         selected = alt;

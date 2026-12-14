@@ -357,6 +357,7 @@ use utoipa::{
         crate::lexicon_next::test_fixtures::create,
         crate::lexicon_next::practice_copy::copy_draft,
         crate::lexicon_next::practice::practice,
+        crate::lexicon_next::practice_reviews::command,
         crate::lexicon_next::test_purge::purge,
         crate::lexicon_next::assessment::read,
         crate::lexicon_next::assessment::decide,

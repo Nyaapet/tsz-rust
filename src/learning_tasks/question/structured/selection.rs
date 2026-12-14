@@ -1,6 +1,7 @@
 use super::*;
 use crate::question_bank::{dto::QuestionCandidate, semantics::NounKind};
 use catalogue::Catalogue;
+pub(crate) mod curated;
 
 struct Frame<'a> {
     id: Uuid,
@@ -289,13 +290,13 @@ struct Inventory {
     positive_readings: HashMap<Uuid, contrast::Reading>,
 }
 
-fn target_inventory(
+fn validate_positives(
     catalog: &Catalogue,
     material: &Material<'_>,
     frame: &Frame<'_>,
     positive: &[QuestionCandidate],
     dialect: Dialect,
-) -> Result<Inventory, &'static str> {
+) -> Result<(), &'static str> {
     let incomplete_publication = material
         .content
         .meanings
@@ -305,12 +306,6 @@ fn target_inventory(
         || allowed_form_senses(material.pos, &material.content.meanings, frame.form)
             .any(|sense| !positive.iter().any(|row| row.source.sense_id == sense.id));
     let mut ambiguous_labels = false;
-    use contrast::Relation;
-    let mut readings = HashMap::new();
-    let mut known_readings = Vec::new();
-    let mut sourced = Some(Vec::new());
-    let mut legacy = Some(HashSet::new());
-    let mut positive_kinds = HashSet::new();
     for (index, row) in positive.iter().enumerate() {
         let evidence = &catalog.positive_semantics.evidence[&row.accepted_spellings];
         if positive[..index].iter().any(|prev| {
@@ -322,7 +317,29 @@ fn target_inventory(
         ambiguous_labels |= positive[..index]
             .iter()
             .any(|prev| catalog.equivalent_labels(prev, row));
+    }
+    if incomplete_publication || ambiguous_labels {
+        return Err("evidence_incomplete");
+    }
+    Ok(())
+}
 
+fn target_inventory(
+    catalog: &Catalogue,
+    material: &Material<'_>,
+    frame: &Frame<'_>,
+    positive: &[QuestionCandidate],
+    dialect: Dialect,
+) -> Result<Inventory, &'static str> {
+    validate_positives(catalog, material, frame, positive, dialect)?;
+    use contrast::Relation;
+    let mut readings = HashMap::new();
+    let mut known_readings = Vec::new();
+    let mut sourced = Some(Vec::new());
+    let mut legacy = Some(HashSet::new());
+    let mut positive_kinds = HashSet::new();
+    for row in positive {
+        let evidence = &catalog.positive_semantics.evidence[&row.accepted_spellings];
         known_readings.extend(catalog.contrast.readings(row));
         if let Some(reading) = catalog.contrast.align(row, evidence, catalog.terms(row)) {
             if readings
@@ -361,7 +378,7 @@ fn target_inventory(
             }
         }
     }
-    if incomplete_publication || ambiguous_labels || legacy.is_none() && sourced.is_none() {
+    if legacy.is_none() && sourced.is_none() {
         return Err("evidence_incomplete");
     }
     Ok(Inventory {
@@ -902,6 +919,7 @@ pub(super) async fn multi_select(
             })
             .collect();
         let mut evidence = MultiSelectEvidence {
+            reviewed: None,
             catalog_revision: catalog.evidence_revision.clone(),
             formal_revision: catalog.contrast.revision().map(str::to_owned),
             target_readings: inventory

@@ -383,6 +383,8 @@ pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> a
         lexicon_probe: Default::default(),
         vocabulary_agent: crate::question_bank::worker::AgentConfig::from_env()?,
         multiselect_review_enabled: config.multiselect_review_enabled,
+        private_recommendations_enabled: config.private_recommendations_enabled,
+        private_recommendations_run_id: config.private_recommendations_run_id,
         lexicon_next_sentence_publication_required: config
             .lexicon_next_sentence_publication_required,
         lexicon_next_example_review_required: config.lexicon_next_example_review_required,

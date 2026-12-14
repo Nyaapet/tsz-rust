@@ -271,6 +271,10 @@ pub async fn republish(pool: &PgPool, id: Uuid, edit: impl FnOnce(&mut Value)) {
 }
 
 pub fn enable_practice(state: &mut AppState, actor: Uuid, student: Uuid) {
+    enable_practice_admins(state, &actor.to_string(), student);
+}
+
+pub fn enable_practice_admins(state: &mut AppState, admins: &str, student: Uuid) {
     use std::sync::Arc;
     use tsz_rust::{platform::storage::ObjectStorageConfig, test_resources::TestResourcesConfig};
     state.test_resource_purge_enabled = true;
@@ -307,7 +311,7 @@ pub fn enable_practice(state: &mut AppState, actor: Uuid, student: Uuid) {
                 "TEST_RESOURCES_OSS_ACCESS_KEY_SECRET".into(),
                 "test-secret".into(),
             ),
-            ("TEST_RESOURCES_ADMIN_IDS".into(), actor.to_string()),
+            ("TEST_RESOURCES_ADMIN_IDS".into(), admins.to_string()),
             ("TEST_RESOURCES_USER_IDS".into(), student.to_string()),
         ],
         &storage,

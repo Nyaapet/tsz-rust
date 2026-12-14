@@ -403,8 +403,12 @@ async fn author_controls_publication_and_admin_cannot_author_even_with_legacy_gr
 #[sqlx::test]
 async fn management_permissions_and_migration_rollback_guard(pool: PgPool) {
     // Empty migration rollback and reapply preserve the prior schema.
-    sqlx::raw_sql(include_str!(
-        "../../migrations/20261214030000_private_practice.down.sql"
+    sqlx::raw_sql(concat!(
+        include_str!("../../migrations/20261214060000_private_recommendations.down.sql"),
+        "\n",
+        include_str!("../../migrations/20261214050000_private_multiselect_reviews.down.sql"),
+        "\n",
+        include_str!("../../migrations/20261214030000_private_practice.down.sql"),
     ))
     .execute(&pool)
     .await
@@ -433,8 +437,12 @@ async fn management_permissions_and_migration_rollback_guard(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../../migrations/20261214030000_private_practice.up.sql"
+    sqlx::raw_sql(concat!(
+        include_str!("../../migrations/20261214030000_private_practice.up.sql"),
+        "\n",
+        include_str!("../../migrations/20261214050000_private_multiselect_reviews.up.sql"),
+        "\n",
+        include_str!("../../migrations/20261214060000_private_recommendations.up.sql"),
     ))
     .execute(&pool)
     .await

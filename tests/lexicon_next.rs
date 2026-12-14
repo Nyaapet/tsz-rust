@@ -2278,6 +2278,10 @@ async fn workspace_annotations_preserve_content_and_reject_races(pool: PgPool) {
 #[sqlx::test]
 async fn workspace_migration_round_trip_preserves_language_content(pool: PgPool) {
     sqlx::raw_sql(concat!(
+        include_str!("../migrations/20261214060000_private_recommendations.down.sql"),
+        "\n",
+        include_str!("../migrations/20261214050000_private_multiselect_reviews.down.sql"),
+        "\n",
         include_str!("../migrations/20261214030000_private_practice.down.sql"),
         "\n",
         include_str!("../migrations/20261214020000_class_learning.down.sql"),
@@ -2344,6 +2348,10 @@ async fn workspace_migration_round_trip_preserves_language_content(pool: PgPool)
         include_str!("../migrations/20261203090000_lexicon_next_consumers.up.sql"),
         "\n",
         include_str!("../migrations/20261214030000_private_practice.up.sql"),
+        "\n",
+        include_str!("../migrations/20261214050000_private_multiselect_reviews.up.sql"),
+        "\n",
+        include_str!("../migrations/20261214060000_private_recommendations.up.sql"),
     ))
     .execute(&pool)
     .await
@@ -3988,6 +3996,10 @@ async fn medium_ownership_keeps_empty_drafts_isolated_across_workspace_and_match
 #[sqlx::test]
 async fn medium_ownership_migration_preserves_legacy_text_and_round_trips(pool: PgPool) {
     sqlx::raw_sql(concat!(
+        include_str!("../migrations/20261214060000_private_recommendations.down.sql"),
+        "\n",
+        include_str!("../migrations/20261214050000_private_multiselect_reviews.down.sql"),
+        "\n",
         include_str!("../migrations/20261214030000_private_practice.down.sql"),
         "\n",
         include_str!("../migrations/20261203090000_lexicon_next_consumers.down.sql"),

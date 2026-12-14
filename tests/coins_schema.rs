@@ -9,6 +9,10 @@ const DOWN: &str = include_str!("../migrations/20261006000000_coins.down.sql");
 async fn empty_roundtrip_and_constraints(pool: PgPool) {
     let mut tx = pool.begin().await.unwrap();
     sqlx::raw_sql(concat!(
+        include_str!("../migrations/20261214060000_private_recommendations.down.sql"),
+        "\n",
+        include_str!("../migrations/20261214050000_private_multiselect_reviews.down.sql"),
+        "\n",
         include_str!("../migrations/20261214030000_private_practice.down.sql"),
         "\n",
         include_str!("../migrations/20261214020000_class_learning.down.sql"),
