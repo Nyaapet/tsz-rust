@@ -64,43 +64,56 @@ pub async fn entries(
     let mut result = Vec::with_capacity(publications.len());
     let mut catalog = None;
     for publication in publications {
-        let referenced = referenced_examples(&publication.snapshot);
-        let candidates = snapshot_audio(&publication.snapshot, &referenced);
-        let examples = frozen_examples(referenced, &publication.medium);
-        let doc = assessment_document::project(
-            publication.id,
-            publication.kind,
-            &publication.medium,
-            publication.snapshot,
-            &[],
-        )?;
-        let audio =
-            publication_audio(tx, &doc.forms, candidates, publication.assets, &mut catalog).await?;
-        let content = crate::wordlists::projection::project_content(
-            publication.id,
-            publication.publication_id,
-            doc.presentation.label,
-            doc.kind,
-            &doc.forms,
-            &doc.meanings,
-            Some(&labels),
-        );
-        result.push(DictionaryEntry {
-            content,
-            audio,
-            examples,
-        });
+        result.push(publication.project(tx, &labels, &mut catalog).await?);
     }
     Ok(result)
 }
 
-struct DictionaryPublication {
-    id: Uuid,
-    publication_id: Uuid,
-    kind: WordEntryKindV3,
-    medium: String,
-    snapshot: NextPublicationSnapshot,
-    assets: Vec<Uuid>,
+pub(crate) struct DictionaryPublication {
+    pub id: Uuid,
+    pub publication_id: Uuid,
+    pub kind: WordEntryKindV3,
+    pub medium: String,
+    pub snapshot: NextPublicationSnapshot,
+    pub assets: Vec<Uuid>,
+}
+
+impl DictionaryPublication {
+    async fn project(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        labels: &crate::wordlists::projection::ReadingLabels,
+        catalog: &mut Option<Vec<sqlx::postgres::PgRow>>,
+    ) -> Result<DictionaryEntry, AppError> {
+        let referenced = referenced_examples(&self.snapshot);
+        let candidates = snapshot_audio(&self.snapshot, &referenced);
+        let examples = frozen_examples(referenced, &self.medium);
+        let doc =
+            assessment_document::project(self.id, self.kind, &self.medium, self.snapshot, &[])?;
+        let audio = publication_audio(tx, &doc.forms, candidates, self.assets, catalog).await?;
+        let content = crate::wordlists::projection::project_content(
+            self.id,
+            self.publication_id,
+            doc.presentation.label,
+            doc.kind,
+            &doc.forms,
+            &doc.meanings,
+            Some(labels),
+        );
+        Ok(DictionaryEntry {
+            content,
+            audio,
+            examples,
+        })
+    }
+
+    pub(crate) async fn project_preview(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<DictionaryEntry, AppError> {
+        let labels = reading::reading_labels(tx).await?;
+        self.project(tx, &labels, &mut None).await
+    }
 }
 
 async fn locked_publications(

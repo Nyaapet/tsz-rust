@@ -32,6 +32,55 @@ async fn disabled_practice_is_reported_only_for_an_accessible_wordlist(pool: PgP
     assert_eq!(call(&state, &other, "GET", &path, Value::Null).await.0, 404);
 }
 
+#[sqlx::test]
+async fn negotiated_follow_along_readiness_preserves_the_round_accent(pool: PgPool) {
+    let (mut state, learner, list, _, _) = equipped(&pool).await;
+    let path = format!("/api/v1/me/wordlists/{list}/follow-along");
+    let flags = ",follow-along-readiness-v1";
+    let (status, fresh) =
+        task_call_with_capability(&state, &learner, "GET", &path, Value::Null, flags).await;
+    assert_eq!(status, 200, "{fresh}");
+    assert_eq!(
+        fresh["readiness"],
+        json!({"state":"start","locale":"en-GB"})
+    );
+    let (status, started) = call(
+        &state,
+        &learner,
+        "POST",
+        &path,
+        json!({
+            "operation_id": Uuid::now_v7()
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{started}");
+    sqlx::query("UPDATE student_profiles SET english_variant='AmE' WHERE user_id=$1")
+        .bind(learner.subject)
+        .execute(&pool)
+        .await
+        .unwrap();
+    state.follow_along_speech = None;
+    let (_, resume) =
+        task_call_with_capability(&state, &learner, "GET", &path, Value::Null, flags).await;
+    assert_eq!(
+        resume,
+        json!({
+            "available":false,"eligible_count":0,
+            "readiness":{"state":"resume","locale":"en-GB"}
+        })
+    );
+    let entry = format!("{path}/entry");
+    let (status, accessible) =
+        task_call_with_capability(&state, &learner, "GET", &entry, Value::Null, flags).await;
+    assert_eq!(status, 200, "{accessible}");
+    assert_eq!(accessible, json!({"available":true}));
+    let (_, legacy_entry) = call(&state, &learner, "GET", &entry, Value::Null).await;
+    assert_eq!(legacy_entry, json!({"available":false}));
+    let (_, legacy) = call(&state, &learner, "GET", &path, Value::Null).await;
+    assert_eq!(legacy, json!({"available":false,"eligible_count":0}));
+}
+
 use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
 use sha2::{Digest, Sha256};

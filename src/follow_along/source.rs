@@ -8,7 +8,10 @@ use crate::{
     learning_tasks::repository::Tx,
     lexicon::dto::{Dialect, WordEntryKindV3},
     speech::locale::AccentGroup,
-    wordlists::service::VISIBLE_OWNER,
+    wordlists::{
+        dto::{WordlistEntry, WordlistForm, WordlistFormVariant, WordlistPos},
+        service::VISIBLE_OWNER,
+    },
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{Acquire, types::Json};
@@ -264,88 +267,102 @@ fn matches_locale(audio: &DictionaryAudio, locale: FollowAlongLocale) -> bool {
     audio.locale == locale.as_str() && audio.accent_group == accent
 }
 
+pub(crate) fn base_variants(
+    entry: &WordlistEntry,
+    locale: FollowAlongLocale,
+) -> impl Iterator<Item = (&WordlistPos, &WordlistForm, &WordlistFormVariant)> {
+    let dialect = match locale {
+        FollowAlongLocale::EnGb => Dialect::Uk,
+        FollowAlongLocale::EnUs => Dialect::Us,
+    };
+    entry.pos.iter().flat_map(move |pos| {
+        pos.forms
+            .iter()
+            .flatten()
+            .filter(|form| form.form_type == "base")
+            .filter_map(move |form| {
+                let variant = form.variants.iter().find(|variant| {
+                    variant.dialect == dialect || variant.dialect == Dialect::Common
+                })?;
+                if variant.spelling.trim().is_empty()
+                    || (entry.kind == WordEntryKindV3::Phrase
+                        && !(2..=6).contains(&variant.spelling.split_whitespace().count()))
+                {
+                    return None;
+                }
+                Some((pos, form, variant))
+            })
+    })
+}
+
+pub(crate) fn base_audio(
+    entry: &DictionaryEntry,
+    locale: FollowAlongLocale,
+) -> Option<(
+    &WordlistPos,
+    &WordlistForm,
+    &WordlistFormVariant,
+    &DictionaryAudio,
+)> {
+    base_variants(&entry.content, locale).find_map(|(pos, form, variant)| {
+        let audio = entry.audio.iter().find(|audio| {
+            matches_locale(audio, locale)
+                && (audio.target_id == variant.id
+                    || variant
+                        .pronunciations
+                        .iter()
+                        .any(|row| row.id == audio.target_id))
+        })?;
+        Some((pos, form, variant, audio))
+    })
+}
+
 fn snapshot(
     entry: DictionaryEntry,
     membership_id: Uuid,
     locale: FollowAlongLocale,
 ) -> Option<Question> {
-    let dialect = match locale {
-        FollowAlongLocale::EnGb => Dialect::Uk,
-        FollowAlongLocale::EnUs => Dialect::Us,
-    };
-    for pos in &entry.content.pos {
-        for form in pos
-            .forms
-            .iter()
-            .flatten()
-            .filter(|form| form.form_type == "base")
-        {
-            let Some(variant) = form
-                .variants
-                .iter()
-                .find(|variant| variant.dialect == dialect || variant.dialect == Dialect::Common)
-            else {
-                continue;
-            };
-            let Some(audio) = entry.audio.iter().find(|audio| {
-                matches_locale(audio, locale)
-                    && (audio.target_id == variant.id
-                        || variant
-                            .pronunciations
-                            .iter()
-                            .any(|row| row.id == audio.target_id))
-            }) else {
-                continue;
-            };
-            let ipa = variant
-                .pronunciations
-                .iter()
-                .find(|row| row.id == audio.target_id)
-                .or_else(|| variant.pronunciations.first())
-                .map(|row| row.dict_phonetic.clone());
-            if variant.spelling.trim().is_empty()
-                || (entry.content.kind == WordEntryKindV3::Phrase
-                    && !(2..=6).contains(&variant.spelling.split_whitespace().count()))
-            {
-                continue;
+    let (pos, form, variant, audio) = base_audio(&entry, locale)?;
+    let ipa = variant
+        .pronunciations
+        .iter()
+        .find(|row| row.id == audio.target_id)
+        .or_else(|| variant.pronunciations.first())
+        .map(|row| row.dict_phonetic.clone());
+    let mut meanings: Vec<FollowAlongMeaning> = Vec::new();
+    for definition in pos
+        .senses
+        .iter()
+        .filter(|sense| form.sense_ids.contains(&sense.id))
+        .flat_map(|sense| &sense.definitions)
+        .filter(|definition| definition.definition_mode == "zh_definition")
+    {
+        for row in &definition.texts {
+            let text = row.content.text().trim();
+            if !text.is_empty() && !meanings.iter().any(|meaning| meaning.text == text) {
+                meanings.push(FollowAlongMeaning {
+                    text: text.to_owned(),
+                    cefr: (!definition.level.is_empty()).then(|| definition.level.clone()),
+                });
             }
-            let mut meanings: Vec<FollowAlongMeaning> = Vec::new();
-            for definition in pos
-                .senses
-                .iter()
-                .filter(|sense| form.sense_ids.contains(&sense.id))
-                .flat_map(|sense| &sense.definitions)
-                .filter(|definition| definition.definition_mode == "zh_definition")
-            {
-                for row in &definition.texts {
-                    let text = row.content.text().trim();
-                    if !text.is_empty() && !meanings.iter().any(|meaning| meaning.text == text) {
-                        meanings.push(FollowAlongMeaning {
-                            text: text.to_owned(),
-                            cefr: (!definition.level.is_empty()).then(|| definition.level.clone()),
-                        });
-                    }
-                }
-            }
-            return Some(Question {
-                id: Uuid::now_v7(),
-                position: 0,
-                entry_id: entry.content.entry_id,
-                membership_id,
-                publication_id: entry.content.publication_id,
-                form_id: form.id,
-                asset_id: audio.asset_id,
-                snapshot: Json(Snapshot {
-                    word: variant.spelling.clone(),
-                    part_of_speech: pos.label.clone().or_else(|| Some(pos.pos.clone())),
-                    ipa: ipa.filter(|text| !text.is_empty()),
-                    locale,
-                    meanings,
-                }),
-            });
         }
     }
-    None
+    Some(Question {
+        id: Uuid::now_v7(),
+        position: 0,
+        entry_id: entry.content.entry_id,
+        membership_id,
+        publication_id: entry.content.publication_id,
+        form_id: form.id,
+        asset_id: audio.asset_id,
+        snapshot: Json(Snapshot {
+            word: variant.spelling.clone(),
+            part_of_speech: pos.label.clone().or_else(|| Some(pos.pos.clone())),
+            ipa: ipa.filter(|text| !text.is_empty()),
+            locale,
+            meanings,
+        }),
+    })
 }
 
 pub async fn insert(tx: &mut Tx<'_>, run: Uuid, question: Question) -> Result<(), AppError> {

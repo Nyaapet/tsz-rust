@@ -179,6 +179,119 @@ async fn completed_check(
     .expect("local provider should complete publication preparation")
 }
 
+async fn read_demo_readiness(state: &AppState, actor: Uuid, path: &str, saved: &Value) -> Value {
+    let response = tsz_rust::router(state.clone())
+        .oneshot(Request::builder()
+            .method("POST")
+            .uri(format!("{ROOT}{path}/publication-preview"))
+            .header("Authorization", format!("Bearer {}", state.admin_token_manager.generate(actor, "admin").unwrap()))
+            .header("Content-Type", "application/json")
+            .header("X-TSZ-Follow-Along-Readiness", "v1")
+            .body(Body::from(json!({
+                "base_revision": saved["revision"], "base_lifecycle_revision": 1, "poll_only": true
+            }).to_string())).unwrap())
+        .await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+}
+
+#[sqlx::test]
+async fn publication_readiness_distinguishes_preview_configuration_from_frozen_demo(pool: PgPool) {
+    let (state, _, actor, path, saved) = configured_draft(&pool, true).await;
+    let pending = read_demo_readiness(&state, actor, &path, &saved).await;
+    assert_eq!(
+        pending["follow_along_readiness"][0]["state"],
+        "not_prepared"
+    );
+    let (status, legacy) = completed_check(&state, actor, &path, &saved).await;
+    assert_eq!(status, StatusCode::OK, "{legacy}");
+    assert!(legacy.get("follow_along_readiness").is_none(), "{legacy}");
+    let checked = read_demo_readiness(&state, actor, &path, &saved).await;
+    let rows = checked["follow_along_readiness"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row["state"] == "ready"), "{rows:?}");
+}
+
+#[sqlx::test]
+async fn american_plural_audio_does_not_mark_an_american_base_ready(pool: PgPool) {
+    let (state, _, actor, path, initial) = configured_draft(&pool, true).await;
+    let mut draft = initial["draft"].clone();
+    let editor = &mut draft["form_editor"];
+    let mut plural = wordlists_support::next::form_editor("centres", "centers");
+    plural["pos"][0]["forms"][0]["form_type"] = json!("plural");
+    let mut synthesis =
+        editor["contents"][0]["regional_variants"]["us"]["pronunciations"][0]["synthesis"].take();
+    let saved_source = synthesis.clone();
+    synthesis["us"]["spelling_speech"]["content"]["text"] = json!("centers");
+    let base_variant = &mut editor["contents"][0]["regional_variants"]["us"]["pronunciations"][0];
+    base_variant.as_object_mut().unwrap().remove("synthesis");
+    plural["contents"][0]["regional_variants"]["us"]["pronunciations"][0]["synthesis"] = synthesis;
+    editor["contents"]
+        .as_array_mut()
+        .unwrap()
+        .push(plural["contents"][0].take());
+    editor["pos"][0]["forms"]
+        .as_array_mut()
+        .unwrap()
+        .push(plural["pos"][0]["forms"][0].take());
+    editor["pos"][0]["form_groups"][0]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(plural["pos"][0]["form_groups"][0]["members"][0].take());
+
+    let (status, saved) = full_call(
+        &state,
+        actor,
+        "PUT",
+        &path,
+        json!({
+            "expected_revision":initial["revision"],"draft":draft
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let (status, checked) = completed_check(&state, actor, &path, &saved).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(checked["can_publish"], true, "{checked}");
+    assert!(
+        ready_assets(&pool, actor)
+            .await
+            .iter()
+            .any(|(locale, _)| locale == "en-US")
+    );
+    let readiness = read_demo_readiness(&state, actor, &path, &saved).await;
+    assert_eq!(
+        readiness["follow_along_readiness"][0]["state"], "ready",
+        "{readiness}"
+    );
+    let us = &readiness["follow_along_readiness"][1];
+    assert_eq!(us["state"], "missing_source", "{us}");
+    assert_eq!(
+        us["form_id"],
+        saved["draft"]["form_editor"]["pos"][0]["forms"][0]["id"]
+    );
+
+    let mut draft = saved["draft"].clone();
+    draft["form_editor"]["contents"][0]["regional_variants"]["us"]["pronunciations"][0]["synthesis"] =
+        saved_source;
+    let (status, saved) = full_call(
+        &state,
+        actor,
+        "PUT",
+        &path,
+        json!({
+            "expected_revision": saved["revision"],"draft":draft
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let (status, checked) = completed_check(&state, actor, &path, &saved).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(checked["can_publish"], true, "{checked}");
+    let now = read_demo_readiness(&state, actor, &path, &saved).await;
+    assert_eq!(now["follow_along_readiness"][1]["state"], "ready", "{now}");
+}
+
 #[sqlx::test]
 async fn preview_prepares_regional_assets_once_and_confirmation_freezes_them(pool: PgPool) {
     let (state, speech, actor, path, saved) = configured_draft(&pool, true).await;
