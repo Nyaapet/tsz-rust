@@ -244,12 +244,13 @@ async fn teaching_lifecycle(pool: PgPool) {
         codes.push(code.to_owned());
     }
     let mut lists = Vec::new();
+    let shared_local_id = Uuid::now_v7();
     for word in [
         "red", "blue", "green", "black", "white", "orange", "yellow", "purple",
     ] {
         let id = Uuid::now_v7();
         sqlx::query("INSERT INTO wordlists(id,owner_user_id,name,create_key,create_hash) VALUES($1,$2,$3,$1,'hash')").bind(id).bind(owner).bind(word).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,custom_word,position) VALUES($1,gen_random_uuid(),$2,0)").bind(id).bind(json!({"word":word,"definition":"颜色"})).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,custom_word,position) VALUES($1,$3,$2,0)").bind(id).bind(json!({"word":word,"definition":"颜色"})).bind(shared_local_id).execute(&pool).await.unwrap();
         lists.push(id);
     }
     let path = format!("{CLASSES}/{}", classes[0]);
@@ -271,6 +272,17 @@ async fn teaching_lifecycle(pool: PgPool) {
         let result = send(&state, "PUT", &sources, &teacher, draft.clone()).await;
         assert_eq!(result.0, 204, "{result:?}");
     }
+    let fixed = get(
+        state.clone(),
+        &format!("/api/v1/teacher/tasks/{}", classes[0]),
+        Some(teacher.clone()),
+    )
+    .await
+    .1;
+    assert_eq!(
+        fixed["task"]["item_count"], 8,
+        "custom item IDs are list-local"
+    );
     let header = get(state.clone(), &path, Some(teacher.clone())).await.1;
     assert_eq!(header["wordlist_count"], 8);
     assert_eq!(header["task_count"], 1);
@@ -285,6 +297,46 @@ async fn teaching_lifecycle(pool: PgPool) {
     assert_eq!(
         get(state.clone(), &exercise, Some(peer.clone())).await.0,
         404
+    );
+    // A roster change is not a change to the question already issued to this learner.
+    assert_eq!(
+        send(&state, "POST", apply, &peer, json!({"code":codes[0]}))
+            .await
+            .1["status"],
+        "pending"
+    );
+    let queue = format!("{path}/applications");
+    let added = get(state.clone(), &queue, Some(teacher.clone())).await.1["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        send(
+            &state,
+            "POST",
+            &format!("{queue}/{added}"),
+            &teacher,
+            json!({"approve":true})
+        )
+        .await
+        .0,
+        204
+    );
+    assert_eq!(
+        get(state.clone(), &exercise, Some(learner.clone())).await.1["question"],
+        q["question"]
+    );
+    assert_eq!(
+        send(
+            &state,
+            "DELETE",
+            &format!("{path}/members/{added}"),
+            &teacher,
+            Value::Null
+        )
+        .await
+        .0,
+        204
     );
     let input = json!({"question_id":q["question"]["id"],"answer":"incorrect","idempotency_key":Uuid::now_v7()});
     let answer_path = format!("{works}/{work}/answers");
@@ -335,6 +387,15 @@ async fn teaching_lifecycle(pool: PgPool) {
     );
     let board = get(state.clone(), works, Some(learner.clone())).await.1;
     assert_eq!(board["total"], 2, "{board}");
+    let filtered = get(
+        state.clone(),
+        &format!("{works}?q=%E9%A2%9C%E8%89%B2"),
+        Some(learner.clone()),
+    )
+    .await
+    .1;
+    assert_eq!(filtered["total"], 1);
+    assert_eq!(filtered["items"][0]["kind"], "daily");
     let daily = board["items"]
         .as_array()
         .unwrap()
@@ -586,6 +647,16 @@ async fn shared_senses_and_revised_grants(pool: PgPool) {
             "{personal}"
         );
     }
+    let links: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT wordlist_id FROM learning_memory_sources WHERE user_id=$1 ORDER BY wordlist_id",
+    )
+    .bind(learner)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let mut expected = vec![a, b];
+    expected.sort();
+    assert_eq!(links, expected);
     let mut remove = json!({"wordlist_ids":[b],"revision":1,"refresh_ids":[]});
     let p = send(&state, "POST", &preview, &teacher, remove.clone())
         .await
@@ -726,6 +797,22 @@ async fn publication_grants_do_not_follow_privacy_or_roster_changes(pool: PgPool
         get(state.clone(), &path, Some(student.clone())).await.1["question"],
         first["question"]
     );
+    sqlx::query("UPDATE wordlists SET state='draft',deleted_at=NULL,name='未分享的新标题',revision=revision+1 WHERE id=$1").bind(list).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE wordlist_items SET custom_word=$2 WHERE wordlist_id=$1")
+        .bind(list)
+        .bind(json!({"word":"river","definition":"河流"}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let during_grace = get(state.clone(), &path, Some(student.clone())).await.1;
+    assert_eq!(during_grace["question"], first["question"]);
+    assert!(!during_grace.to_string().contains("未分享的新标题"));
+    let task_path = format!("{tasks}/{}", job["id"].as_str().unwrap());
+    let hidden = get(state.clone(), &task_path, Some(teacher.clone()))
+        .await
+        .1;
+    assert_eq!(hidden["sources"][0]["changed"], false, "{hidden}");
+    assert!(!hidden.to_string().contains("未分享的新标题"));
     let excluded = get(state.clone(), &format!("{board}/{other}/next"), Some(later))
         .await
         .1;
@@ -750,4 +837,60 @@ async fn publication_grants_do_not_follow_privacy_or_roster_changes(pool: PgPool
         409
     );
     assert_eq!(get(state.clone(), tasks, Some(teacher)).await.0, 403);
+}
+
+#[sqlx::test]
+async fn teacher_write_locks_the_account_before_certification(pool: PgPool) {
+    let state = AppState::for_test(pool.clone());
+    let teacher = user(&pool).await;
+    let token = state.token_manager.generate(teacher, "student").unwrap();
+    sqlx::query("INSERT INTO teacher_profiles(user_id,verified) VALUES ($1,true)")
+        .bind(teacher)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let id = Uuid::now_v7();
+    sqlx::query("INSERT INTO campuses(id,name) VALUES ($1,'北校')")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Pause revocation immediately after it obtains the account lock. The creator must
+    // block on that row without holding the certification lock needed by revocation.
+    let mut revoke = pool.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid() FROM users WHERE id=$1 FOR UPDATE")
+        .bind(teacher)
+        .fetch_one(&mut *revoke)
+        .await
+        .unwrap();
+    let writer = tokio::spawn(async move {
+        send(
+            &state,
+            "POST",
+            CLASSES,
+            &token,
+            json!({"name":"一班","campus_id":id}),
+        )
+        .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5),async{
+        loop{
+            let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))")
+                .bind(pid).fetch_one(&pool).await.unwrap();
+            if waiting{break}
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("creator must wait for the reviewer");
+    sqlx::query("SELECT user_id FROM teacher_profiles WHERE user_id=$1 FOR UPDATE NOWAIT")
+        .bind(teacher)
+        .execute(&mut *revoke)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE teacher_profiles SET verified=false WHERE user_id=$1")
+        .bind(teacher)
+        .execute(&mut *revoke)
+        .await
+        .unwrap();
+    revoke.commit().await.unwrap();
+    assert_eq!(writer.await.unwrap().0, 403);
 }

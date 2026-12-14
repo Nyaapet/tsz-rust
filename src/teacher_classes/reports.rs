@@ -98,6 +98,7 @@ pub(super) struct Task {
     pub start_date: Option<NaiveDate>,
     pub end_date: Option<NaiveDate>,
     pub revision: i64,
+    pub scope_revision: i64,
 }
 impl Task {
     pub fn scheduled(&self, day: NaiveDate) -> bool {
@@ -235,7 +236,8 @@ pub(super) async fn summary(
         saved.0
     } else {
         let (items,lists,blocked):(i64,i64,bool)=sqlx::query_as("SELECT
-          (SELECT count(DISTINCT item) FROM class_sources cs CROSS JOIN unnest(cs.item_ids) AS item WHERE cs.task_id=$1),
+          (SELECT count(DISTINCT entry_id) FROM class_sources cs CROSS JOIN unnest(cs.platform_entry_ids) AS entry_id WHERE cs.task_id=$1)
+            + COALESCE(sum(custom_count),0)::bigint,
           count(*),COALESCE(bool_or(NOT available),false) OR EXISTS(SELECT FROM class_goals g WHERE g.task_id=$1 AND g.entry_id IS NOT NULL
             AND NOT EXISTS (SELECT FROM learning_source.current_publications p WHERE p.entry_id=g.entry_id AND p.teaching_eligible AND p.wordlist_archive_generation=g.archive_generation))
           FROM class_source_access WHERE task_id=$1").bind(id).fetch_one(&mut **tx).await.map_err(AppError::internal)?;

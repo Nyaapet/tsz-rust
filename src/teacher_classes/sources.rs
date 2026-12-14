@@ -22,7 +22,7 @@ pub(super) struct Grant {
     pub grant_generation: i64,
     pub public_generation: Option<i64>,
     pub item_count: i64,
-    pub item_ids: Vec<Uuid>,
+    pub platform_entry_ids: Vec<Uuid>,
     pub custom_count: i64,
     pub content_hash: Vec<u8>,
 }
@@ -77,7 +77,7 @@ pub(super) async fn read(tx: &mut Tx<'_>, task: Uuid) -> Result<Vec<ClassSource>
         CASE WHEN s.available OR w.owner_user_id=t.teacher_id THEN w.name ELSE '—' END AS name,
         CASE WHEN s.available THEN COALESCE(u.display_name,a.display_name,'') ELSE '' END AS author_name,
         s.public_generation IS NULL AS is_private, s.available,
-        COALESCE(s.content_hash<>ident.hash,false) AS changed,
+        s.available AND COALESCE(s.content_hash<>ident.hash,false) AS changed,
         s.item_count,s.custom_count, counts.min_questions,counts.max_questions,
         (SELECT count(*) FROM wordlist_interactions i WHERE i.wordlist_id=w.id AND i.kind='like' AND s.available AND w.state='published') like_count,
         (SELECT count(*) FROM wordlist_interactions i WHERE i.wordlist_id=w.id AND i.kind='favorite' AND s.available AND w.state='published') favorite_count,
@@ -87,7 +87,7 @@ pub(super) async fn read(tx: &mut Tx<'_>, task: Uuid) -> Result<Vec<ClassSource>
         FROM class_source_access s JOIN class_tasks t ON t.id=s.task_id LEFT JOIN wordlists w ON w.id=s.wordlist_id
         LEFT JOIN users u ON u.id=w.owner_user_id LEFT JOIN admins a ON a.id=w.owner_admin_id
         LEFT JOIN LATERAL (SELECT sha256(convert_to(COALESCE(jsonb_agg(jsonb_build_array(item_id,learning_membership_id,custom_word,cp.publication_id,cp.wordlist_archive_generation,cp.teaching_eligible) ORDER BY position)::text,''),'UTF8')) hash
-           FROM wordlist_items i LEFT JOIN learning_source.current_publications cp ON cp.entry_id=i.entry_id WHERE i.wordlist_id=w.id) ident ON true
+           FROM wordlist_items i LEFT JOIN learning_source.current_publications cp ON cp.entry_id=i.entry_id WHERE s.available AND i.wordlist_id=w.id) ident ON true
         LEFT JOIN LATERAL (SELECT min(n) min_questions,max(n) max_questions FROM (
             SELECT count(*) n FROM class_goals g WHERE g.task_id=s.task_id AND s.wordlist_id=ANY(g.sources)
             AND EXISTS(SELECT FROM class_works cw JOIN class_recipients r ON r.work_id=cw.id JOIN class_members m ON m.id=r.member_id
@@ -101,7 +101,7 @@ async fn grant(tx: &mut Tx<'_>, owner: Uuid, id: Uuid) -> Result<Grant> {
     let grant:Grant=sqlx::query_as("SELECT w.id AS wordlist_id,w.revision,w.classroom_generation grant_generation,
         CASE WHEN w.state='published' THEN w.learning_public_generation END AS public_generation,
         items.* FROM wordlists w CROSS JOIN LATERAL (
-          SELECT count(*) AS item_count,count(custom_word) AS custom_count,COALESCE(array_agg(item_id ORDER BY position),ARRAY[]::uuid[]) item_ids,
+          SELECT count(*) AS item_count,count(custom_word) AS custom_count,COALESCE(array_agg(i.entry_id ORDER BY position) FILTER (WHERE i.entry_id IS NOT NULL),ARRAY[]::uuid[]) platform_entry_ids,
           sha256(convert_to(COALESCE(jsonb_agg(jsonb_build_array(item_id,learning_membership_id,custom_word,cp.publication_id,cp.wordlist_archive_generation,cp.teaching_eligible) ORDER BY position)::text,''),'UTF8')) content_hash
           FROM wordlist_items i LEFT JOIN learning_source.current_publications cp ON cp.entry_id=i.entry_id WHERE i.wordlist_id=w.id) items
         WHERE w.id=$1 AND w.deleted_at IS NULL AND (w.state='published' OR (w.owner_user_id=$2 AND w.state='draft'
@@ -348,9 +348,9 @@ pub(super) async fn store(tx: &mut Tx<'_>, task: Uuid, scope: &Scope) -> Result<
         .await
         .map_err(AppError::internal)?;
     for (position, g) in scope.grants.iter().enumerate() {
-        sqlx::query("INSERT INTO class_sources(task_id,wordlist_id,position,revision,public_generation,content_hash,item_count,custom_count,grant_generation,item_ids)
+        sqlx::query("INSERT INTO class_sources(task_id,wordlist_id,position,revision,public_generation,content_hash,item_count,custom_count,grant_generation,platform_entry_ids)
            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)").bind(task).bind(g.wordlist_id).bind(position as i32).bind(g.revision)
-           .bind(g.public_generation).bind(&g.content_hash).bind(g.item_count).bind(g.custom_count).bind(g.grant_generation).bind(&g.item_ids)
+           .bind(g.public_generation).bind(&g.content_hash).bind(g.item_count).bind(g.custom_count).bind(g.grant_generation).bind(&g.platform_entry_ids)
            .execute(&mut **tx).await.map_err(AppError::internal)?;
     }
     sqlx::query("DELETE FROM class_goals WHERE task_id=$1")

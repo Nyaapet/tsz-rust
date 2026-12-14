@@ -115,12 +115,14 @@ async fn load(
     tx: &mut Tx<'_>,
     user: Uuid,
     work: Option<Uuid>,
+    term: &str,
     limit: i64,
     offset: i64,
 ) -> Result<Vec<ClassWork>> {
     let day = today(tx).await?;
     let rows:Vec<WorkView>=sqlx::query_as("WITH page AS MATERIALIZED (
-        SELECT w.* FROM class_works w WHERE w.student_id=$1 AND ($2::uuid IS NULL OR w.id=$2)
+        SELECT w.* FROM class_works w JOIN class_tasks filter_task ON filter_task.id=w.task_id
+        WHERE w.student_id=$1 AND ($2::uuid IS NULL OR w.id=$2) AND strpos(lower(filter_task.name),lower($5))>0
         AND ($2 IS NOT NULL OR w.closed_progress IS NOT NULL OR EXISTS(SELECT FROM class_sources s WHERE s.task_id=w.task_id)
               OR EXISTS(SELECT FROM class_answers a WHERE a.work_id=w.id))
         ORDER BY w.created_at DESC,w.id DESC LIMIT $3 OFFSET $4)
@@ -137,12 +139,12 @@ async fn load(
         CROSS JOIN LATERAL (SELECT count(*) source_count,COALESCE(bool_or(NOT allowed),false) blocked,
             COALESCE(array_agg(name ORDER BY position) FILTER(WHERE allowed),ARRAY[]::text[]) wordlists
             FROM class_work_sources s WHERE s.work_id=w.id) src ORDER BY w.created_at DESC,w.id DESC")
-        .bind(user).bind(work).bind(limit).bind(offset).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
+        .bind(user).bind(work).bind(limit).bind(offset).bind(term).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
     Ok(rows.into_iter().map(|r| r.project(day)).collect())
 }
 
 async fn view(tx: &mut Tx<'_>, user: Uuid, id: Uuid) -> Result<ClassWork> {
-    load(tx, user, Some(id), 1, 0)
+    load(tx, user, Some(id), "", 1, 0)
         .await?
         .pop()
         .ok_or_else(missing)
@@ -168,12 +170,12 @@ pub(super) async fn work(
     .execute(&mut *tx)
     .await
     .map_err(AppError::internal)?;
-    let (_, limit, offset) = query.params()?;
-    let total=sqlx::query_scalar("SELECT count(*) FROM class_works w WHERE w.student_id=$1
+    let (term, limit, offset) = query.params()?;
+    let total=sqlx::query_scalar("SELECT count(*) FROM class_works w JOIN class_tasks t ON t.id=w.task_id WHERE w.student_id=$1 AND strpos(lower(t.name),lower($2))>0
         AND (w.closed_progress IS NOT NULL OR EXISTS(SELECT FROM class_sources s WHERE s.task_id=w.task_id)
               OR EXISTS(SELECT FROM class_answers a WHERE a.work_id=w.id))")
-        .bind(auth.subject).fetch_one(&mut *tx).await.map_err(AppError::internal)?;
-    let items = load(&mut tx, auth.subject, None, limit, offset).await?;
+        .bind(auth.subject).bind(term).fetch_one(&mut *tx).await.map_err(AppError::internal)?;
+    let items = load(&mut tx, auth.subject, None, term, limit, offset).await?;
     tx.commit().await.map_err(AppError::internal)?;
     Ok(ClassWorks { items, total })
 }
@@ -213,13 +215,19 @@ async fn candidate(tx: &mut Tx<'_>, work: Uuid, previous: Option<Uuid>) -> Resul
     Ok(selected)
 }
 
-fn question_id(work: &ClassWork, goal: Uuid, choice: bool, day: chrono::NaiveDate) -> Result<Uuid> {
+fn question_id(
+    work_id: Uuid,
+    task: &Task,
+    goal: Uuid,
+    choice: bool,
+    day: chrono::NaiveDate,
+) -> Result<Uuid> {
     let hash = hash_json(&(
-        work.id,
+        work_id,
         goal,
         choice,
-        work.revision,
-        (work.kind == "daily").then_some(day),
+        task.scope_revision,
+        (task.kind == "daily").then_some(day),
     ))?;
     let mut bytes = [0; 16];
     bytes.copy_from_slice(&hash[..16]);
@@ -229,6 +237,7 @@ pub(super) async fn next(state: &AppState, auth: &AuthUser, id: Uuid) -> Result<
     let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
     repository::learner(&mut tx, auth).await?;
     let task = lock(&mut tx, auth.subject, id, false).await?;
+    let day = today(&mut tx).await?;
     let mut work = view(&mut tx, auth.subject, id).await?;
     let mut question = None;
     if work.status == "ready" {
@@ -238,7 +247,7 @@ pub(super) async fn next(state: &AppState, auth: &AuthUser, id: Uuid) -> Result<
                 c.options.into_iter().map(|o| o.spelling).collect()
             });
             question = Some(ClassExercise {
-                id: question_id(&work, g.id, !options.is_empty(), today(&mut tx).await?)?,
+                id: question_id(id, &task, g.id, !options.is_empty(), day)?,
                 definition: exercise.prompt.definition,
                 part_of_speech: exercise.prompt.part_of_speech,
                 options,
@@ -253,6 +262,9 @@ pub(super) async fn next(state: &AppState, auth: &AuthUser, id: Uuid) -> Result<
              (started_at IS NULL OR ($2 AND (started_at AT TIME ZONE 'Asia/Shanghai'-interval '4 hours')::date <
              (statement_timestamp() AT TIME ZONE 'Asia/Shanghai'-interval '4 hours')::date))")
             .bind(id).bind(task.kind=="daily").execute(&mut *tx).await.map_err(AppError::internal)?;
+    }
+    if task.kind == "daily" && day != today(&mut tx).await? {
+        return Err(changed());
     }
     tx.commit().await.map_err(AppError::internal)?;
     Ok(ClassTurn { work, question })
@@ -289,6 +301,7 @@ pub(super) async fn answer(
         .map_err(AppError::internal)?;
     repository::learner(&mut tx, auth).await?;
     let task = lock(&mut tx, auth.subject, id, true).await?;
+    let day = today(&mut tx).await?;
     let work = view(&mut tx, auth.subject, id).await?;
     // A paused work can still have a receipt for its last authorised question.
     // The projection strips all sources on revocation; candidate rechecks the exact goal below.
@@ -306,8 +319,7 @@ pub(super) async fn answer(
         return Err(changed());
     }
     let g = candidate(&mut tx, id, None).await?.ok_or_else(changed)?;
-    let day = today(&mut tx).await?;
-    if input.question_id != question_id(&work, g.id, g.exercise.answer.choice.is_some(), day)?
+    if input.question_id != question_id(id, &task, g.id, g.exercise.answer.choice.is_some(), day)?
         || task.expired(day)
         || task.scheduled(day)
     {
@@ -360,22 +372,26 @@ async fn remember(tx: &mut Tx<'_>, auth: &AuthUser, answer: Uuid, g: &Goal) -> R
     let Some(entry) = g.entry_id else {
         return Ok(());
     };
-    let source=sqlx::query_as::<_,(Uuid,Uuid,Option<i64>)>(
+    let mut sources = sqlx::query_as::<_,(Uuid,Uuid,Option<i64>)>(
         "SELECT s.wordlist_id,s.membership,s.public_generation FROM class_progress_sources s
         JOIN wordlist_items i ON i.wordlist_id=s.wordlist_id AND i.learning_membership_id=s.membership
-        WHERE s.answer_id=$1 AND i.entry_id=$2 ORDER BY s.wordlist_id LIMIT 1")
-        .bind(answer).bind(entry).fetch_optional(&mut **tx).await.map_err(AppError::internal)?;
-    let Some((list, membership, generation)) = source else {
-        return Ok(());
-    };
-    let access = repository::sources_for_entries(tx, auth, &[list], &[entry]).await?;
-    if !access
-        .lists
-        .get(&list)
-        .is_some_and(|(_, current)| *current == generation)
-    {
+        WHERE s.answer_id=$1 AND i.entry_id=$2 ORDER BY s.wordlist_id")
+        .bind(answer).bind(entry).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
+    if sources.is_empty() {
         return Ok(());
     }
+    let ids: Vec<_> = sources.iter().map(|(id, _, _)| *id).collect();
+    let access = repository::sources_for_entries(tx, auth, &ids, &[entry]).await?;
+    sources.retain(|&(list, membership, generation)| {
+        access
+            .lists
+            .get(&list)
+            .is_some_and(|(_, current)| *current == generation)
+            && access.members.get(&(list, entry)) == Some(&membership)
+    });
+    let Some(&(list, membership, generation)) = sources.first() else {
+        return Ok(());
+    };
     let q = repository::QuestionRow {
         id: g.id,
         position: g.position,
@@ -401,7 +417,7 @@ async fn remember(tx: &mut Tx<'_>, auth: &AuthUser, answer: Uuid, g: &Goal) -> R
         &q,
         answer,
         &access,
-        SpellingSource::Classroom(super::sources::settings(&g.profile)?),
+        SpellingSource::Classroom(super::sources::settings(&g.profile)?, &sources),
     )
     .await
 }

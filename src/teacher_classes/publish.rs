@@ -178,7 +178,7 @@ pub(super) async fn save_sources(
         return Err(invalid("没有可练的学习目标"));
     }
     sqlx::query("INSERT INTO class_tasks(id,teacher_id,name,kind,question_type) VALUES($1,$2,$3,'fixed','spelling')
-        ON CONFLICT(id) DO UPDATE SET revision=class_tasks.revision+1")
+        ON CONFLICT(id) DO UPDATE SET revision=class_tasks.revision+1, scope_revision=class_tasks.scope_revision+1")
         .bind(id).bind(owner).bind(format!("{name} · 班级长期任务")).execute(&mut *tx).await.map_err(AppError::internal)?;
     sqlx::query("INSERT INTO class_targets(task_id,class_id) VALUES($1,$1) ON CONFLICT DO NOTHING")
         .bind(id)
@@ -293,6 +293,7 @@ pub(super) async fn publish(
 ) -> Result<ClassTask> {
     let mut tx = teacher(state, owner).await?;
     let hash = hash_json(&input)?;
+    let mut publication_day = None;
     let id = if let Some(id) = receipt(&mut tx, owner, input.idempotency_key, &hash).await? {
         id
     } else {
@@ -306,6 +307,9 @@ pub(super) async fn publish(
             start_date: input.start_date,
             end_date: input.end_date,
         };
+        if d.kind == "daily" {
+            publication_day = Some(today(&mut tx).await?);
+        }
         let (preview, scope, people) = assignment(&mut tx, owner, d, true).await?;
         if input.fingerprint != preview.fingerprint {
             return Err(changed());
@@ -331,6 +335,11 @@ pub(super) async fn publish(
         id
     };
     let summary = reports::summary(&mut tx, id, None).await?.0;
+    if let Some(day) = publication_day
+        && day != today(&mut tx).await?
+    {
+        return Err(changed());
+    }
     tx.commit().await.map_err(AppError::internal)?;
     Ok(summary)
 }

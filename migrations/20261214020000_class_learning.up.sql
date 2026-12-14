@@ -31,6 +31,8 @@ CREATE TABLE class_tasks (
     end_date date,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     revision bigint NOT NULL DEFAULT 1,
+    -- Roster changes advance report revisions without invalidating in-flight questions.
+    scope_revision bigint NOT NULL DEFAULT 1,
     CHECK ((kind='daily') = (daily_count IS NOT NULL)),
     CHECK (daily_count BETWEEN 1 AND 200),
     CHECK ((start_date IS NULL AND end_date IS NULL) OR
@@ -50,7 +52,7 @@ CREATE TABLE class_sources (
     revision bigint NOT NULL,
     public_generation bigint,
     content_hash bytea NOT NULL,
-    item_ids uuid[] NOT NULL,
+    platform_entry_ids uuid[] NOT NULL,
     item_count bigint NOT NULL,
     custom_count bigint NOT NULL,
     PRIMARY KEY(task_id,wordlist_id)
@@ -188,7 +190,8 @@ CREATE VIEW class_coverage AS
 -- A public list's deletion grace is scoped to an already started execution.
 -- Revocation, private material and a new learning day cannot acquire this exception.
 CREATE VIEW class_work_sources AS
- SELECT cw.id work_id,s.wordlist_id,s.position,w.name,
+ SELECT cw.id work_id,s.wordlist_id,s.position,
+    CASE WHEN s.available THEN w.name ELSE '—' END AS name,
     s.available OR (cw.started_at IS NOT NULL AND s.public_generation IS NOT NULL
       AND w.id IS NOT NULL AND w.state<>'withdrawn' AND EXISTS (
         SELECT FROM wordlist_deletion_events d

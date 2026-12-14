@@ -181,7 +181,7 @@ pub(crate) async fn record_answer(
 
 pub(crate) enum SpellingSource<'a> {
     Personal(&'a RunRow),
-    Classroom(LearningContext),
+    Classroom(LearningContext, &'a [(Uuid, Uuid, Option<i64>)]),
 }
 
 /// Both sources have a unique persisted first answer. A class must separately prove
@@ -223,7 +223,12 @@ pub(crate) async fn record_spelling(
     if seen {
         return Ok(());
     }
-    let (context, generation, grading, sql) = match source {
+    let personal = [(
+        question.source_wordlist_id,
+        question.source_membership_id,
+        question.source_public_generation,
+    )];
+    let (context, generation, grading, sql, sources) = match source {
         SpellingSource::Personal(run) => {
             let versions = if run.generation_version
                 == crate::learning_tasks::question::WORDLIST_GENERATION_VERSION
@@ -241,13 +246,15 @@ pub(crate) async fn record_spelling(
                 versions.0,
                 versions.1,
                 "SELECT is_correct,accepted_at FROM learning_answers WHERE id=$1 AND question_id=$2",
+                &personal[..],
             )
         }
-        SpellingSource::Classroom(context) => (
+        SpellingSource::Classroom(context, sources) => (
             context,
             GENERATION_VERSION,
             GRADING_VERSION,
             "SELECT correct,accepted_at FROM class_answers WHERE id=$1 AND goal_id=$2 AND question_type='spelling'",
+            sources,
         ),
     };
     let (correct, at): (bool, DateTime<Utc>) = sqlx::query_as(sql)
@@ -370,16 +377,18 @@ pub(crate) async fn record_spelling(
             .bind(schedule.stage.as_str()).bind(schedule.interval_step).bind(schedule.due_at)
             .bind(schedule.last_feedback_at).bind(at).execute(&mut **tx).await.map_err(AppError::internal)?;
     }
-    // A deleted wordlist's in-flight grace is not permission for a new review source.
-    if access.members.get(&(
-        question.source_wordlist_id,
-        question.entry_id.expect("platform memory"),
-    )) == Some(&question.source_membership_id)
-        && !access.grace.contains_key(&question.source_wordlist_id)
-    {
+    // One answer advances the memory once. Each independent, still-current public
+    // source can keep the memory available even if a different list is withdrawn.
+    let entry = question.entry_id.expect("platform memory");
+    for &(list, membership, public_generation) in sources {
+        if access.members.get(&(list, entry)) != Some(&membership)
+            || access.grace.contains_key(&list)
+        {
+            continue;
+        }
         sqlx::query("INSERT INTO learning_memory_sources(memory_id,user_id,wordlist_id,membership_id,public_generation,entry_archive_generation,observed_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(memory_id,wordlist_id) DO UPDATE SET membership_id=EXCLUDED.membership_id,public_generation=EXCLUDED.public_generation,entry_archive_generation=EXCLUDED.entry_archive_generation,observed_at=EXCLUDED.observed_at")
-            .bind(id).bind(user).bind(question.source_wordlist_id).bind(question.source_membership_id)
-            .bind(question.source_public_generation).bind(question.entry_archive_generation).bind(at)
+            .bind(id).bind(user).bind(list).bind(membership)
+            .bind(public_generation).bind(question.entry_archive_generation).bind(at)
             .execute(&mut **tx).await.map_err(AppError::internal)?;
     }
     write_event(

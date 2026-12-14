@@ -103,6 +103,13 @@ pub async fn edit(pool: &PgPool, id: Uuid, input: UpdateCampus) -> Result<Campus
 
 // 创建时在和写入相同的事务内锁定认证状态，避免撤销资格后继续写入。
 pub async fn verify(conn: &mut PgConnection, owner: Uuid) -> Result<(), AppError> {
+    // Match certification revocation's account-before-profile lock order. Otherwise
+    // a subsequent teacher_id FK check can wait on the very transaction revoking us.
+    sqlx::query("SELECT id FROM users WHERE id=$1 FOR KEY SHARE")
+        .bind(owner)
+        .execute(&mut *conn)
+        .await
+        .map_err(AppError::internal)?;
     sqlx::query("SELECT user_id FROM teacher_profiles WHERE user_id=$1 AND verified FOR SHARE")
         .bind(owner)
         .fetch_optional(conn)
