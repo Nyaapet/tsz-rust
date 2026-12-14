@@ -1107,6 +1107,33 @@ async fn oversized_material_returns_problem_details(pool: PgPool) {
 }
 
 #[test]
+fn campus_patch_openapi_declares_bad_requests() {
+    use utoipa::OpenApi;
+
+    let spec = serde_json::to_value(tsz_rust::openapi::ApiDoc::openapi()).unwrap();
+    let responses = &spec["paths"]["/api/v1/teacher/classes/{id}"]["patch"]["responses"];
+    assert!(responses.get("400").is_some());
+}
+
+#[test]
+fn campus_request_openapi_describes_the_normalized_length() {
+    use utoipa::OpenApi;
+
+    let spec = serde_json::to_value(tsz_rust::openapi::ApiDoc::openapi()).unwrap();
+    let schemas = &spec["components"]["schemas"];
+    for name in ["CreateTeacherClass", "UpdateClassCampus"] {
+        let campus = &schemas[name]["properties"]["campus_name"];
+        assert!(campus.get("maxLength").is_none(), "{name}: {campus}");
+        let description = campus["description"].as_str().unwrap();
+        assert!(description.contains("去首尾空白后最多 50 个字符"));
+    }
+    assert_eq!(
+        schemas["UpdateClassCampus"]["required"],
+        json!(["campus_name"])
+    );
+}
+
+#[test]
 fn certification_openapi_query_parameters_match_runtime() {
     use utoipa::OpenApi;
     let spec = serde_json::to_value(tsz_rust::openapi::ApiDoc::openapi()).unwrap();
