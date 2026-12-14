@@ -465,14 +465,14 @@ fn diagnostic(check: &Check, key: &str, outcome: &Outcome) -> Option<ReviewDiagn
 }
 
 fn apply_outcome(evaluation: &mut Evaluation, check: Check, outcome: Outcome) {
-    if outcome.state == ReviewState::Succeeded {
+    if let Some(issue) = diagnostic(&check, &outcome.review_key, &outcome) {
+        evaluation.issues.push(issue);
+    } else {
         evaluation.checks.push((
             check,
             outcome.verdict.expect("validated"),
             outcome.reported_model.expect("validated"),
         ));
-    } else if let Some(issue) = diagnostic(&check, &outcome.review_key, &outcome) {
-        evaluation.issues.push(issue);
     }
 }
 
