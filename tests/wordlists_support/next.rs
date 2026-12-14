@@ -33,6 +33,17 @@ pub async fn command(
     path: &str,
     body: Value,
 ) -> Value {
+    scoped_command(state, actor, method, path, body, None).await
+}
+
+pub async fn scoped_command(
+    state: &AppState,
+    actor: Uuid,
+    method: &str,
+    path: &str,
+    body: Value,
+    batch: Option<&str>,
+) -> Value {
     let token = state
         .admin_token_manager
         .generate_with_version(actor, "super_admin", 0)
@@ -42,6 +53,9 @@ pub async fn command(
         .uri(format!("/api/v1/admin/lexicon-next{path}"))
         .header("authorization", format!("Bearer {token}"))
         .header("content-type", "application/json");
+    if let Some(run) = batch {
+        request = request.header("X-TSZ-Test-Run", run);
+    }
     for capability in [
         "forms",
         "medium-ownership",
@@ -106,6 +120,19 @@ pub async fn published_entry_in(
     alias: Option<&str>,
     edit: impl FnOnce(&mut Value),
 ) -> Uuid {
+    let (actor, id, saved) = draft_entry_in(state, label, glosses, alias, edit).await;
+    let path = format!("/entries/{id}");
+    publish(state, actor, &path, &saved, None).await;
+    id
+}
+
+pub async fn draft_entry_in(
+    state: &AppState,
+    label: &str,
+    glosses: &[&str],
+    alias: Option<&str>,
+    edit: impl FnOnce(&mut Value),
+) -> (Uuid, Uuid, Value) {
     let pool = &state.pool;
     let actor = super::admin(pool).await;
     let entry = command(
@@ -149,17 +176,27 @@ pub async fn published_entry_in(
         json!({"expected_revision":1,"draft":draft}),
     )
     .await;
-    let preview = command(
+    (actor, id, saved)
+}
+
+pub async fn publish(
+    state: &AppState,
+    actor: Uuid,
+    path: &str,
+    saved: &Value,
+    batch: Option<&str>,
+) -> Value {
+    let preview = scoped_command(
         state,
         actor,
         "POST",
         &format!("{path}/publication-preview"),
         json!({"base_revision":saved["revision"],"base_lifecycle_revision":1}),
+        batch,
     )
     .await;
     assert_eq!(preview["can_publish"], true, "{preview}");
-    command(state,actor,"POST",&format!("{path}/publications"),json!({"request_id":Uuid::now_v7(),"base_revision":saved["revision"],"base_lifecycle_revision":1,"preview_token":preview["preview_token"]})).await;
-    id
+    scoped_command(state,actor,"POST",&format!("{path}/publications"),json!({"request_id":Uuid::now_v7(),"base_revision":saved["revision"],"base_lifecycle_revision":1,"preview_token":preview["preview_token"]}),batch).await
 }
 
 pub async fn entry(pool: &PgPool, label: &str) -> Uuid {
@@ -231,4 +268,50 @@ pub async fn republish(pool: &PgPool, id: Uuid, edit: impl FnOnce(&mut Value)) {
     .await;
     assert_eq!(preview["can_publish"], true, "{preview}");
     command(&state,actor,"POST",&format!("{path}/publications"),json!({"request_id":Uuid::now_v7(),"base_revision":base["base_revision"],"base_lifecycle_revision":base["base_lifecycle_revision"],"preview_token":preview["preview_token"]})).await;
+}
+
+pub fn enable_practice(state: &mut AppState, actor: Uuid, student: Uuid) {
+    use std::sync::Arc;
+    use tsz_rust::{platform::storage::ObjectStorageConfig, test_resources::TestResourcesConfig};
+    state.test_resource_purge_enabled = true;
+    let storage = ObjectStorageConfig::from_pairs(
+        [
+            ("OBJECT_STORAGE_SPACES", "audio"),
+            ("OBJECT_STORAGE_AUDIO_BACKEND", "oss"),
+            (
+                "OBJECT_STORAGE_AUDIO_OSS_ENDPOINT",
+                "https://storage.invalid",
+            ),
+            ("OBJECT_STORAGE_AUDIO_OSS_REGION", "local"),
+            ("OBJECT_STORAGE_AUDIO_OSS_BUCKET", "test-bucket"),
+            ("OBJECT_STORAGE_AUDIO_OSS_ROOT", "/audio"),
+            ("OBJECT_STORAGE_AUDIO_OSS_ACCESS_KEY_ID", "test-id"),
+            ("OBJECT_STORAGE_AUDIO_OSS_ACCESS_KEY_SECRET", "test-secret"),
+            ("OBJECT_STORAGE_AUDIO_PRIVACY", "private"),
+            ("OBJECT_STORAGE_AUDIO_MAX_OBJECT_SIZE_BYTES", "1024"),
+            ("OBJECT_STORAGE_AUDIO_PRESIGN_TTL_SECONDS", "60"),
+            ("OBJECT_STORAGE_AUDIO_CACHE_CONTROL", "none"),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned())),
+    )
+    .unwrap();
+    state.test_resources = TestResourcesConfig::from_pairs(
+        &[
+            (
+                "TEST_RESOURCES_OSS_ENDPOINT".into(),
+                "https://storage.invalid".into(),
+            ),
+            ("TEST_RESOURCES_OSS_REGION".into(), "local".into()),
+            ("TEST_RESOURCES_OSS_ACCESS_KEY_ID".into(), "test-id".into()),
+            (
+                "TEST_RESOURCES_OSS_ACCESS_KEY_SECRET".into(),
+                "test-secret".into(),
+            ),
+            ("TEST_RESOURCES_ADMIN_IDS".into(), actor.to_string()),
+            ("TEST_RESOURCES_USER_IDS".into(), student.to_string()),
+        ],
+        &storage,
+    )
+    .unwrap()
+    .map(Arc::new);
 }

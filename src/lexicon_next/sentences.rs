@@ -256,9 +256,14 @@ async fn validate_target(
             "例句关联须选择新版词条",
         ));
     }
-    if let Some(target_run) = test_resources::entry_run(conn, entry).await? {
-        let source_run = test_resources::sentence_run(conn, sentence_id).await?;
-        test_resources::require_same_run(source_run.as_deref(), Some(&target_run))?;
+    let target_run = test_resources::entry_run(conn, entry).await?;
+    let source_run = test_resources::sentence_run(conn, sentence_id).await?;
+    if target_run.is_some() {
+        test_resources::require_same_run(source_run.as_deref(), target_run.as_deref())?;
+    } else if let Some(run) = source_run
+        && super::practice_copy::is_practice_run(conn, &run).await?
+    {
+        return Err(test_resources::scope_conflict());
     }
     let valid: bool = if let Some((pos, sense, base_form, form, variant, publication)) = nodes {
         let document = sqlx::query_scalar::<_, serde_json::Value>(
@@ -728,6 +733,7 @@ pub async fn read(
     permissions::load(&state, &auth)
         .await?
         .require("sentences.access")?;
+    super::practice_copy::require_scope(&state, &headers, auth.subject, &[id]).await?;
     Ok((
         [(VARY, DETAILS_HEADER)],
         Json(for_client(get(&state.pool, id).await?, &headers)),
@@ -951,7 +957,7 @@ fn filter(
         query.push(") AND ");
     }
     query
-        .push("s.target_language=")
+        .push("NOT EXISTS(SELECT FROM lexicon_next.test_resource_sentences managed JOIN private_practice.copies c USING(run_id) WHERE managed.sentence_id=s.id) AND s.target_language=")
         .push_bind(&selection.target_language);
     if let Some(entry) = referencing_entry {
         query.push(

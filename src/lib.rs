@@ -22,6 +22,7 @@ pub mod lexicon_next;
 pub mod openapi;
 pub mod otp;
 pub mod platform;
+mod private_practice;
 pub mod question_bank;
 pub mod reliability;
 pub mod request_id;
@@ -297,7 +298,14 @@ pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> a
 
     // Migrations use the maintenance pool; application connections have bounded SQL.
     pool.close().await;
-    let pool = platform::db::connect_runtime(&config.database_url).await?;
+    let pool = platform::db::connect_with_practice(
+        &config.database_url,
+        config
+            .test_resources
+            .as_ref()
+            .filter(|_| config.test_resource_purge_enabled),
+    )
+    .await?;
 
     // 预热 dummy_hash 的 OnceLock：它是 not-found 登录分支做时序平衡用的 Argon2id 哈希，
     // 首次调用会同步算 ~250ms。放在 bind 之前、于启动线程上一次性付清，

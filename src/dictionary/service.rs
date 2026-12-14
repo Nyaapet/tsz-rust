@@ -129,7 +129,7 @@ async fn locked_publications(
     let rows: Vec<(Uuid, Uuid, String, String, serde_json::Value, Vec<Uuid>)> = sqlx::query_as(
         "SELECT p.entry_id,p.publication_id,p.kind,p.medium_locale,p.snapshot,
             ARRAY(SELECT r.asset_id FROM lexicon_next.publication_audio_references r WHERE r.publication_id=p.publication_id)
-         FROM lexicon_next.dictionary_publications p WHERE p.entry_id=ANY($1)
+         FROM private_practice.dictionary_publications p WHERE p.entry_id=ANY($1)
          ORDER BY array_position($1,p.entry_id)")
         .bind(ids).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
     rows.into_iter()

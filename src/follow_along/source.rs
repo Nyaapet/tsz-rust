@@ -107,7 +107,7 @@ pub(crate) async fn task_prompts(
     locale: FollowAlongLocale,
 ) -> Result<HashMap<Uuid, TaskPrompt>, AppError> {
     let eligible: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT p.entry_id FROM lexicon_next.dictionary_publications p
+        "SELECT p.entry_id FROM private_practice.dictionary_publications p
          WHERE p.entry_id=ANY($1) AND p.kind IN ('word','phrase') AND EXISTS (
              SELECT 1 FROM lexicon_next.publication_audio_references r
              JOIN lexicon.audio_assets a ON a.id=r.asset_id

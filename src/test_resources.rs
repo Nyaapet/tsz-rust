@@ -59,10 +59,23 @@ pub(crate) async fn lock_registered_run(
         "SELECT actor_id,purge_request_id FROM lexicon_next.test_resource_runs WHERE run_id=$1 FOR SHARE",
     )
     .bind(run)
-    .fetch_optional(conn)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(AppError::internal)?;
     if batch != Some((actor, None)) {
+        return Err(scope_conflict());
+    }
+    // Hold the same grant lock as the student path. Stop waits for in-flight
+    // work and rejects late writes while archive and purge remain available.
+    let closed: Option<bool> = sqlx::query_scalar(
+        "SELECT stopped_at IS NOT NULL OR expires_at<=clock_timestamp()
+         FROM private_practice.grants WHERE run_id=$1 FOR SHARE",
+    )
+    .bind(run)
+    .fetch_optional(conn)
+    .await
+    .map_err(AppError::internal)?;
+    if closed == Some(true) {
         return Err(scope_conflict());
     }
     Ok(())
@@ -165,8 +178,8 @@ pub async fn register_entry(
 pub struct TestResourcesConfig {
     adapter: OssAdapterConfig,
     spaces: ObjectStorageConfig,
-    admins: Vec<Uuid>,
-    users: Vec<Uuid>,
+    pub(crate) admins: Vec<Uuid>,
+    pub(crate) users: Vec<Uuid>,
     #[cfg(test)]
     cleanup_operator_for_test: Option<opendal::Operator>,
 }

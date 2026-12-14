@@ -175,7 +175,7 @@ pub(super) async fn candidates_for_sources(
             &custom,
             spelling,
             multiple,
-            prepare_multiselect_review,
+            prepare_multiselect_review && access.practice_run.is_none(),
         )
         .await?;
         if multiple && choice::multi_allows_single(policy) {
@@ -691,18 +691,25 @@ pub async fn list(
     let mut tx = begin(pool, auth, &[]).await?;
     super::plans::require_legacy_in(&mut tx, auth, None).await?;
     let state = query.state.unwrap_or(LearningTaskState::Active);
-    let total: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM learning_tasks WHERE user_id=$1 AND state=$2 AND question_type='spelling_zh_to_en' AND follow_along_mode IS NULL AND translation_mode IS NULL")
+    let mut total: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM learning_tasks WHERE user_id=$1 AND state=$2 AND private_practice.readable(user_id,wordlist_ids) AND question_type='spelling_zh_to_en' AND follow_along_mode IS NULL AND translation_mode IS NULL")
             .bind(auth.subject)
             .bind(state)
             .fetch_one(&mut *tx)
             .await
             .map_err(AppError::internal)?;
-    let ids:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM learning_tasks WHERE user_id=$1 AND state=$2 AND question_type='spelling_zh_to_en' AND follow_along_mode IS NULL AND translation_mode IS NULL ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4").bind(auth.subject).bind(state).bind(i64::from(s)).bind(i64::from(p-1)*i64::from(s)).fetch_all(&mut *tx).await.map_err(AppError::internal)?;
+    let ids:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM learning_tasks WHERE user_id=$1 AND state=$2 AND private_practice.readable(user_id,wordlist_ids) AND question_type='spelling_zh_to_en' AND follow_along_mode IS NULL AND translation_mode IS NULL ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4").bind(auth.subject).bind(state).bind(i64::from(s)).bind(i64::from(p-1)*i64::from(s)).fetch_all(&mut *tx).await.map_err(AppError::internal)?;
     tx.commit().await.map_err(AppError::internal)?;
     let mut items = vec![];
     for id in ids {
-        items.push(detail(pool, auth, id).await?);
+        // A grant may expire or be revoked between pagination and hydration.
+        match detail(pool, auth, id).await {
+            Ok(item) => items.push(item),
+            Err(error) if error.status_code() == axum::http::StatusCode::NOT_FOUND => {
+                total -= 1;
+            }
+            Err(error) => return Err(error),
+        }
     }
     Ok(LearningTaskPage {
         items,

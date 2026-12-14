@@ -39,7 +39,7 @@ async fn status(
          LEFT JOIN LATERAL (SELECT id FROM lexicon_next.publications WHERE entry_id=e.id ORDER BY lifecycle_revision DESC LIMIT 1) p ON true
          LEFT JOIN LATERAL (SELECT version FROM learning_source.reviews WHERE entry_id=e.id ORDER BY version DESC LIMIT 1) r ON true
          LEFT JOIN learning_source.next_entries s ON s.id=e.id
-         WHERE e.id=$1",
+         WHERE e.id=$1 AND NOT EXISTS(SELECT FROM private_practice.copies c WHERE c.entry_id=e.id)",
     )
     .bind(id)
     .fetch_optional(&mut **tx)

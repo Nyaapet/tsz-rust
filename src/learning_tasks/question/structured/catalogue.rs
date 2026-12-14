@@ -8,6 +8,7 @@ use crate::question_bank::{
 use std::collections::{BTreeMap, HashSet};
 
 pub(super) struct Catalogue {
+    private: bool,
     pub rows: Vec<QuestionCandidate>,
     pub positives: HashMap<(QuestionSource, String), QuestionCandidate>,
     pub local: HashSet<Uuid>,
@@ -135,6 +136,12 @@ impl Catalogue {
         ctx: &LearningContext,
         multi: bool,
     ) -> Result<Self, AppError> {
+        let private: bool = sqlx::query_scalar(
+            "SELECT nullif(current_setting('tsz.practice_run',true),'') IS NOT NULL",
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
         let contrast = if multi {
             contrast::Contrast::open(tx).await?
         } else {
@@ -211,7 +218,7 @@ impl Catalogue {
             positives.extend(projected.structured_positives);
         }
         let mut positive_semantics = CandidateSemantics::default();
-        if !targets.is_empty() {
+        if !private && !targets.is_empty() {
             // The normal choice index excludes context-dependent senses. Use the explicitly
             // bound positive forms to seed recall when a spelling is absent from that index.
             let extra = unindexed_recall_seeds(
@@ -330,7 +337,7 @@ impl Catalogue {
                 .and_then(|code| sub_pos_names.get(code))
                 .cloned();
         }
-        let reviews = if multi {
+        let reviews = if multi && !private {
             review::cached(
                 tx,
                 &publications.iter().copied().collect::<Vec<_>>(),
@@ -343,6 +350,7 @@ impl Catalogue {
             HashMap::new()
         };
         Ok(Self {
+            private,
             reviews,
             contrast,
             evidence_revision,
@@ -416,6 +424,10 @@ impl Catalogue {
         positives: &[QuestionCandidate],
         level: &str,
     ) -> Result<Vec<QuestionCandidate>, AppError> {
+        // The local list is already the entire approved candidate set.
+        if self.private {
+            return Ok(Vec::new());
+        }
         let mut canonical: Vec<_> = positives.iter().collect();
         canonical.sort_unstable_by_key(|row| {
             (

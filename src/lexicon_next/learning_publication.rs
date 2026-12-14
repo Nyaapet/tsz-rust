@@ -141,19 +141,75 @@ async fn index_candidates(
 ) -> Result<(), AppError> {
     for profile in ["BrE", "AmE"] {
         let candidates = crate::question_bank::source::candidates(tx, &[id], "C2", profile).await?;
-        for chunk in candidates.chunks(256) {
-            let rows:Vec<_>=chunk.iter().map(|c|serde_json::json!({
+        insert_candidates(tx, id, publication, profile, &candidates, false).await?;
+    }
+    sqlx::query("SELECT dictionary.refresh_choice_semantics(dataset_id,source_key) FROM (SELECT DISTINCT d.dataset_id,d.source_key FROM learning_source.next_choice_candidates c JOIN dictionary.entry_contents d ON d.normalized_term=lexicon.question_candidate_key_v1(c.spelling) WHERE c.publication_id=$1) s")
+        .bind(publication).execute(&mut **tx).await.map_err(AppError::internal)?;
+    Ok(())
+}
+
+pub(super) async fn project_private(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    publication: Uuid,
+    run: &str,
+    snapshot: NextPublicationSnapshot,
+) -> Result<(), AppError> {
+    let (kind, medium, revision, lifecycle): (String, String, i64, i64) = sqlx::query_as(
+        "SELECT kind, medium_locale, revision, lifecycle_revision FROM lexicon_next.entries WHERE id=$1",
+    ).bind(id).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
+    let kind = match kind.as_str() {
+        "word" => WordEntryKindV3::Word,
+        "phrase" => WordEntryKindV3::Phrase,
+        _ => return Err(language::invalid()),
+    };
+    let pairs = dialect_pairs::project(tx, id, revision, true).await?;
+    let doc = assessment_document::project(id, kind, &medium, snapshot, &pairs)?;
+    let source = crate::lexicon::published::CurrentPublication {
+        entry_id: id,
+        publication_id: publication,
+        archive_generation: -lifecycle,
+        snapshot: serde_json::to_value(doc).map_err(AppError::internal)?,
+        is_next: true,
+        teaching_eligible: true,
+    };
+    sqlx::query("INSERT INTO private_practice.documents(publication_id,entry_id,run_id,snapshot) VALUES($1,$2,$3,$4)")
+        .bind(publication).bind(id).bind(run).bind(&source.snapshot).execute(&mut **tx).await.map_err(AppError::internal)?;
+    for profile in ["BrE", "AmE"] {
+        let projected = crate::question_bank::source::project_documents(
+            vec![&source],
+            "C2",
+            profile,
+            &Default::default(),
+        )?;
+        insert_candidates(tx, id, publication, profile, &projected.regular, true).await?;
+    }
+    Ok(())
+}
+
+async fn insert_candidates(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    publication: Uuid,
+    profile: &str,
+    candidates: &[crate::question_bank::dto::QuestionCandidate],
+    private: bool,
+) -> Result<(), AppError> {
+    let table = if private {
+        "private_practice.candidates"
+    } else {
+        "learning_source.next_choice_candidates"
+    };
+    for chunk in candidates.chunks(256) {
+        let rows:Vec<_>=chunk.iter().map(|c|serde_json::json!({
                 "pos_id":c.source.pos_id,"sense_id":c.source.sense_id,"definition_id":c.source.definition_id,"form_id":c.source.form_id,
                 "level":c.level,"part_of_speech":c.part_of_speech,"spelling":c.spelling,"definition":c.definition,
                 "accepted_keys":c.accepted_spellings.iter().map(|s|key_v1(s)).collect::<Vec<_>>(),
                 "definition_keys":c.other_definitions.iter().chain(std::iter::once(&c.definition)).map(|s|key_v1(s)).collect::<Vec<_>>()
             })).collect();
-            sqlx::query("INSERT INTO learning_source.next_choice_candidates(publication_id,entry_id,pos_id,sense_id,definition_id,form_id,answer_profile,level,part_of_speech,spelling,definition,accepted_keys,definition_keys)
-                SELECT $1,$2,pos_id,sense_id,definition_id,form_id,$3,level,part_of_speech,spelling,definition,accepted_keys,definition_keys FROM jsonb_to_recordset($4) AS r(pos_id uuid,sense_id uuid,definition_id uuid,form_id uuid,level text,part_of_speech text,spelling text,definition text,accepted_keys text[],definition_keys text[]) ON CONFLICT DO NOTHING")
+        sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO {table}(publication_id,entry_id,pos_id,sense_id,definition_id,form_id,answer_profile,level,part_of_speech,spelling,definition,accepted_keys,definition_keys)
+                SELECT $1,$2,pos_id,sense_id,definition_id,form_id,$3,level,part_of_speech,spelling,definition,accepted_keys,definition_keys FROM jsonb_to_recordset($4) AS r(pos_id uuid,sense_id uuid,definition_id uuid,form_id uuid,level text,part_of_speech text,spelling text,definition text,accepted_keys text[],definition_keys text[]) ON CONFLICT DO NOTHING")))
                 .bind(publication).bind(id).bind(profile).bind(sqlx::types::Json(rows)).execute(&mut **tx).await.map_err(AppError::internal)?;
-        }
     }
-    sqlx::query("SELECT dictionary.refresh_choice_semantics(dataset_id,source_key) FROM (SELECT DISTINCT d.dataset_id,d.source_key FROM learning_source.next_choice_candidates c JOIN dictionary.entry_contents d ON d.normalized_term=lexicon.question_candidate_key_v1(c.spelling) WHERE c.publication_id=$1) s")
-        .bind(publication).execute(&mut **tx).await.map_err(AppError::internal)?;
     Ok(())
 }

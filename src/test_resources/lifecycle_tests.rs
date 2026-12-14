@@ -1056,3 +1056,158 @@ async fn worker_retry_reuses_scoped_generation_after_content_rollback(pool: PgPo
             .any(|(key, _, _)| key.ends_with(&format!("{asset}.mp3")))
     );
 }
+#[sqlx::test]
+async fn practice_copy_remaps_sentence_and_sense_and_replays_only_the_same_revision(pool: PgPool) {
+    let actor = admin(&pool).await;
+    let author = admin(&pool).await;
+    let (operator, _) = versioned_bucket().await;
+    let state = app(&pool, &[actor], operator);
+    let editor = Client::new(&state, author, None);
+    let owner = Client::new(&state, actor, Some(RUN));
+    let original = id(&editor
+        .call(
+            Method::POST,
+            "/entries",
+            entry_input("pencil"),
+            StatusCode::CREATED,
+        )
+        .await);
+    let sentence = Uuid::now_v7();
+    let sense = Uuid::now_v7();
+    let path = format!("/entries/{original}");
+    editor.call(Method::PUT,&path,json!({
+        "expected_revision":1, "draft": draft("pencil",sense,&[sentence]),
+        "sentence_changes":[json!({"id":sentence,"target_locale":"en-GB","medium_locale":"zh-Hans","variant":sentence_variant("I found a pencil.")})]
+    }), StatusCode::OK).await;
+    let copy = "/test-resources/copy-draft";
+    let mut input = json!({"entry_id":original,"revision":2,"lifecycle_revision":1,"sentence_revisions":{sentence.to_string():1}});
+    editor
+        .call(Method::POST, copy, input.clone(), StatusCode::FORBIDDEN)
+        .await;
+    let result = owner
+        .call(Method::POST, copy, input.clone(), StatusCode::OK)
+        .await;
+    assert_eq!(
+        result,
+        owner
+            .call(Method::POST, copy, input.clone(), StatusCode::OK)
+            .await
+    );
+    let target = id(&result);
+    assert_ne!(target, original);
+    let target_path = format!("/entries/{target}");
+    let read = owner
+        .call(Method::GET, &target_path, Value::Null, StatusCode::OK)
+        .await;
+    assert_ne!(read["draft"]["senses"][0]["id"], json!(sense));
+    let cloned: Uuid =
+        serde_json::from_value(read["draft"]["senses"][0]["sentence_ids"][0].clone()).unwrap();
+    assert_ne!(cloned, sentence);
+    owner
+        .call(
+            Method::GET,
+            &format!("/sentences/{cloned}"),
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+    editor
+        .call(
+            Method::GET,
+            &target_path,
+            Value::Null,
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+    editor
+        .call(
+            Method::GET,
+            &format!("/sentences/{cloned}"),
+            Value::Null,
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+    owner
+        .call(
+            Method::PATCH,
+            &format!("/workspace/entries/{target}/annotation"),
+            json!({"annotation":"1","base_annotation_revision":1}),
+            StatusCode::CONFLICT,
+        )
+        .await;
+    owner
+        .call(
+            Method::POST,
+            "/workspace/commands",
+            json!({
+                "request_id":Uuid::now_v7(),"action":"archive","items":[
+                    {"entry_id":original,"base_revision":2,"base_lifecycle_revision":1},
+                    {"entry_id":target,"base_revision":2,"base_lifecycle_revision":1}]
+            }),
+            StatusCode::CONFLICT,
+        )
+        .await;
+    input["revision"] = json!(3);
+    owner
+        .call(Method::POST, copy, input, StatusCode::CONFLICT)
+        .await;
+    // Model an interrupted hand-off with a private list and its task. A live
+    // grant must keep the entire batch intact. Stop only releases this list.
+    let student = Uuid::now_v7();
+    let list = Uuid::now_v7();
+    sqlx::query("INSERT INTO users(id,email,password_hash,display_name) VALUES($1,'practice@example.test','hash','Learner')")
+        .bind(student).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO wordlists(id,owner_user_id,name,create_key,create_hash) VALUES($1,$2,'Practice',gen_random_uuid(),'test')")
+        .bind(list).bind(student).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO private_practice.grants VALUES($1,$2,$3,now()+interval '1 hour',NULL)",
+    )
+    .bind(RUN)
+    .bind(student)
+    .bind(list)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO learning_tasks(id,user_id,name,task_type,wordlist_ids,create_key,create_hash) VALUES(gen_random_uuid(),$1,'Practice','longterm',ARRAY[$2]::uuid[],gen_random_uuid(),'test')")
+        .bind(student).bind(list).execute(&pool).await.unwrap();
+    owner.call(Method::POST,"/workspace/commands",json!({
+        "request_id":Uuid::now_v7(),"action":"archive","items":[{"entry_id":target,"base_revision":2,"base_lifecycle_revision":1}]
+    }),StatusCode::OK).await;
+    let command = purge_input(&[target], &[cloned]);
+    owner
+        .call(Method::POST, PURGE, command.clone(), StatusCode::CONFLICT)
+        .await;
+    owner
+        .call(
+            Method::POST,
+            "/test-resources/practice",
+            json!({"action":"stop","wordlist_id":list}),
+            StatusCode::OK,
+        )
+        .await;
+    owner
+        .call(
+            Method::POST,
+            "/entries",
+            entry_input("late"),
+            StatusCode::CONFLICT,
+        )
+        .await;
+    owner
+        .call(Method::POST, PURGE, command, StatusCode::OK)
+        .await;
+    let remaining:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM private_practice.copies WHERE run_id=$1
+        UNION ALL SELECT FROM private_practice.sentences WHERE run_id=$1
+        UNION ALL SELECT FROM private_practice.grants WHERE run_id=$1
+        UNION ALL SELECT FROM wordlists WHERE id=$2 UNION ALL SELECT FROM learning_tasks WHERE $2=ANY(wordlist_ids))")
+        .bind(RUN).bind(list).fetch_one(&pool).await.unwrap();
+    assert!(!remaining);
+    let source = editor
+        .call(Method::GET, &path, Value::Null, StatusCode::OK)
+        .await;
+    assert_eq!(source["revision"], 2);
+    assert_eq!(
+        source["draft"]["senses"][0]["sentence_ids"][0],
+        json!(sentence)
+    );
+}

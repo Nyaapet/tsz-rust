@@ -113,7 +113,7 @@ pub async fn begin<'a>(
     Ok(tx)
 }
 pub async fn task(tx: &mut Tx<'_>, auth: &AuthUser, id: Uuid) -> Result<LearningTask, AppError> {
-    sqlx::query_as("SELECT NULLIF(question_type,'spelling_zh_to_en') AS question_type,id,name,task_type,wordlist_ids,daily_question_count,ends_at,state,revision,created_at FROM learning_tasks WHERE id=$1 AND user_id=$2 FOR UPDATE").bind(id).bind(auth.subject).fetch_optional(&mut **tx).await.map_err(AppError::internal)?.ok_or_else(||AppError::not_found("任务不存在"))
+    sqlx::query_as("SELECT NULLIF(question_type,'spelling_zh_to_en') AS question_type,id,name,task_type,wordlist_ids,daily_question_count,ends_at,state,revision,created_at FROM learning_tasks WHERE id=$1 AND user_id=$2 AND private_practice.readable(user_id,wordlist_ids) FOR UPDATE").bind(id).bind(auth.subject).fetch_optional(&mut **tx).await.map_err(AppError::internal)?.ok_or_else(||AppError::not_found("任务不存在"))
 }
 pub async fn task_lists(pool: &PgPool, auth: &AuthUser, id: Uuid) -> Result<Vec<Uuid>, AppError> {
     sqlx::query_scalar("SELECT wordlist_ids FROM learning_tasks WHERE id=$1 AND user_id=$2")
@@ -222,6 +222,7 @@ pub struct CustomSource {
     pub custom_word: sqlx::types::Json<crate::wordlists::dto::CustomWord>,
 }
 pub struct SourceAccess {
+    pub practice_run: Option<String>,
     pub custom: Vec<CustomSource>,
     pub multi_publications: std::collections::HashSet<(Uuid, Uuid)>,
     pub choice_fingerprints: std::collections::HashSet<String>,
@@ -323,7 +324,7 @@ async fn add_choice_sources(
         multi_ids.dedup();
         published::lock_learning_entries(tx, &multi_ids).await?;
         let publications: Vec<(Uuid, Uuid)> = sqlx::query_as(
-            "SELECT entry_id,publication_id FROM learning_source.current_publications WHERE is_next AND teaching_eligible AND entry_id=ANY($1)"
+            "SELECT entry_id,publication_id FROM private_practice.current_publications WHERE is_next AND teaching_eligible AND entry_id=ANY($1)"
         ).bind(&multi_ids).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
         access.multi_publications.extend(publications);
     }
@@ -391,6 +392,7 @@ async fn source_access(
     scope: SourceScope<'_>,
     run: Option<&RunRow>,
 ) -> Result<SourceAccess, AppError> {
+    let practice_run = crate::private_practice::authorize(tx, subject, ids).await?;
     // Lock the wordlist rows before reading deletion events. A concurrent delete
     // holds the same row lock and inserts its event in the same transaction, so
     // this order cannot observe a deleted row without its grace event.
@@ -462,6 +464,7 @@ async fn source_access(
     let custom = sqlx::query_as("SELECT wordlist_id,item_id,learning_membership_id,custom_word FROM wordlist_items WHERE wordlist_id=ANY($1) AND custom_word IS NOT NULL ORDER BY array_position($1,wordlist_id),position")
         .bind(&visible_ids).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
     Ok(SourceAccess {
+        practice_run,
         custom,
         multi_publications: Default::default(),
         choice_fingerprints: Default::default(),

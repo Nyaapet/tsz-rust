@@ -14,7 +14,7 @@ use uuid::Uuid;
 // Numeric annotations distinguish entries with the same original headword.
 // Inflected or regional forms can still appear in match results, but they do
 // not create an annotation conflict by themselves.
-const SAME_NAME: &str = r#"e.status<>'archived' AND other.status<>'archived' AND other.target_language=e.target_language AND other.medium_locale=e.medium_locale AND other.kind=e.kind AND other.id<>e.id
+const SAME_NAME: &str = r#"e.status<>'archived' AND other.status<>'archived' AND other.target_language=e.target_language AND other.medium_locale=e.medium_locale AND other.kind=e.kind AND other.id<>e.id AND NOT EXISTS(SELECT FROM private_practice.copies managed WHERE managed.entry_id=other.id)
  AND lexicon_next.headword_key(other.headword) COLLATE "und-x-icu"
     = lexicon_next.headword_key(e.headword) COLLATE "und-x-icu""#;
 
@@ -60,7 +60,7 @@ fn select_with_name_source(
     sql
 }
 pub(super) fn filter(sql: &mut QueryBuilder<Postgres>, query: &NextWorkspaceQuery) {
-    sql.push(" WHERE ");
+    sql.push(" WHERE NOT EXISTS(SELECT FROM private_practice.copies managed WHERE managed.entry_id=e.id) AND ");
     if let Some(status) = &query.status {
         sql.push("e.status=").push_bind(status);
     } else {

@@ -31,6 +31,26 @@ pub struct Wordlist {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
+
+#[derive(Serialize, ToSchema, sqlx::FromRow)]
+#[serde(deny_unknown_fields)]
+pub struct MyWordlistDetail {
+    pub id: Uuid,
+    #[schema(required = true)]
+    pub owner_user_id: Option<Uuid>,
+    pub owner_name: String,
+    pub name: String,
+    pub state: WordlistState,
+    pub revision: i64,
+    pub item_count: i64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    /// Present only on an authorized, time-limited personal practice list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub practice_expires_at: Option<DateTime<Utc>>,
+}
+
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WordlistPage {

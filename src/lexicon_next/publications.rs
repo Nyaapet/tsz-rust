@@ -147,6 +147,7 @@ pub async fn read(
 ) -> Result<Json<NextPublicationState>, AppError> {
     let access = permissions::load(&state, &auth).await?;
     access.require("words.access")?;
+    super::practice_copy::require_scope(&state, &headers, auth.subject, &[id]).await?;
     let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .execute(&mut *tx)
@@ -1148,6 +1149,7 @@ pub(super) async fn preview_entry(
     } else {
         "assistant"
     };
+    super::practice_copy::require_scope(&state, &headers, auth.subject, &[id]).await?;
     let mut timing = PreviewTiming::new(source, base.poll_only);
     let mut poll_only = base.poll_only;
     let mut reviewed = false;
@@ -1449,7 +1451,7 @@ pub async fn publish(
         )
         .await?;
         if prepared.audio.blocking_issue(id).is_some() {
-            return Err(conflict("请先检查发布并等待词形配音完成"));
+            return Err(conflict("请先复核并等待词形配音完成"));
         }
         if prepared.preview.preview_token != input.preview_token {
             return Err(conflict("发布内容或依赖已变化，请重新检查并确认发布"));
@@ -1501,7 +1503,30 @@ pub async fn publish(
         .await
         .map_err(AppError::internal)?;
     }
-    super::learning_publication::project_current(&mut tx, id).await?;
+    if let Some(run) = crate::test_resources::entry_run(&mut tx, id).await? {
+        if state.test_resource_purge_enabled
+            && prepared.snapshot.draft.form_editor.is_some()
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM private_practice.copies WHERE run_id=$1 AND entry_id=$2)",
+            )
+            .bind(&run)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(AppError::internal)?
+        {
+            super::learning_publication::project_private(
+                &mut tx,
+                id,
+                publication,
+                &run,
+                prepared.snapshot.clone(),
+            )
+            .await?;
+        }
+    } else {
+        super::learning_publication::project_current(&mut tx, id).await?;
+    }
     if state.multiselect_review_enabled
         && state.vocabulary_agent.is_some()
         && (2..=8).contains(&prepared.snapshot.draft.senses.len())

@@ -696,6 +696,9 @@ pub async fn purge(
         return Ok(Json(result));
     }
     check_batch(&mut tx, &run, auth.subject, &input, &request).await?;
+    if input.sentence_ids.is_some() {
+        crate::private_practice::detach(&mut tx, &run, auth.subject).await?;
+    }
     let plan = prepare(&mut tx, &run, auth.subject, &input).await?;
     let managed_run = input.sentence_ids.as_ref().map(|_| run.as_str());
     if managed_run.is_some() {

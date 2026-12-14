@@ -264,7 +264,8 @@ async fn resolve(
             WHERE entry_id=e.id AND ($3::uuid IS NULL OR id=$3)
             ORDER BY lifecycle_revision DESC LIMIT 1
          ) p ON e.status='published'
-         WHERE e.id=$1 AND e.medium_locale=$2 AND e.kind='word' AND e.status<>'archived'",
+         WHERE e.id=$1 AND e.medium_locale=$2 AND e.kind='word' AND e.status<>'archived'
+           AND NOT EXISTS(SELECT FROM private_practice.copies c WHERE c.entry_id=e.id)",
     )
     .bind(target_word_id)
     .bind(medium.unwrap_or("zh-Hans"))

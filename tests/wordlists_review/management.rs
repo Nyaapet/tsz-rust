@@ -404,6 +404,12 @@ async fn author_controls_publication_and_admin_cannot_author_even_with_legacy_gr
 async fn management_permissions_and_migration_rollback_guard(pool: PgPool) {
     // Empty migration rollback and reapply preserve the prior schema.
     sqlx::raw_sql(include_str!(
+        "../../migrations/20261214030000_private_practice.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
         "../../migrations/20261214020000_class_learning.down.sql"
     ))
     .execute(&pool)
@@ -423,6 +429,12 @@ async fn management_permissions_and_migration_rollback_guard(pool: PgPool) {
     sqlx::query("INSERT INTO wordlist_review_requests(id,wordlist_id,submitted_revision,name,entry_ids,state,submit_key,request_hash) VALUES($1,$2,2,'old content',ARRAY[$3]::uuid[],'approved',$4,'hash')").bind(Uuid::now_v7()).bind(legacy_list).bind(Uuid::now_v7()).bind(Uuid::now_v7()).execute(&pool).await.unwrap();
     sqlx::raw_sql(include_str!(
         "../../migrations/20261012120000_wordlist_management.up.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../migrations/20261214030000_private_practice.up.sql"
     ))
     .execute(&pool)
     .await

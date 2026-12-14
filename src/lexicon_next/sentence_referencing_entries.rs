@@ -51,6 +51,7 @@ pub struct NextSentenceReferencingEntries {
 pub async fn read(
     State(state): State<AppState>,
     auth: AdminAuth,
+    headers: axum::http::HeaderMap,
     ApiQuery(query): ApiQuery<ReferencingEntriesQuery>,
 ) -> Result<Json<NextSentenceReferencingEntries>, AppError> {
     let access = permissions::load(&state, &auth).await?;
@@ -74,6 +75,7 @@ pub async fn read(
         return Err(invalid_ids());
     }
 
+    super::practice_copy::require_scope(&state, &headers, auth.subject, &ids).await?;
     let items = sqlx::query_as(
         "SELECT DISTINCT r.sentence_id, e.id AS entry_id, e.headword, e.kind, e.medium_locale
          FROM lexicon_next.sentence_references r
