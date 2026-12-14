@@ -106,6 +106,9 @@ async fn selected_definitions_are_persisted_and_are_the_exact_answer(pool: PgPoo
         "/api/v1/me/learning-runs/{}/questions",
         run["id"].as_str().unwrap()
     );
+    let old = STRUCTURED_CAPS.replace(",wordlist-meanings-v1", "");
+    let (code, _) = call_with_capabilities(&f, "GET", &page_path, Value::Null, &old).await;
+    assert_eq!(code, 409);
     let page = structured_request(&f, "GET", &page_path, Value::Null).await;
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
     let q = &page["items"][0];
@@ -376,6 +379,29 @@ async fn only_queue_wordlist_suggestions_on_verified_shortage(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(jobs.len(), 1);
+    sqlx::query("UPDATE learning_source.multiselect_review_jobs SET attempts=3,available_at=clock_timestamp()+interval '1 hour' WHERE context->>'word'='bank'").execute(&pool).await.unwrap();
+    let cooling = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        spec.clone(),
+    )
+    .await;
+    assert!(
+        cooling["choice"]["unavailable_items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["reason"] != "preparing_distractors")
+    );
+    sqlx::query("UPDATE learning_source.multiselect_review_jobs SET available_at=clock_timestamp() WHERE context->>'word'='bank'").execute(&pool).await.unwrap();
+    structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        spec.clone(),
+    )
+    .await;
     assert_eq!(jobs[0]["positives"].as_array().unwrap().len(), 1);
     assert!(!jobs[0].to_string().contains(list["id"].as_str().unwrap()));
     assert!(!jobs[0].to_string().contains("private"));
@@ -419,4 +445,79 @@ async fn migration_preserves_existing_rows_and_refuses_to_lose_a_selection(pool:
             .contains("Cannot drop active wordlist meaning selections")
     );
     tx.rollback().await.unwrap();
+}
+
+#[sqlx::test]
+async fn partially_available_preview_can_create_with_pending_recall(pool: PgPool) {
+    let mut f = fixture(&pool).await;
+    f.state.vocabulary_agent = Some(std::sync::Arc::new(
+        tsz_rust::question_bank::worker::AgentConfig {
+            base_url: "http://127.0.0.1:1".into(),
+            outbound_token: "isolated-agent-token-with-32-characters".into(),
+            client: reqwest::Client::new(),
+        },
+    ));
+    f.state.multiselect_review_enabled = true;
+    let fruit = published_entry_in(&f.state, "fruit", &["水果"], None, |_| {}).await;
+    sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator)
+         SELECT id,'fruit','fruit','noun',$1,'test' FROM dictionary.datasets WHERE status='active'")
+        .bind(json!([{"glosses":["an edible product of a plant"],"translations":[{"code":"zh","word":"水果"}]}]))
+        .execute(&pool).await.unwrap();
+    let mut items = vec![selected_item(&pool, fruit).await];
+    items.extend(
+        f.entries
+            .iter()
+            .map(|entry| json!({"entry_id":entry,"private_note":""})),
+    );
+    let (code, list) = call(
+        &f,
+        "POST",
+        "/api/v1/me/wordlists",
+        json!({"idempotency_key":Uuid::now_v7(),"name":"水果","items":items}),
+    )
+    .await;
+    assert_eq!(code, 200, "{list}");
+    let mut spec = json!({"task_type":"longterm","wordlist_ids":[list["id"]],"question_type":"choice_en_to_zh","choice_policy":"strict_tiered_v1"});
+    let preview = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        spec.clone(),
+    )
+    .await;
+    assert_eq!(
+        preview["choice"]["unavailable_items"][0]["reason"], "preparing_distractors",
+        "{preview}"
+    );
+    assert!(preview["can_create"] == true, "{preview}");
+    spec["idempotency_key"] = json!(Uuid::now_v7());
+    spec["accept_partial_choice"] = json!(true);
+    spec["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    spec["name"] = json!("保留能练的题");
+    structured_request(&f, "POST", "/api/v1/me/learning-plans", spec).await;
+}
+
+pub(super) async fn selected_item(pool: &PgPool, entry: Uuid) -> Value {
+    let (publication,snap):(Uuid,Value)=sqlx::query_as("SELECT publication_id,snapshot FROM learning_source.current_publications WHERE entry_id=$1").bind(entry).fetch_one(pool).await.unwrap();
+    let def = snap["meanings"]["pos"][0]["senses"][0]["definitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["definition_mode"] == "zh_definition")
+        .unwrap();
+    json!({"entry_id":entry,"private_note":"","meaning_selection":{"publication_id":publication,"definition_ids":[def["id"]]}})
+}
+#[sqlx::test]
+async fn matching_wordlists_are_independent_of_click_order(pool: PgPool) {
+    let (f, _, ids, mut body) = example(&pool).await;
+    let one = structured_request(&f, "POST", "/api/v1/me/wordlists", body.clone()).await;
+    for (defs, count) in [(vec![ids[1], ids[0]], 2), (vec![ids[2], ids[0]], 0)] {
+        body["idempotency_key"] = json!(Uuid::now_v7());
+        body["items"][0]["meaning_selection"]["definition_ids"] = json!(defs);
+        let two = structured_request(&f, "POST", "/api/v1/me/wordlists", body.clone()).await;
+        let spec = json!({"task_type":"longterm","wordlist_ids":[one["id"],two["id"]],"question_type":"multi_select_en_to_zh","choice_policy":"strict_tiered_v1"});
+        let preview =
+            structured_request(&f, "POST", "/api/v1/me/learning-plans/preview", spec).await;
+        assert_eq!(preview["eligible_count"], count, "{preview}");
+    }
 }

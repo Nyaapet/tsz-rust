@@ -252,6 +252,7 @@ pub(crate) async fn wordlist_suggestions(
     rows: &[QuestionCandidate],
     level: &str,
     prepare: bool,
+    queue: &mut WordlistQueue,
 ) -> Result<(HashMap<QuestionSource, String>, bool), AppError> {
     let Some(first) = rows.first() else {
         return Ok(Default::default());
@@ -305,31 +306,51 @@ pub(crate) async fn wordlist_suggestions(
         other_meanings: others.into_iter().collect(),
     };
     let key = context.key()?;
-    let saved:Option<Json<Outcome>>=sqlx::query_scalar("SELECT result FROM learning_source.multiselect_review_jobs WHERE cache_key=$1 AND NOT pending")
-        .bind(&key).fetch_optional(&mut **tx).await.map_err(AppError::internal)?.flatten();
-    if let Some(Json(result)) = saved {
-        if result.paused {
-            return Ok(Default::default());
+    let saved = sqlx::query_as::<_, (Option<Json<Outcome>>, bool, bool, bool)>(
+        "SELECT result, pending,
+                attempts<$2 OR coalesce(leased_until>clock_timestamp(),false),
+                NOT recovered_after_cooldown AND available_at<=statement_timestamp()
+         FROM learning_source.multiselect_review_jobs WHERE cache_key=$1",
+    )
+    .bind(&key)
+    .bind(MAX_ATTEMPTS)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
+    match saved {
+        Some((Some(Json(result)), false, _, _)) if !result.paused => {
+            return Ok((
+                result
+                    .approved
+                    .into_iter()
+                    .map(|r| (r.source, r.fingerprint))
+                    .collect(),
+                false,
+            ));
         }
-        return Ok((
-            result
-                .approved
-                .into_iter()
-                .map(|r| (r.source, r.fingerprint))
-                .collect(),
-            false,
-        ));
+        Some((_, false, _, _)) | Some((_, true, false, false)) => return Ok(Default::default()),
+        Some((_, true, true, _)) => return Ok((HashMap::new(), true)),
+        _ => {}
     }
-    let queued = prepare
-        && enqueue(
-            tx,
-            &key,
-            &Preparation {
-                context,
-                units: vec![],
-                refresh: None,
-            },
-        )
-        .await?;
-    Ok((HashMap::new(), queued))
+    if prepare && (queue.0.len() < 8 || queue.0.contains_key(&key)) {
+        queue.0.entry(key).or_insert(Preparation {
+            context,
+            units: vec![],
+            refresh: None,
+        });
+        return Ok((HashMap::new(), true));
+    }
+    Ok(Default::default())
+}
+
+/// Preview order belongs to the learner. Queue locks must have a shared order.
+#[derive(Default)]
+pub(crate) struct WordlistQueue(BTreeMap<Vec<u8>, Preparation>);
+impl WordlistQueue {
+    pub(crate) async fn flush(self, tx: &mut Tx<'_>) -> Result<(), AppError> {
+        for (key, prep) in self.0 {
+            enqueue(tx, &key, &prep).await?;
+        }
+        Ok(())
+    }
 }

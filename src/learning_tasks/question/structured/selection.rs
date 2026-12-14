@@ -174,7 +174,7 @@ fn neutral_context(before: &str, after: &str) -> bool {
     neutral(before) && neutral(after)
 }
 
-fn english_glosses(sense: &WordSenseV3, dialect: Dialect) -> HashSet<String> {
+pub(crate) fn english_glosses(sense: &WordSenseV3, dialect: Dialect) -> HashSet<String> {
     use crate::lexicon::dto::{DialectVariantRichTextSlotV3, EnglishTextV3};
     sense
         .definitions

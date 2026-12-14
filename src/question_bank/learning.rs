@@ -185,7 +185,13 @@ pub async fn capability_guard(
     let follow_along = crate::learning_tasks::plans::mixed_follow_along_capable(request.headers());
     let translation = crate::learning_tasks::translation::capable(request.headers());
     let structured = structured_capable(request.headers());
+    let list_meanings = request
+        .headers()
+        .get("x-tsz-learning-capabilities")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|cap| cap.trim() == "wordlist-meanings-v1"));
     if structured
+        && list_meanings
         && mastery_capable
         && spelling_capable
         && strict
@@ -210,6 +216,12 @@ pub async fn capability_guard(
     let creates_cycle = path.contains("/cycles");
     let (mut request_parts, body) = request.into_parts();
     let auth = AuthUser::from_request_parts(&mut request_parts, &state).await?;
+    if is_run && !list_meanings && sqlx::query_scalar::<_,bool>(
+        "SELECT EXISTS(SELECT FROM learning_questions q JOIN learning_runs r ON q.run_id=r.id
+          WHERE r.id=$1 AND r.user_id=$2 AND q.answer_snapshot#>>'{multi_select,list_scoped}'='true')")
+          .bind(id).bind(auth.subject).fetch_one(&state.pool).await.map_err(AppError::internal)?{
+        return Err(super::conflict("请更新客户端后继续词表释义多选练习"));
+    }
     if !configured {
         let sql = if is_run {
             "SELECT t.choice_policy FROM learning_runs r JOIN learning_tasks t ON t.id=r.task_id WHERE r.id=$1 AND r.user_id=$2"
@@ -422,6 +434,7 @@ pub async fn build_pool(
         });
         eligible.push(candidate);
     }
+    list.queue.flush(tx).await?;
     use crate::learning_tasks::plans::{dto::PracticeQuestionType, readiness::TypeSupply};
     pool.practice_supply.insert(
         PracticeQuestionType::SingleChoice,

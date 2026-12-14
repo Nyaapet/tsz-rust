@@ -4,7 +4,7 @@
 use super::{
     dto::{BankQuestionContent, BankQuestionOption, QuestionCandidate as Row},
     learning::ChoiceSnapshot,
-    semantics::{Context, Evidence, meanings_overlap},
+    semantics::{Context, Evidence, meanings_overlap, reviewed_term_overlaps},
     source,
 };
 use crate::{
@@ -32,7 +32,8 @@ type Synonyms = (HashSet<Uuid>, HashSet<String>);
 #[derive(Default)]
 pub(crate) struct Pool {
     pub(crate) prepare: bool,
-    prepared: usize,
+    pub(crate) queue: crate::learning_tasks::question::structured::WordlistQueue,
+    overlapping: HashSet<Key>,
     selections: HashMap<Key, WordlistMeaningSelection>,
     members: HashSet<Key>,
     rows: Vec<Row>,
@@ -49,6 +50,7 @@ struct Ranked<'a> {
     context: Context,
     evidence: &'a Evidence,
     synonyms: &'a Synonyms,
+    terms: &'a [String],
     local: bool,
     suggested: bool,
 }
@@ -65,6 +67,14 @@ impl Ranked<'_> {
                 .iter()
                 .chain([&a.definition])
                 .any(|s| meanings_overlap(s, &b.definition))
+            || other.evidence.conflicts_with_translations(self.terms)
+            || self.terms.iter().any(|term| {
+                b.other_definitions
+                    .iter()
+                    .chain([&b.definition])
+                    .chain(other.terms)
+                    .any(|d| reviewed_term_overlaps(term, d))
+            })
             || self.evidence.conflicts(other.evidence, a, b)
     }
     fn compatible(&self, other: &Self) -> bool {
@@ -139,7 +149,32 @@ impl Pool {
         let mut pool = Self::load(tx, lists.into_iter().collect(), ctx).await?;
         if !pool.selections.is_empty() {
             let mut seen = HashMap::new();
+            let dialect = if ctx.english_variant == "BrE" {
+                crate::lexicon::dto::Dialect::Uk
+            } else {
+                crate::lexicon::dto::Dialect::Us
+            };
             for s in sources {
+                let key = (s.wordlist_id, s.entry_id);
+                if let Some(selection) = pool.selections.get(&key)
+                    && selection.definition_ids.len() > 1
+                {
+                    use crate::learning_tasks::question::structured::english_glosses;
+                    let picked:Vec<_>=s.content.meanings.pos.iter().flat_map(|p|&p.senses).filter(|sense|sense.definitions.iter().any(|d|matches!(d,crate::lexicon::dto::WordDefinitionV3::ZhDefinition{id,..} if selection.definition_ids.contains(id)))).collect();
+                    if picked.iter().any(|a| {
+                        picked.iter().any(|b| {
+                            a.id != b.id
+                                && (!english_glosses(a, dialect)
+                                    .is_disjoint(&english_glosses(b, dialect))
+                                    || a.relations.iter().any(|rel| {
+                                        rel.relation == "synonym"
+                                            && rel.bound_target() == Some((s.entry_id, b.id))
+                                    }))
+                        })
+                    }) {
+                        pool.overlapping.insert(key);
+                    }
+                }
                 if let Some(other) = seen.insert(s.entry_id, s.wordlist_id)
                     && s.wordlist_id != other
                     && pool.selections.get(&(other, s.entry_id))
@@ -167,7 +202,8 @@ impl Pool {
         .bind(lists).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
         for (list, entry, selection) in members {
             pool.members.insert((list, entry));
-            if let Some(Json(s)) = selection {
+            if let Some(Json(mut s)) = selection {
+                s.definition_ids.sort_unstable();
                 pool.selections.insert((list, entry), s);
             }
         }
@@ -230,6 +266,7 @@ impl Pool {
             row: r,
             evidence,
             context,
+            terms,
             synonyms: self.synonyms.get(&r.source.entry_id)?,
             local: self.members.contains(&(list, r.source.entry_id)),
             suggested: false,
@@ -252,14 +289,33 @@ impl Pool {
             return Err("evidence_incomplete");
         }
         let mut readings = Vec::new();
-        for r in &good {
-            let terms = self
-                .equivalents
-                .get(&(r.row.source.publication_id, r.row.source.sense_id))
-                .map_or(&[][..], Vec::as_slice);
+        for (i, r) in good.iter().enumerate() {
+            for other in &good[..i] {
+                if r.evidence
+                    .overlaps_positive(r.row, r.terms, other.row, other.terms)
+                    || other
+                        .evidence
+                        .overlaps_positive(other.row, other.terms, r.row, r.terms)
+                {
+                    return Err("overlapping_correct_options");
+                }
+                if r.terms.iter().any(|term| {
+                    other
+                        .terms
+                        .iter()
+                        .chain([&other.row.definition])
+                        .any(|d| reviewed_term_overlaps(term, d))
+                }) || other
+                    .terms
+                    .iter()
+                    .any(|term| reviewed_term_overlaps(term, &r.row.definition))
+                {
+                    return Err("evidence_incomplete");
+                }
+            }
             let id = r
                 .evidence
-                .explicit_sense(r.row, terms)
+                .explicit_sense(r.row, r.terms)
                 .ok_or("evidence_incomplete")?;
             if readings.contains(&id) {
                 return Err("evidence_incomplete");
@@ -315,6 +371,11 @@ impl Pool {
                 return Ok(chosen.into_iter().map(|i| choices[i].row.clone()).collect());
             }
         }
+        // A random shortlist may miss the only compatible combination.
+        // Recompute the preview draw with current evidence before escalating tiers.
+        if !seed.is_nil() {
+            return self.select(key, positive, n, reverse, Uuid::nil(), extras);
+        }
         Err("insufficient_distractors")
     }
     async fn supplement(
@@ -368,6 +429,9 @@ impl Pool {
             })
         {
             return Err("unselected_meaning");
+        }
+        if many && self.overlapping.contains(&t.key) {
+            return Err("overlapping_correct_options");
         }
         if many && s.definition_ids.len() < 2 {
             return Err("insufficient_correct_options");
@@ -427,11 +491,11 @@ impl Pool {
                     tx,
                     &positive,
                     &ctx.cefr_level,
-                    self.prepare && self.prepared < 8,
+                    self.prepare,
+                    &mut self.queue,
                 )
                 .await?;
             if queued {
-                self.prepared += 1;
                 return Ok(Err("preparing_distractors"));
             }
             if !approved.is_empty() {

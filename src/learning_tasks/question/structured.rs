@@ -4,8 +4,9 @@ mod contrast;
 mod review;
 mod review_evidence;
 mod selection;
-pub(crate) use review::wordlist_suggestions;
+pub(crate) use review::{WordlistQueue, wordlist_suggestions};
 pub(crate) use selection::curated;
+pub(crate) use selection::english_glosses;
 
 pub(crate) use review::run_worker as run_multiselect_review_worker;
 pub(crate) use review::schedule as schedule_multiselect_preparation;
@@ -527,6 +528,7 @@ pub(crate) async fn configured_pool(
             }
         }
     }
+    list.queue.flush(tx).await?;
     if include_spelling {
         base.practice_supply
             .insert(Kind::Spelling, TypeSupply::counted(spellable));
