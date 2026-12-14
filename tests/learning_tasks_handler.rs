@@ -11,6 +11,48 @@ use uuid::Uuid;
 use wordlists_support::historical_run_entry;
 
 #[sqlx::test]
+async fn private_practice_excludes_ordinary_test_publications(pool: PgPool) {
+    use wordlists_support::next::{draft_entry_in, enable_practice, publish};
+    let (mut state, learner, _) = setup(&pool).await;
+    let (actor, entry, saved) = draft_entry_in(&state, "marker", &["记号笔"], None, |_| {}).await;
+    enable_practice(&mut state, actor, learner.subject);
+    // The historical fixture registry has no copy provenance.
+    let batch = "legacy-fixture";
+    sqlx::query("INSERT INTO lexicon_next.test_resource_runs(run_id,actor_id) VALUES($1,$2)")
+        .bind(batch)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    tsz_rust::test_resources::register_entry(&mut conn, batch, actor, entry)
+        .await
+        .unwrap();
+    drop(conn);
+    let result = publish(
+        &state,
+        actor,
+        &format!("/entries/{entry}"),
+        &saved,
+        Some(batch),
+    )
+    .await;
+    let publication: Uuid = serde_json::from_value(result["id"].clone()).unwrap();
+    let projected: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM private_practice.documents WHERE publication_id=$1
+         UNION ALL SELECT FROM learning_source.reviewed_publications WHERE id=$1)",
+    )
+    .bind(publication)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        !projected,
+        "a test run alone cannot grant access to private practice"
+    );
+}
+
+#[sqlx::test]
 async fn private_practice_requires_the_exact_student_list_and_live_batch(pool: PgPool) {
     use wordlists_support::next::{draft_entry_in, publish, scoped_command};
     let (mut state, owner, ordinary) = setup(&pool).await;

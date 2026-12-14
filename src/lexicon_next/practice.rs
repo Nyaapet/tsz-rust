@@ -85,6 +85,21 @@ pub async fn practice(
                 .map_err(AppError::internal)?;
             crate::wordlists::library::lock(&mut tx, student_id).await?;
             repository::lock_list_writers(&mut tx).await?;
+            // Even a pre-existing projection must have copy provenance.
+            // bind_list checks the complete ordered release set under this lock.
+            let copies: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM private_practice.copies c
+                 JOIN lexicon_next.publications p ON p.entry_id=c.entry_id
+                 WHERE c.run_id=$1 AND p.id=ANY($2)",
+            )
+            .bind(&batch)
+            .bind(&publication_ids)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(AppError::internal)?;
+            if copies as usize != publication_ids.len() {
+                return Err(test_resources::scope_conflict());
+            }
             sqlx::query("SELECT private_practice.bind_list($1,$2,$3,$4,$5,$6,$7)")
                 .bind(&batch)
                 .bind(auth.subject)

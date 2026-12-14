@@ -1504,7 +1504,17 @@ pub async fn publish(
         .map_err(AppError::internal)?;
     }
     if let Some(run) = crate::test_resources::entry_run(&mut tx, id).await? {
-        if state.test_resource_purge_enabled && prepared.snapshot.draft.form_editor.is_some() {
+        if state.test_resource_purge_enabled
+            && prepared.snapshot.draft.form_editor.is_some()
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM private_practice.copies WHERE run_id=$1 AND entry_id=$2)",
+            )
+            .bind(&run)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(AppError::internal)?
+        {
             super::learning_publication::project_private(
                 &mut tx,
                 id,
