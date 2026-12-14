@@ -11,7 +11,14 @@ use super::{
 use crate::{
     admin::{AdminAuth, permissions},
     api::{ApiJson, ApiPath},
+    dictionary::service::DictionaryPublication,
     error::{AppError, ErrorCode},
+    follow_along::{
+        dto::FollowAlongLocale,
+        source::{base_audio, base_variants},
+    },
+    lexicon::dto::WordEntryKindV3,
+    speech::{locale::AccentGroup, publication_audio::next_forms},
     state::AppState,
 };
 use axum::{Json, extract::State};
@@ -274,6 +281,91 @@ async fn locked_sentences(
     Ok(sentence_resources)
 }
 
+async fn follow_along_readiness(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    publication: DictionaryPublication,
+    audio: &Status,
+) -> Result<Vec<NextFollowAlongReadiness>, AppError> {
+    let editor = publication
+        .snapshot
+        .draft
+        .form_editor
+        .clone()
+        .ok_or_else(language::invalid)?;
+    let configured = next_forms::configured_readings(&editor);
+    let entry = publication.project_preview(tx).await?;
+    let rows = [
+        (FollowAlongLocale::EnGb, AccentGroup::Uk),
+        (FollowAlongLocale::EnUs, AccentGroup::Us),
+    ]
+    .into_iter()
+    .map(|(locale, accent)| {
+        if let Some((_, form, variant, audio)) = base_audio(&entry, locale) {
+            return NextFollowAlongReadiness {
+                locale,
+                state: NextFollowAlongState::Ready,
+                form_id: Some(form.id),
+                pronunciation_id: variant
+                    .pronunciations
+                    .iter()
+                    .find(|reading| reading.id == audio.target_id)
+                    .or_else(|| variant.pronunciations.first())
+                    .map(|reading| reading.id),
+                message: None,
+            };
+        }
+        let mut candidates = base_variants(&entry.content, locale);
+        let first = candidates.next();
+        let selected = first
+            .into_iter()
+            .chain(candidates)
+            .find_map(|(_, form, variant)| {
+                let binding = editor
+                    .pos
+                    .iter()
+                    .flat_map(|pos| &pos.forms)
+                    .find(|binding| binding.id == form.id)?;
+                let (_, binding) = binding
+                    .regional_bindings
+                    .variants()
+                    .into_iter()
+                    .find(|(_, binding)| binding.id == variant.id)?;
+                binding
+                    .pronunciations
+                    .iter()
+                    .find(|reading| configured.contains(&(reading.content_slot_id, accent)))
+                    .map(|reading| (form.id, reading.id))
+            });
+        let (state, message) = if selected.is_some() {
+            match audio {
+                Status::Missing(_) => (NextFollowAlongState::NotPrepared, None),
+                Status::Running { .. } => (NextFollowAlongState::Preparing, None),
+                Status::Failed { message, .. } => {
+                    (NextFollowAlongState::Unavailable, Some(message.clone()))
+                }
+                _ => (NextFollowAlongState::Unavailable, None),
+            }
+        } else if first.is_some() {
+            (NextFollowAlongState::MissingSource, None)
+        } else {
+            (NextFollowAlongState::Unavailable, None)
+        };
+        NextFollowAlongReadiness {
+            locale,
+            state,
+            message,
+            form_id: selected
+                .map(|(form, _)| form)
+                .or_else(|| first.map(|(_, form, _)| form.id)),
+            pronunciation_id: selected.map(|(_, reading)| reading).or_else(|| {
+                first.and_then(|(_, _, variant)| variant.pronunciations.first().map(|row| row.id))
+            }),
+        }
+    })
+    .collect();
+    Ok(rows)
+}
+
 async fn prepare(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     access: &permissions::AdminAuthorization,
@@ -281,6 +373,7 @@ async fn prepare(
     base: &NextPublicationBase,
     state: &AppState,
     include_reviews: bool,
+    include_follow_along: bool,
 ) -> Result<Prepared, AppError> {
     let require_sentence_publication =
         state.lexicon_next_sentence_publication_required || review_items::required(state);
@@ -602,6 +695,35 @@ async fn prepare(
         .iter()
         .map(|v| format!("{v:02x}"))
         .collect();
+    let follow_along_readiness = if include_follow_along
+        && entry.target_language == "en"
+        && snapshot.draft.form_editor.is_some()
+    {
+        let result = follow_along_readiness(
+            tx,
+            DictionaryPublication {
+                id,
+                publication_id: Uuid::nil(),
+                kind: match entry.kind {
+                    NextEntryKind::Word => WordEntryKindV3::Word,
+                    NextEntryKind::Phrase => WordEntryKindV3::Phrase,
+                },
+                medium: entry.medium_locale.unwrap_or_else(|| "zh-Hans".into()),
+                snapshot: snapshot.clone(),
+                assets: assets.keys().copied().collect(),
+            },
+            &audio,
+        )
+        .await;
+        match result {
+            Ok(rows) => Some(rows),
+            // An incomplete draft may have no valid dictionary projection yet.
+            Err(error) if !issues.is_empty() && error.status_code().is_client_error() => None,
+            Err(error) => return Err(error),
+        }
+    } else {
+        None
+    };
     Ok(Prepared {
         audio,
         preview: NextPublicationPreview {
@@ -610,6 +732,7 @@ async fn prepare(
             lifecycle_revision: lifecycle,
             preview_token: token,
             can_publish: issues.is_empty(),
+            follow_along_readiness,
             issues,
             warnings,
         },
@@ -953,7 +1076,7 @@ fn completeness(id: Uuid, draft: &NextDraft, medium: &str) -> Vec<NextPublicatio
     issues
 }
 
-#[utoipa::path(post, path="/api/v1/admin/lexicon-next/entries/{id}/publication-preview", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-sentence-review-items"=Option<String>,Header,description="v1 exposes precise example review locations without changing the publication gate"),("id"=Uuid, Path),("X-TSZ-Test-Run"=Option<String>, Header, description="正式配音使用词条所属的隔离批次")), request_body=NextPublicationBase, responses((status=200, body=NextPublicationPreview), (status=401), (status=403), (status=404), (status=409), (status=422), (status=503)))]
+#[utoipa::path(post, path="/api/v1/admin/lexicon-next/entries/{id}/publication-preview", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-sentence-review-items"=Option<String>,Header,description="v1 exposes precise example review locations without changing the publication gate"),("x-tsz-follow-along-readiness"=Option<String>, Header, description="v1 exposes follow-along readiness by accent"),("id"=Uuid, Path),("X-TSZ-Test-Run"=Option<String>, Header, description="正式配音使用词条所属的隔离批次")), request_body=NextPublicationBase, responses((status=200, body=NextPublicationPreview), (status=401), (status=403), (status=404), (status=409), (status=422), (status=503)))]
 pub(crate) async fn preview(
     axum::Extension(deadline): axum::Extension<crate::reliability::PublicationPreviewDeadline>,
     State(state): State<AppState>,
@@ -1058,6 +1181,9 @@ pub(super) async fn preview_entry(
                 &base,
                 &state,
                 review_items::negotiated(&headers),
+                headers
+                    .get("x-tsz-follow-along-readiness")
+                    .is_some_and(|v| v == "v1"),
             )
             .await
         };
@@ -1318,6 +1444,7 @@ pub async fn publish(
                 base_lifecycle_revision: input.base_lifecycle_revision,
             },
             &state,
+            false,
             false,
         )
         .await?;
