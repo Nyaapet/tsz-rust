@@ -14,40 +14,21 @@ pub struct ClassSearch {
     pub page_size: Option<u32>,
 }
 
-#[derive(Serialize, FromRow, ToSchema)]
-pub struct Campus {
-    pub id: Uuid,
-    pub name: String,
-    pub enabled: bool,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct CampusList {
-    pub items: Vec<Campus>,
-    pub total: i64,
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CreateCampus {
-    #[schema(min_length = 1, max_length = 50)]
-    pub name: String,
-}
-
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct UpdateCampus {
-    #[schema(min_length = 1, max_length = 50)]
-    pub name: Option<String>,
-    pub enabled: Option<bool>,
-}
-
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateTeacherClass {
     #[schema(min_length = 1, max_length = 50)]
     pub name: String,
-    pub campus_id: Uuid,
+    #[schema(max_length = 50)]
+    pub campus_name: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateClassCampus {
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    #[schema(required = true, max_length = 50)]
+    pub campus_name: Option<String>,
 }
 
 #[derive(Serialize, FromRow, ToSchema)]
@@ -61,8 +42,8 @@ pub struct TeacherClass {
     pub id: Uuid,
     pub name: String,
     pub code: String,
-    pub campus_id: Uuid,
-    pub campus_name: String,
+    #[schema(required = true)]
+    pub campus_name: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -77,7 +58,8 @@ pub struct TeacherClassList {
 pub struct JoinInfo {
     pub class_id: Uuid,
     pub class_name: String,
-    pub campus_name: String,
+    #[schema(required = true)]
+    pub campus_name: Option<String>,
     pub teacher_name: String,
     pub status: String,
 }

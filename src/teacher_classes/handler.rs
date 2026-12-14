@@ -1,6 +1,5 @@
 use super::{model::*, service};
 use crate::{
-    admin::{AdminAuth, authorization::require_super_admin},
     api::{ApiJson, ApiPath, ApiQuery},
     auth::extract::AuthUser,
     error::AppError,
@@ -8,56 +7,6 @@ use crate::{
 };
 use axum::{Json, extract::State, http::StatusCode};
 use uuid::Uuid;
-
-#[utoipa::path(get,path="/api/v1/admin/campuses",tag="campuses",params(ClassSearch),
-    responses((status=200,body=CampusList),(status=401),(status=403),(status=422)),security(("bearer_auth"=[])))]
-pub async fn admin_campuses(
-    State(state): State<AppState>,
-    auth: AdminAuth,
-    ApiQuery(query): ApiQuery<ClassSearch>,
-) -> Result<Json<CampusList>, AppError> {
-    require_super_admin(&state, &auth).await?;
-    Ok(Json(service::campuses(&state.pool, query, false).await?))
-}
-
-#[utoipa::path(post,path="/api/v1/admin/campuses",tag="campuses",request_body=CreateCampus,
-    responses((status=201,body=Campus),(status=401),(status=403),(status=409),(status=422)),security(("bearer_auth"=[])))]
-pub async fn add_campus(
-    State(state): State<AppState>,
-    auth: AdminAuth,
-    ApiJson(input): ApiJson<CreateCampus>,
-) -> Result<(StatusCode, Json<Campus>), AppError> {
-    require_super_admin(&state, &auth).await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(service::add(&state.pool, input).await?),
-    ))
-}
-
-#[utoipa::path(patch,path="/api/v1/admin/campuses/{id}",tag="campuses",request_body=UpdateCampus,params(("id"=Uuid,Path)),
-    responses((status=200,body=Campus),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
-pub async fn edit_campus(
-    State(state): State<AppState>,
-    auth: AdminAuth,
-    ApiPath(id): ApiPath<Uuid>,
-    ApiJson(input): ApiJson<UpdateCampus>,
-) -> Result<Json<Campus>, AppError> {
-    require_super_admin(&state, &auth).await?;
-    Ok(Json(service::edit(&state.pool, id, input).await?))
-}
-
-#[utoipa::path(get,path="/api/v1/teacher/campuses",tag="teacher-classes",params(ClassSearch),
-    responses((status=200,body=CampusList),(status=401),(status=403),(status=422)),security(("bearer_auth"=[])))]
-pub async fn search_campuses(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    ApiQuery(query): ApiQuery<ClassSearch>,
-) -> Result<Json<CampusList>, AppError> {
-    let mut conn = state.pool.acquire().await.map_err(AppError::internal)?;
-    service::verify(&mut conn, auth.subject).await?;
-    drop(conn);
-    Ok(Json(service::campuses(&state.pool, query, true).await?))
-}
 
 #[utoipa::path(get,path="/api/v1/teacher/classes",tag="teacher-classes",params(ClassSearch),
     responses((status=200,body=TeacherClassList),(status=401),(status=403),(status=422)),security(("bearer_auth"=[])))]
@@ -72,7 +21,7 @@ pub async fn classes(
 }
 
 #[utoipa::path(post,path="/api/v1/teacher/classes",tag="teacher-classes",request_body=CreateTeacherClass,
-    responses((status=201,body=TeacherClass),(status=401),(status=403),(status=409),(status=422)),security(("bearer_auth"=[])))]
+    responses((status=201,body=TeacherClass),(status=401),(status=403),(status=422)),security(("bearer_auth"=[])))]
 pub async fn create_class(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -92,6 +41,20 @@ pub async fn class_detail(
     ApiPath(id): ApiPath<Uuid>,
 ) -> Result<Json<TeacherClass>, AppError> {
     Ok(Json(service::detail(&state.pool, auth.subject, id).await?))
+}
+
+#[utoipa::path(patch,path="/api/v1/teacher/classes/{id}",tag="teacher-classes",params(("id"=Uuid,Path)),
+    request_body=UpdateClassCampus,
+    responses((status=200,body=TeacherClass),(status=401),(status=403),(status=404),(status=422)),security(("bearer_auth"=[])))]
+pub async fn update_class_campus(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiJson(input): ApiJson<UpdateClassCampus>,
+) -> Result<Json<TeacherClass>, AppError> {
+    Ok(Json(
+        service::update_campus(&state.pool, auth.subject, id, input).await?,
+    ))
 }
 
 #[utoipa::path(get,path="/api/v1/me/classes/lookup",tag="teacher-classes",
