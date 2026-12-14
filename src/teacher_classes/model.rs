@@ -14,6 +14,30 @@ pub struct ClassSearch {
     pub page_size: Option<u32>,
 }
 
+#[derive(Clone, Copy, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClassNameKind {
+    School,
+    Class,
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(deny_unknown_fields)]
+pub struct ClassNameSuggestionQuery {
+    pub kind: ClassNameKind,
+    /// 关键词去首尾空白后最多 50 个字符，统一全半角并忽略空白后至少 2 个字符。
+    pub q: String,
+    /// 班名联想使用的学校名称，去首尾空白后最多 50 个字符。
+    pub school_name: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ClassNameSuggestions {
+    #[schema(max_items = 8)]
+    pub items: Vec<String>,
+}
+
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateTeacherClass {

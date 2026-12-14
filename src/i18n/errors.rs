@@ -60,6 +60,7 @@ pub fn title(code: ErrorCode, locale: Locale) -> &'static str {
         OtpRateLimited => ("验证码请求过于频繁", "驗證碼請求過於頻繁"),
         OtpUnavailable => ("验证码服务暂不可用", "驗證碼服務暫時無法使用"),
         ClassCodeRateLimited => ("班级码查询过于频繁", "班級碼查詢過於頻繁"),
+        ClassNameSuggestionsRateLimited => ("名称联想过于频繁", "名稱聯想過於頻繁"),
         LoginRateLimited => ("登录尝试过于频繁", "登入嘗試過於頻繁"),
         LoginUnavailable => ("登录服务暂不可用", "登入服務暫時無法使用"),
         CoinInvalidAmount => ("金额无效", "金額無效"),

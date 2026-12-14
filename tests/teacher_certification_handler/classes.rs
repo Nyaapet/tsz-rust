@@ -3,6 +3,84 @@ use super::*;
 const CLASSES: &str = "/api/v1/teacher/classes";
 
 #[sqlx::test]
+async fn name_suggestions_require_teacher_and_default_to_own_classes(pool: PgPool) {
+    let mut state = AppState::for_test(pool.clone());
+    let owner = user(&pool).await;
+    let other = user(&pool).await;
+    let student = user(&pool).await;
+    sqlx::query("INSERT INTO teacher_profiles(user_id,verified) VALUES($1,true),($2,true)")
+        .bind(owner)
+        .bind(other)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let owner_token = state.token_manager.generate(owner, "student").unwrap();
+    let other_token = state.token_manager.generate(other, "student").unwrap();
+    let student_token = state.token_manager.generate(student, "student").unwrap();
+    for (token, name, school) in [
+        (&owner_token, "Year １ A", "North High"),
+        (&owner_token, "Year 1 B", "South High"),
+        (&other_token, "Year 1 C", "Ｎｏｒｔｈ High"),
+    ] {
+        assert_eq!(
+            send(
+                &state,
+                "POST",
+                CLASSES,
+                token,
+                json!({"name":name,"campus_name":school})
+            )
+            .await
+            .0,
+            201
+        );
+    }
+    let url = format!("{CLASSES}/name-suggestions?kind=class&q=year1&school_name=NorthHigh");
+    assert_eq!(get(state.clone(), &url, None).await.0, 401);
+    assert_eq!(get(state.clone(), &url, Some(student_token)).await.0, 403);
+    let (status, names) = get(state.clone(), &url, Some(owner_token.clone())).await;
+    assert_eq!(status, 200, "{names}");
+    assert_eq!(names, json!({"items":["Year １ A"]}));
+    let url = format!("{CLASSES}/name-suggestions?kind=school&q=high");
+    let (status, names) = get(state.clone(), &url, Some(owner_token.clone())).await;
+    assert_eq!(status, 200, "{names}");
+    assert_eq!(names, json!({"items":["North High", "South High"]}));
+    state.class_name_suggestions_shared = true;
+    for (query, expected) in [
+        ("kind=school&q=high", json!(["North High", "South High"])),
+        (
+            "kind=class&q=year1&school_name=NorthHigh",
+            json!(["Year １ A", "Year 1 C"]),
+        ),
+        (
+            "kind=class&q=year1&school_name=SouthHigh",
+            json!(["Year 1 B"]),
+        ),
+        (
+            "kind=class&q=year1&school_name=Unknown",
+            json!(["Year １ A", "Year 1 B"]),
+        ),
+        ("kind=class&q=year1", json!(["Year １ A", "Year 1 B"])),
+    ] {
+        let (status, names) = get(
+            state.clone(),
+            &format!("{CLASSES}/name-suggestions?{query}"),
+            Some(owner_token.clone()),
+        )
+        .await;
+        assert_eq!(status, 200, "{query}: {names}");
+        assert_eq!(names, json!({"items":expected}), "{query}");
+    }
+    let (status, _) = get(
+        state,
+        &format!("{CLASSES}/name-suggestions?kind=school&q=x"),
+        Some(owner_token),
+    )
+    .await;
+    assert_eq!(status, 422);
+}
+
+#[sqlx::test]
 async fn campus_text_belongs_to_one_class(pool: PgPool) {
     let state = AppState::for_test(pool.clone());
     let owner = user(&pool).await;

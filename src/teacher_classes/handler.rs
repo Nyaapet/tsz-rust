@@ -1,11 +1,16 @@
-use super::{model::*, service};
+use super::{model::*, service, suggestions};
 use crate::{
     api::{ApiJson, ApiPath, ApiQuery},
     auth::extract::AuthUser,
     error::AppError,
     state::AppState,
 };
-use axum::{Json, extract::State, http::StatusCode};
+use axum::{
+    Json,
+    extract::State,
+    http::{StatusCode, header},
+    response::IntoResponse,
+};
 use uuid::Uuid;
 
 #[utoipa::path(get,path="/api/v1/teacher/classes",tag="teacher-classes",params(ClassSearch),
@@ -18,6 +23,19 @@ pub async fn classes(
     Ok(Json(
         service::classes(&state.pool, auth.subject, query).await?,
     ))
+}
+
+#[utoipa::path(get,path="/api/v1/teacher/classes/name-suggestions",tag="teacher-classes",
+    params(ClassNameSuggestionQuery),
+    responses((status=200,body=ClassNameSuggestions),(status=400),(status=401),(status=403),(status=422),(status=429),(status=500)),
+    security(("bearer_auth"=[])))]
+pub async fn name_suggestions(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiQuery(query): ApiQuery<ClassNameSuggestionQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    let result = suggestions::find(&state, auth.subject, query).await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(result)))
 }
 
 #[utoipa::path(post,path="/api/v1/teacher/classes",tag="teacher-classes",request_body=CreateTeacherClass,
