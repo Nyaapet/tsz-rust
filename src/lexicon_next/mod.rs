@@ -162,6 +162,10 @@ pub fn router() -> Router<AppState> {
             axum::routing::post(generation::form_assistant::ask_form_candidate),
         )
         .route(
+            "/entries/{id}/generation/example-assistant",
+            axum::routing::post(generation::example_assistant::ask_example_candidate),
+        )
+        .route(
             "/entries/{id}/generation/candidates",
             axum::routing::post(generation::candidates),
         )
@@ -273,7 +277,7 @@ pub async fn detect(
     ))
 }
 
-#[utoipa::path(get, path="/api/v1/admin/lexicon-next/capabilities", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-sense-group-subtitles"=Option<String>,Header,description="v1 negotiates optional bilingual sense group subtitles. Omission hides them and preserves them by group ID on draft saves."),("x-tsz-next-dedicated-forms"=Option<String>,Header,description="v1 exposes bindings between dedicated form groups and senses."),("x-tsz-next-sentence-review-items"=Option<String>,Header,description="v1 exposes precise example review locations without changing the publication gate"),("X-TSZ-Reading-Spelling-Speech"=Option<String>,Header,description="v1 exposes per-reading spelling audio settings"),("x-tsz-next-create-idempotency"=Option<String>,Header,description="v1 negotiates idempotent entry creation"),("x-tsz-next-component-usages"=Option<String>,Header,description="v1 includes phrase component word links by sense."),("x-tsz-next-form-questions"=Option<String>,Header,description="v1 exposes concrete form question eligibility"),("x-tsz-next-generation"=Option<String>,Header,description="v1 probes the generation service; omission keeps generation false."),("x-tsz-next-generation-candidates"=Option<String>,Header,description="v1 negotiates candidate lookup and refresh."),("x-tsz-next-equivalent-suggestions"=Option<String>,Header,description="v1 negotiates equivalent metadata suggestions."),("x-tsz-next-section-candidates"=Option<String>,Header,description="v1 negotiates additional section candidate lookup and refresh."),("x-tsz-next-dictionary-refresh"=Option<String>,Header,description="v1 negotiates the dictionary-reference refresh endpoint."),("x-tsz-next-creation-snapshot"=Option<String>,Header,description="v1 negotiates the immutable create-step detection snapshot"),("x-tsz-next-dialect-pairs"=Option<String>,Header,description="v1: reciprocal sense pairs and atomic dialect_changes"),("x-tsz-next-relations"=Option<String>, Header, description="v1 negotiates V1 relation editing; omission hides and preserves relations on existing senses."), ("x-tsz-next-sentence-drafts"=Option<String>, Header, description="v1 negotiates inline sentence drafts: optional sentence_resources and atomic sentence_changes saved with the complete word draft. Requires sentences/details v1."),("x-tsz-next-sentence-associations"=Option<String>, Header, description="v1 negotiates normalized sentence word/phrase associations."),("x-tsz-next-grammar-form-links"=Option<String>, Header, description="v1 negotiates normalized grammar form links."),("x-tsz-next-definitions"=Option<String>, Header, description="v1 negotiates definition_details: per-definition level, explicit unbound grammar, English rich content and audio. Omission returns legacy fields and preserves hidden metadata by stable ID on save.")), responses((status=200, body=NextCapabilities), (status=401), (status=403)))]
+#[utoipa::path(get, path="/api/v1/admin/lexicon-next/capabilities", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-sense-group-subtitles"=Option<String>,Header,description="v1 negotiates optional bilingual sense group subtitles. Omission hides them and preserves them by group ID on draft saves."),("x-tsz-next-dedicated-forms"=Option<String>,Header,description="v1 exposes bindings between dedicated form groups and senses."),("x-tsz-next-sentence-review-items"=Option<String>,Header,description="v1 exposes precise example review locations without changing the publication gate"),("X-TSZ-Reading-Spelling-Speech"=Option<String>,Header,description="v1 exposes per-reading spelling audio settings"),("x-tsz-next-create-idempotency"=Option<String>,Header,description="v1 negotiates idempotent entry creation"),("x-tsz-next-component-usages"=Option<String>,Header,description="v1 includes phrase component word links by sense."),("x-tsz-next-form-questions"=Option<String>,Header,description="v1 exposes concrete form question eligibility"),("x-tsz-next-generation"=Option<String>,Header,description="v1 probes the generation service; omission keeps generation false."),("x-tsz-next-generation-candidates"=Option<String>,Header,description="v1 negotiates candidate lookup and refresh."),("x-tsz-next-equivalent-suggestions"=Option<String>,Header,description="v1 negotiates equivalent metadata suggestions."),("x-tsz-next-section-candidates"=Option<String>,Header,description="v1 negotiates additional section candidate lookup and refresh."),("x-tsz-next-example-review"=Option<String>,Header,description="v1 negotiates example generation preferences and per-example questions."),("x-tsz-next-dictionary-refresh"=Option<String>,Header,description="v1 negotiates the dictionary-reference refresh endpoint."),("x-tsz-next-creation-snapshot"=Option<String>,Header,description="v1 negotiates the immutable create-step detection snapshot"),("x-tsz-next-dialect-pairs"=Option<String>,Header,description="v1: reciprocal sense pairs and atomic dialect_changes"),("x-tsz-next-relations"=Option<String>, Header, description="v1 negotiates V1 relation editing; omission hides and preserves relations on existing senses."), ("x-tsz-next-sentence-drafts"=Option<String>, Header, description="v1 negotiates inline sentence drafts: optional sentence_resources and atomic sentence_changes saved with the complete word draft. Requires sentences/details v1."),("x-tsz-next-sentence-associations"=Option<String>, Header, description="v1 negotiates normalized sentence word/phrase associations."),("x-tsz-next-grammar-form-links"=Option<String>, Header, description="v1 negotiates normalized grammar form links."),("x-tsz-next-definitions"=Option<String>, Header, description="v1 negotiates definition_details: per-definition level, explicit unbound grammar, English rich content and audio. Omission returns legacy fields and preserves hidden metadata by stable ID on save.")), responses((status=200, body=NextCapabilities), (status=401), (status=403)))]
 pub async fn capabilities(
     State(state): State<AppState>,
     auth: AdminAuth,
@@ -293,11 +297,21 @@ pub async fn capabilities(
     {
         capability.create_idempotency = Some(true);
     }
-    if headers
+    let generation = headers
         .get("x-tsz-next-generation")
-        .is_some_and(|v| v == "v1")
-    {
-        let availability = generation::capability(&state).await;
+        .is_some_and(|v| v == "v1");
+    let example_review = headers
+        .get("x-tsz-next-example-review")
+        .is_some_and(|v| v == "v1");
+    let availability = if generation || example_review {
+        generation::capability(&state).await
+    } else {
+        generation::GenerationCapability::default()
+    };
+    if example_review {
+        capability.example_review = Some(availability.generation && availability.example_review);
+    }
+    if generation {
         capability.generation = availability.generation;
         if headers
             .get("x-tsz-next-dictionary-refresh")

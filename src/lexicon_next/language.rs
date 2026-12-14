@@ -57,6 +57,7 @@ pub fn capabilities() -> NextCapabilities {
         generation: false,
         generation_candidates: None,
         section_generation_candidates: None,
+        example_review: None,
         dictionary_refresh: None,
         publishing: true,
         form_editor: None,
