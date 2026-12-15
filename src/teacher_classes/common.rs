@@ -25,6 +25,12 @@ pub(super) async fn teacher(state: &AppState, owner: Uuid) -> Result<Tx<'_>> {
     Ok(tx)
 }
 
+pub(super) async fn task_list_snapshot(pool: &sqlx::PgPool) -> Result<Tx<'_>> {
+    pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
+        .await
+        .map_err(AppError::internal)
+}
+
 // Lock classes in UUID order at publication. Admissions, removals and snapshot changes serialize here.
 pub(super) async fn owned(tx: &mut Tx<'_>, owner: Uuid, id: Uuid, write: bool) -> Result<String> {
     let sql = if write {
@@ -59,4 +65,32 @@ pub(super) async fn today(tx: &mut Tx<'_>) -> Result<chrono::NaiveDate> {
         crate::learning_tasks::repository::now(tx).await?,
     )
     .0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::PgPool;
+
+    #[sqlx::test]
+    async fn task_list_snapshot_hides_completion_committed_between_reads(pool: PgPool) {
+        sqlx::query("CREATE TABLE task_snapshot_fixture (status text NOT NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO task_snapshot_fixture VALUES ('ready')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut tx = task_list_snapshot(&pool).await.unwrap();
+        let status = || sqlx::query_scalar::<_, String>("SELECT status FROM task_snapshot_fixture");
+        assert_eq!(status().fetch_one(&mut *tx).await.unwrap(), "ready");
+        sqlx::query("UPDATE task_snapshot_fixture SET status='completed'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(status().fetch_one(&mut *tx).await.unwrap(), "ready");
+        tx.commit().await.unwrap();
+        assert_eq!(status().fetch_one(&pool).await.unwrap(), "completed");
+    }
 }

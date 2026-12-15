@@ -139,6 +139,7 @@ pub(super) async fn load(
         WorkScope::One(id) => (Some(id), None, None, None),
         WorkScope::Class { member, ids } => (None, Some(member), Some(ids), None),
     };
+    let filtered = day.is_some();
     let day = match day {
         Some(day) => day,
         None => today(tx).await?,
@@ -153,7 +154,7 @@ pub(super) async fn load(
         SELECT t.*,w.id work_id,w.added,w.removed,w.closed_progress,w.closed_revision,
         EXISTS(SELECT FROM teacher_profiles p JOIN users u ON u.id=p.user_id WHERE p.user_id=t.teacher_id
             AND p.verified AND u.status='active' AND NOT EXISTS(SELECT FROM account_deletion_requests d WHERE d.user_id=u.id
-                AND d.status='pending' AND d.effective_at<=clock_timestamp())) active,
+                AND d.status='pending' AND d.effective_at<=CASE WHEN $8 THEN transaction_timestamp() ELSE clock_timestamp() END)) active,
         ARRAY(SELECT c.name FROM class_recipients r JOIN class_members m ON m.id=r.member_id JOIN teacher_classes c ON c.id=r.class_id
             WHERE r.work_id=w.id AND m.status='approved' AND ($7::uuid IS NULL OR m.id=$7) ORDER BY c.name,c.id) class_names,
         v.total,v.answered,v.correct,v.today_answered,src.*,
@@ -163,7 +164,7 @@ pub(super) async fn load(
         CROSS JOIN LATERAL (SELECT count(*) source_count,COALESCE(bool_or(NOT allowed),false) blocked,
             COALESCE(array_agg(name ORDER BY position) FILTER(WHERE allowed),ARRAY[]::text[]) wordlists
             FROM class_work_sources s WHERE s.work_id=w.id) src ORDER BY w.created_at DESC,w.id DESC")
-        .bind(user).bind(work).bind(limit).bind(offset).bind(term).bind(ids).bind(member).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
+        .bind(user).bind(work).bind(limit).bind(offset).bind(term).bind(ids).bind(member).bind(filtered).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
     Ok(rows.into_iter().map(|r| r.project(day)).collect())
 }
 
@@ -201,6 +202,10 @@ pub(super) async fn work(
     };
     let (term, limit, offset) = search.params()?;
     if let Some(history) = query.history {
+        // Commit the fixed-task profile repair before opening the read snapshot.
+        tx.commit().await.map_err(AppError::internal)?;
+        let mut tx = task_list_snapshot(&state.pool).await?;
+        repository::learner(&mut tx, auth).await?;
         let day = today(&mut tx).await?;
         let ids = task_ids_by_history(&mut tx, auth.subject, term, day, history).await?;
         let total = ids.len() as i64;
@@ -251,7 +256,7 @@ async fn task_ids_by_history(
                 AND EXISTS(SELECT FROM teacher_profiles p JOIN users u ON u.id=p.user_id
                     WHERE p.user_id=t.teacher_id AND p.verified AND u.status='active'
                     AND NOT EXISTS(SELECT FROM account_deletion_requests d WHERE d.user_id=u.id
-                        AND d.status='pending' AND d.effective_at<=clock_timestamp()))
+                        AND d.status='pending' AND d.effective_at<=transaction_timestamp()))
                 AND (COALESCE(t.end_date<$3,false) OR EXISTS(SELECT FROM class_coverage v
                     WHERE v.work_id=w.id AND v.total>0 AND v.answered=v.total))))
         ORDER BY w.created_at DESC,w.id DESC")
