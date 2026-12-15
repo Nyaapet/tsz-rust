@@ -161,6 +161,7 @@ pub async fn answer(
             input,
             state.invitation_reward_amount.is_some(),
             state.learning_memory_enabled,
+            state.multiselect_review_enabled && state.vocabulary_agent.is_some(),
         )
         .await?,
     ))

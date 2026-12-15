@@ -22,7 +22,7 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 use sqlx::types::Json;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 pub(super) const VERSION: &str = "list_meanings_v1";
@@ -32,6 +32,7 @@ type Synonyms = (HashSet<Uuid>, HashSet<String>);
 #[derive(Default)]
 pub(crate) struct Pool {
     pub(crate) prepare: bool,
+    use_rank_cache: bool,
     pub(crate) queue: crate::learning_tasks::question::structured::WordlistQueue,
     overlapping: HashSet<Key>,
     selections: HashMap<Key, WordlistMeaningSelection>,
@@ -40,9 +41,8 @@ pub(crate) struct Pool {
     evidence: HashMap<Vec<String>, Evidence>,
     synonyms: HashMap<Uuid, Synonyms>,
     equivalents: HashMap<(Uuid, Uuid), Vec<String>>,
-    extras: HashSet<String>,
+    extras: HashMap<String, u8>,
     extras_ids: HashSet<Uuid>,
-    ai_start: Option<usize>,
     ambiguous: HashSet<Uuid>,
 }
 struct Ranked<'a> {
@@ -52,7 +52,7 @@ struct Ranked<'a> {
     synonyms: &'a Synonyms,
     terms: &'a [String],
     local: bool,
-    suggested: bool,
+    score: u32,
 }
 impl Ranked<'_> {
     fn excludes(&self, other: &Self) -> bool {
@@ -108,35 +108,149 @@ fn draw(seed: Uuid, row: &Row, weight: u32) -> f64 {
     let n = u64::from_be_bytes(h.finalize()[..8].try_into().unwrap()) >> 11;
     -(((n + 1) as f64) / ((1u64 << 53) as f64 + 2.)).ln() / f64::from(weight)
 }
-fn combination<'a>(
-    rows: &[Ranked<'a>],
+fn option_cost(row: &Row) -> usize {
+    // Separator, full-width colon, spelling and definition in the single-choice explanation.
+    row.spelling.chars().count() + row.definition.chars().count() + 2
+}
+// Count distinct compatibility comparisons, not repeated traversal of the same
+// conflicting pair. This covers every pair in a 256-row window. A much larger
+// local list is still bounded even when its synonyms form no legal triple.
+#[derive(Default)]
+struct PairChecks {
+    tested: HashMap<(usize, usize), bool>,
+    exhausted: bool,
+}
+impl PairChecks {
+    fn compatible(&mut self, rows: &[Ranked<'_>], a: usize, b: usize) -> bool {
+        if a == b {
+            return false;
+        }
+        let pair = (a.min(b), a.max(b));
+        if let Some(answer) = self.tested.get(&pair) {
+            return *answer;
+        }
+        if self.tested.len() >= 32768 {
+            self.exhausted = true;
+            return false;
+        }
+        let valid = rows[a].compatible(&rows[b]);
+        self.tested.insert(pair, valid);
+        valid
+    }
+}
+
+fn combination(
+    rows: &[Ranked<'_>],
     count: usize,
     min_local: usize,
     chosen: &mut Vec<usize>,
     from: usize,
+    remaining: usize,
+    checks: &mut PairChecks,
 ) -> bool {
+    if min_local > count - chosen.len() {
+        return false;
+    }
     if chosen.len() == count {
-        return min_local == 0;
+        return true;
     }
     for i in from..rows.len() {
-        if rows.len() - i < count - chosen.len() || (!rows[i].local && min_local > 0) {
+        if checks.exhausted
+            || rows.len() - i < count - chosen.len()
+            || (!rows[i].local && min_local > 0)
+        {
             break;
         }
-        if chosen.iter().all(|&j| rows[j].compatible(&rows[i])) {
-            chosen.push(i);
-            if combination(
-                rows,
-                count,
-                min_local.saturating_sub(usize::from(rows[i].local)),
-                chosen,
-                i + 1,
-            ) {
-                return true;
-            }
-            chosen.pop();
+        let cost = if count == 3 {
+            option_cost(rows[i].row)
+        } else {
+            0
+        };
+        if cost > remaining || !chosen.iter().all(|&j| checks.compatible(rows, j, i)) {
+            continue;
         }
+        chosen.push(i);
+        if combination(
+            rows,
+            count,
+            min_local.saturating_sub(usize::from(rows[i].local)),
+            chosen,
+            i + 1,
+            remaining - cost,
+            checks,
+        ) {
+            return true;
+        }
+        chosen.pop();
     }
     false
+}
+
+// Establish that at least one full set survives before trimming the model input.
+// First find the maximum number of local entries. Reserve a witness for that
+// set, then admit only alternatives that can actually participate in it.
+fn feasible<'a>(
+    rows: Vec<Ranked<'a>>,
+    count: usize,
+    space: usize,
+) -> Option<(Vec<Ranked<'a>>, usize)> {
+    let mut witness = Vec::new();
+    let local = rows.iter().take_while(|r| r.local).count().min(count);
+    let mut checks = PairChecks::default();
+    let maximum = (0..=local)
+        .rev()
+        .find(|&k| combination(&rows, count, k, &mut witness, 0, space, &mut checks))?;
+    let mut seen = HashSet::new();
+    let mut quota = [12usize; 2];
+    for &i in &witness {
+        seen.insert(rows[i].row.source.entry_id);
+        quota[usize::from(rows[i].local)] -= 1;
+    }
+    let short: Vec<_> = rows
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, r)| {
+            if witness.contains(&i) {
+                return Some(r);
+            }
+            let remaining = &mut quota[usize::from(r.local)];
+            if *remaining == 0 || !seen.insert(r.row.source.entry_id) {
+                return None;
+            }
+            *remaining -= 1;
+            Some(r)
+        })
+        .collect();
+    let mut checks = PairChecks::default();
+    let mut viable = HashSet::new();
+    for (i, r) in short.iter().enumerate() {
+        if r.local || viable.contains(&i) {
+            continue;
+        }
+        let cost = if count == 3 { option_cost(r.row) } else { 0 };
+        let mut indexes = vec![i];
+        if cost <= space
+            && combination(
+                &short,
+                count,
+                maximum,
+                &mut indexes,
+                0,
+                space - cost,
+                &mut checks,
+            )
+        {
+            viable.extend(indexes);
+        }
+    }
+    Some((
+        short
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, r)| (r.local || viable.contains(&i)).then_some(r))
+            .collect(),
+        maximum,
+    ))
 }
 
 impl Pool {
@@ -227,24 +341,41 @@ impl Pool {
         ids: &[Uuid],
         ctx: &LearningContext,
     ) -> Result<(), AppError> {
+        use crate::lexicon::published::{LearningSourceUse, read_learning_in};
+        source::validate_context(&ctx.cefr_level, &ctx.english_variant)?;
         for chunk in ids.chunks(64) {
-            let rows = source::candidates(tx, chunk, &ctx.cefr_level, &ctx.english_variant).await?;
-            let pubs: Vec<_> = rows.iter().map(|r| r.source.publication_id).collect();
+            let publications = read_learning_in(tx, chunk).await?;
+            let mut allowed: Vec<_> = publications
+                .values()
+                .filter(|p| LearningSourceUse::NewQuestion.accepts(p))
+                .collect();
+            allowed.sort_by_key(|p| p.entry_id);
+            let pubs: Vec<_> = allowed.iter().map(|p| p.publication_id).collect();
             self.equivalents
                 .extend(source::sense_equivalents(tx, &pubs).await?);
-            for r in rows.into_iter().filter(|r| r.teaching_eligible) {
-                if !self.evidence.contains_key(&r.accepted_spellings) {
-                    self.evidence.insert(
-                        r.accepted_spellings.clone(),
-                        Evidence::load_for_structure(tx, &r.accepted_spellings).await?,
-                    );
-                }
+            let rows = source::project_documents(
+                allowed,
+                &ctx.cefr_level,
+                &ctx.english_variant,
+                &HashSet::new(),
+            )?
+            .regular;
+            let groups = rows
+                .iter()
+                .filter(|r| !self.evidence.contains_key(&r.accepted_spellings))
+                .map(|r| r.accepted_spellings.clone())
+                .collect();
+            self.evidence
+                .extend(Evidence::load_groups(tx, groups).await?);
+            for row in rows.into_iter().filter(|r| r.teaching_eligible) {
                 if let std::collections::hash_map::Entry::Vacant(slot) =
-                    self.synonyms.entry(r.source.entry_id)
+                    self.synonyms.entry(row.source.entry_id)
                 {
-                    slot.insert(source::synonym_refs(tx, r.source.entry_id).await?);
+                    slot.insert(source::published_synonyms(
+                        publications.get(&row.source.entry_id),
+                    )?);
                 }
-                self.rows.push(r);
+                self.rows.push(row);
             }
         }
         Ok(())
@@ -269,18 +400,19 @@ impl Pool {
             terms,
             synonyms: self.synonyms.get(&r.source.entry_id)?,
             local: self.members.contains(&(list, r.source.entry_id)),
-            suggested: false,
+            score: 1,
         })
     }
     fn select(
         &self,
         key: Key,
         positive: &[Row],
-        n: usize,
         reverse: bool,
         seed: Uuid,
         extras: bool,
-    ) -> Result<Vec<Row>, &'static str> {
+        weights: &HashMap<super::dto::QuestionSource, u32>,
+    ) -> Result<Draw, &'static str> {
+        let n = if positive.len() > 1 { 2usize } else { 3 };
         let good: Vec<_> = positive
             .iter()
             .filter_map(|r| self.rank(r, key.0))
@@ -323,12 +455,11 @@ impl Pool {
             readings.push(id);
         }
         let mut options = Vec::new();
-        for (index, row) in self.rows.iter().enumerate() {
-            let suggested = self.ai_start.is_some_and(|start| index >= start);
+        for row in &self.rows {
             let id = row.source.entry_id;
             let local = self.members.contains(&(key.0, id));
             if id == key.1
-                || (!local && (!extras || (!suggested && !self.extras_ids.contains(&id))))
+                || (!local && (!extras || !self.extras_ids.contains(&id)))
                 || !good
                     .iter()
                     .any(|p| p.row.part_of_speech == row.part_of_speech)
@@ -344,59 +475,97 @@ impl Pool {
             let Some(mut r) = self.rank(row, key.0) else {
                 continue;
             };
-            r.suggested = suggested;
-            let score = good.iter().map(|p| r.score(p, reverse)).max().unwrap();
-            options.push((draw(seed, row, score), r));
-        }
-        options.sort_by(|a, b| {
-            b.1.local
-                .cmp(&a.1.local)
-                .then(a.1.suggested.cmp(&b.1.suggested))
-                .then(a.0.total_cmp(&b.0))
-        });
-        let mut seen = HashSet::new();
-        let choices: Vec<_> = options
-            .into_iter()
-            .map(|(_, r)| r)
-            .filter(|r| {
-                !seen.contains(&r.row.source.entry_id)
-                    && good.iter().all(|p| p.compatible(r))
-                    && seen.insert(r.row.source.entry_id)
-            })
-            .take(12)
-            .collect();
-        let mut chosen = Vec::new();
-        for local in (0..=n).rev() {
-            if combination(&choices, n, local, &mut chosen, 0) {
-                return Ok(chosen.into_iter().map(|i| choices[i].row.clone()).collect());
+            if r.evidence.ambiguous_choice(row, r.terms) {
+                continue;
             }
+            r.score = good.iter().map(|p| r.score(p, reverse)).max().unwrap();
+            options.push(r);
         }
-        // A random shortlist may miss the only compatible combination.
-        // Recompute the preview draw with current evidence before escalating tiers.
-        if !seed.is_nil() {
-            return self.select(key, positive, n, reverse, Uuid::nil(), extras);
+        // Establish the shortlist independently of the attempt seed. Only
+        // previously validated candidates get short IDs for the ranker.
+        options.sort_by(|a, b| {
+            b.local
+                .cmp(&a.local)
+                .then(b.score.cmp(&a.score))
+                .then_with(|| a.row.candidate_ref.cmp(&b.row.candidate_ref))
+        });
+        options.retain(|r| good.iter().all(|p| p.compatible(r)));
+        let space = if n == 3 {
+            2001usize
+                .checked_sub(option_cost(&positive[0]))
+                .ok_or("target_ineligible")?
+        } else {
+            0
+        };
+        let (mut choices, max_local) =
+            feasible(options, n, space).ok_or("insufficient_distractors")?;
+        let shortlist = choices
+            .iter()
+            .filter(|c| !c.local)
+            .map(|c| c.row.clone())
+            .collect();
+        choices.sort_by_cached_key(|r| {
+            let factor = weights.get(&r.row.source).copied().unwrap_or(1);
+            (!r.local, draw(seed, r.row, r.score * factor).to_bits())
+        });
+        let mut chosen = Vec::new();
+        if !combination(
+            &choices,
+            n,
+            max_local,
+            &mut chosen,
+            0,
+            space,
+            &mut PairChecks::default(),
+        ) {
+            return Err("insufficient_distractors");
         }
-        Err("insufficient_distractors")
+        Ok(Draw {
+            selected: chosen.into_iter().map(|i| choices[i].row.clone()).collect(),
+            shortlist,
+            needed: n - max_local,
+        })
     }
+
+    // Fetch a bounded page, then continue past entries that did not project
+    // or failed semantic checks. IDs are excluded, not skipped by an offset.
     async fn supplement(
         &mut self,
         tx: &mut Tx<'_>,
         ctx: &LearningContext,
         pos: &str,
-    ) -> Result<(), AppError> {
-        if !self.extras.insert(pos.to_owned()) {
-            return Ok(());
+    ) -> Result<bool, AppError> {
+        let pages = self.extras.entry(pos.to_owned()).or_default();
+        if *pages >= 4 {
+            return Ok(false);
         }
-        let known: Vec<_> = self.rows.iter().map(|r| r.source.entry_id).collect();
-        let ids:Vec<Uuid>=sqlx::query_scalar("SELECT DISTINCT c.entry_id FROM learning_source.next_choice_candidates c
+        let known: Vec<_> = self
+            .members
+            .iter()
+            .map(|(_, id)| *id)
+            .chain(self.extras_ids.iter().copied())
+            .collect();
+        let ids:Vec<Uuid>=sqlx::query_scalar(
+        "SELECT DISTINCT c.entry_id FROM learning_source.next_choice_candidates c
         JOIN learning_source.current_publications p ON p.publication_id=c.publication_id AND p.entry_id=c.entry_id
         WHERE c.answer_profile=$1 AND c.level<=$2 AND c.part_of_speech=$3 AND p.is_next AND p.teaching_eligible
-        AND NOT (c.entry_id=ANY($4)) ORDER BY c.entry_id LIMIT 64")
-        .bind(&ctx.english_variant).bind(&ctx.cefr_level).bind(pos).bind(known)
+        AND NOT (c.entry_id=ANY($4))
+        AND ($5 OR EXISTS (SELECT FROM dictionary.entry_contents d JOIN dictionary.datasets ds ON ds.id=d.dataset_id
+              WHERE ds.status='active' AND d.normalized_term=lexicon.question_candidate_key_v1(c.spelling)))
+        ORDER BY c.entry_id LIMIT 64")
+        .bind(&ctx.english_variant).bind(&ctx.cefr_level).bind(pos).bind(known).bind(*pages==0)
         .fetch_all(&mut **tx).await.map_err(AppError::internal)?;
+        *pages = if ids.len() < 64 { 4 } else { *pages + 1 };
         self.extras_ids.extend(ids.iter().copied());
-        self.extend(tx, &ids, ctx).await
+        self.extend(tx, &ids, ctx).await?;
+        Ok(!ids.is_empty())
     }
+}
+
+struct Draw {
+    selected: Vec<Row>,
+    shortlist: Vec<Row>,
+    needed: usize,
 }
 
 // A failed check is a supply reason, never permission to use an unchecked
@@ -477,50 +646,51 @@ impl Pool {
             .clone();
         let many = matches!(t.direction, Direction::Multi);
         let reverse = matches!(t.direction, Direction::Spelling);
-        let n = if many { 2 } else { 3 };
-        let mut wrong = self.select(t.key, &positive, n, reverse, seed, false);
-        if matches!(wrong, Err("insufficient_distractors")) {
-            for p in &positive {
-                self.supplement(tx, ctx, &p.part_of_speech).await?;
+        let plain = HashMap::new();
+        let mut draw = self.select(t.key, &positive, reverse, seed, false, &plain);
+        if matches!(draw, Err("insufficient_distractors")) {
+            let positions: BTreeSet<_> =
+                positive.iter().map(|p| p.part_of_speech.as_str()).collect();
+            draw = self.select(t.key, &positive, reverse, seed, true, &plain);
+            while matches!(draw, Err("insufficient_distractors")) {
+                let mut progressed = false;
+                for pos in &positions {
+                    progressed |= self.supplement(tx, ctx, pos).await?;
+                }
+                if !progressed {
+                    break;
+                }
+                draw = self.select(t.key, &positive, reverse, seed, true, &plain);
             }
-            wrong = self.select(t.key, &positive, n, reverse, seed, true);
         }
-        if matches!(wrong, Err("insufficient_distractors")) {
-            let (approved, queued) =
-                crate::learning_tasks::question::structured::wordlist_suggestions(
+        let mut draw = match draw {
+            Ok(draw) => draw,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        if draw.needed > 0
+            && draw.shortlist.len() > draw.needed
+            && (self.prepare || self.use_rank_cache)
+        {
+            let candidates: Vec<_> = draw.shortlist.iter().collect();
+            let weights = self
+                .queue
+                .ranking(
                     tx,
                     &positive,
+                    &candidates,
                     &ctx.cefr_level,
+                    reverse,
                     self.prepare,
-                    &mut self.queue,
                 )
                 .await?;
-            if queued {
-                return Ok(Err("preparing_distractors"));
-            }
-            if !approved.is_empty() {
-                let start = self.rows.len();
-                let ids: HashSet<_> = approved.keys().map(|r| r.entry_id).collect();
-                self.extend(tx, &ids.into_iter().collect::<Vec<_>>(), ctx)
-                    .await?;
-                // A review returns search hints only. Re-read each native publication,
-                // match its exact fingerprint and re-run the usual contrast checks.
-                let mut added = self.rows.split_off(start);
-                added.retain(|r| {
-                    approved.get(&r.source) == Some(&r.content_fingerprint)
-                        && !self.rows.iter().any(|old| old.source == r.source)
-                });
-                self.ai_start = Some(start);
-                self.rows.extend(added);
-                wrong = self.select(t.key, &positive, n, reverse, seed, true);
-                self.rows.truncate(start);
-                self.ai_start = None;
+            if !weights.is_empty()
+                && !seed.is_nil()
+                && let Ok(fresh) = self.select(t.key, &positive, reverse, seed, true, &weights)
+            {
+                draw = fresh;
             }
         }
-        let wrong = match wrong {
-            Ok(rows) => rows,
-            Err(e) => return Ok(Err(e)),
-        };
+        let wrong = draw.selected;
         if many {
             let options = positive
                 .iter()
@@ -716,6 +886,7 @@ pub(crate) async fn refresh_run(
     run: Uuid,
     settings: &serde_json::Value,
     reverse: bool,
+    ranking_enabled: bool,
 ) -> Result<(), AppError> {
     let rows:Vec<QuestionRow>=sqlx::query_as("SELECT * FROM learning_questions WHERE run_id=$1 AND (answer_snapshot#>>'{multi_select,list_scoped}'='true' OR answer_snapshot#>>'{choice,strategy_version}'=$2) ORDER BY position")
         .bind(run).bind(VERSION).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
@@ -730,6 +901,7 @@ pub(crate) async fn refresh_run(
         &ctx,
     )
     .await?;
+    pool.use_rank_cache = ranking_enabled;
     for q in &rows {
         let mut answer =
             serde_json::from_value(q.answer_snapshot.clone()).map_err(AppError::internal)?;
@@ -753,6 +925,7 @@ pub(crate) async fn refresh_retry(
     q: &QuestionRow,
     run: &crate::learning_tasks::repository::RunRow,
     answer: &mut AnswerSnapshot,
+    ranking_enabled: bool,
 ) -> Result<bool, AppError> {
     if !is_list(answer) {
         return Ok(true);
@@ -760,6 +933,7 @@ pub(crate) async fn refresh_retry(
     let ctx: LearningContext =
         serde_json::from_value(run.settings_snapshot.clone()).map_err(AppError::internal)?;
     let mut pool = Pool::load(tx, vec![q.source_wordlist_id], &ctx).await?;
+    pool.use_rank_cache = ranking_enabled;
     pool.refresh(
         tx,
         q,
@@ -769,4 +943,92 @@ pub(crate) async fn refresh_retry(
         run.question_type == super::learning::CHOICE,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn rows(labels: &[&str]) -> Vec<Row> {
+        labels
+            .iter()
+            .enumerate()
+            .map(|(i, label)| {
+                let id = Uuid::from_u128(i as u128 + 1);
+                Row {
+                    candidate_ref: i.to_string(),
+                    source: crate::question_bank::dto::QuestionSource {
+                        entry_id: id,
+                        publication_id: id,
+                        pos_id: id,
+                        sense_id: id,
+                        definition_id: id,
+                        form_id: id,
+                    },
+                    content_fingerprint: i.to_string(),
+                    spelling: format!("item{i}"),
+                    part_of_speech: "noun".into(),
+                    level: "A1".into(),
+                    definition: label.to_string(),
+                    other_definitions: vec![],
+                    accepted_spellings: vec![format!("item{i}")],
+                    answer_profile: "AmE".into(),
+                    form_type: "base".into(),
+                    teaching_eligible: true,
+                }
+            })
+            .collect()
+    }
+    fn run(labels: &[&str], local: usize, limit: usize) -> (Vec<String>, usize) {
+        let options = rows(labels);
+        let mut evidence = Evidence::default();
+        evidence.complete = true;
+        let synonyms = Synonyms::default();
+        let safe = options
+            .iter()
+            .enumerate()
+            .map(|(i, row)| Ranked {
+                row,
+                context: Context::default(),
+                evidence: &evidence,
+                synonyms: &synonyms,
+                terms: &[],
+                local: i < local,
+                score: 1,
+            })
+            .collect();
+        let (short, count) = feasible(safe, 3, limit).unwrap();
+        (
+            short
+                .into_iter()
+                .map(|r| r.row.definition.clone())
+                .collect(),
+            count,
+        )
+    }
+    #[test]
+    fn repeated_conflicts_must_not_hide_the_local_solution() {
+        let mut labels = vec!["衣物"; 32];
+        labels.extend(["小零食"; 32]);
+        labels.extend(["衣物甲乙", "衣物丙丁", "额外选项"]);
+        let (short, count) = run(&labels, 66, 2000);
+        assert_eq!(count, 3);
+        assert!(short.contains(&"衣物甲乙".to_owned()) && short.contains(&"衣物丙丁".to_owned()));
+        assert!(!short.contains(&"额外选项".to_owned()));
+    }
+    #[test]
+    fn ranker_cannot_receive_an_unreachable_or_oversized_supplement() {
+        let (short, count) = run(
+            &[
+                "苹果",
+                "香蕉",
+                "苹果树",
+                "非常长的定义将使解析长度超过上限",
+                "橙子",
+            ],
+            2,
+            27,
+        );
+        assert_eq!(count, 2);
+        assert_eq!(short, ["苹果", "香蕉", "橙子"]);
+    }
 }

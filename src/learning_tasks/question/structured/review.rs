@@ -1,4 +1,6 @@
 mod publication;
+mod ranking;
+use ranking::{RANK_VERSION, RankInput, RankOrder};
 mod worker;
 
 // Review approvals are shortlist entries. Selection still proves each contrast.
@@ -25,6 +27,8 @@ pub(super) struct Positive {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Context {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ranking: Option<RankInput>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     wordlist: bool,
     version: String,
@@ -45,11 +49,13 @@ pub(super) struct Context {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Outcome {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) ranking: Option<RankOrder>,
     pub paused: bool,
     pub approved: Vec<Approval>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Approval {
     pub source: QuestionSource,
@@ -119,6 +125,7 @@ impl Context {
         });
         Some(Self {
             wordlist: false,
+            ranking: None,
             version: VERSION.into(),
             entry_id: material.entry,
             publication_id: material.publication,
@@ -243,104 +250,6 @@ pub(super) async fn enqueue(
     .fetch_one(&mut **tx)
     .await
     .map_err(AppError::internal)
-}
-
-/// Cache only vetted reference suggestions for an exact published target.
-/// The requesting learner, list, answers and notes are deliberately absent.
-pub(crate) async fn wordlist_suggestions(
-    tx: &mut Tx<'_>,
-    rows: &[QuestionCandidate],
-    level: &str,
-    prepare: bool,
-    queue: &mut WordlistQueue,
-) -> Result<(HashMap<QuestionSource, String>, bool), AppError> {
-    let Some(first) = rows.first() else {
-        return Ok(Default::default());
-    };
-    if rows.len() > 3
-        || rows
-            .iter()
-            .any(|r| !within(&r.definition, 1000) || r.part_of_speech != first.part_of_speech)
-        || !within(&first.spelling, 255)
-    {
-        return Ok(Default::default());
-    }
-    let generation:Option<i64>=sqlx::query_scalar("SELECT wordlist_archive_generation FROM learning_source.next_entries WHERE id=$1 AND current_publication_id=$2 AND teaching_eligible AND nullif(current_setting('tsz.practice_run',true),'') IS NULL")
-        .bind(first.source.entry_id).bind(first.source.publication_id).fetch_optional(&mut **tx).await.map_err(AppError::internal)?;
-    let Some(archive_generation) = generation else {
-        return Ok(Default::default());
-    };
-    let others: BTreeSet<_> = first
-        .other_definitions
-        .iter()
-        .filter(|d| !rows.iter().any(|r| r.definition == **d))
-        .cloned()
-        .collect();
-    if others.len() > 32 || others.iter().any(|s| !within(s, 1000)) {
-        return Ok(Default::default());
-    }
-    let contrast = super::contrast::Contrast::open(tx).await?;
-    let mut positives: Vec<_> = rows
-        .iter()
-        .map(|r| Positive {
-            source: r.source.clone(),
-            definition: r.definition.clone(),
-            visible: true,
-        })
-        .collect();
-    positives.sort_by_key(|r| r.source.definition_id);
-    let context = Context {
-        wordlist: true,
-        version: VERSION.to_owned(),
-        entry_id: first.source.entry_id,
-        publication_id: first.source.publication_id,
-        archive_generation,
-        evidence_revision: evidence_revision(tx, contrast.revision()).await?,
-        structure_id: positives[0].source.definition_id,
-        word: first.spelling.clone(),
-        prompt: first.spelling.clone(),
-        part_of_speech: first.part_of_speech.clone(),
-        profile: first.answer_profile.clone(),
-        level: level.to_owned(),
-        positives,
-        other_meanings: others.into_iter().collect(),
-    };
-    let key = context.key()?;
-    let saved = sqlx::query_as::<_, (Option<Json<Outcome>>, bool, bool, bool)>(
-        "SELECT result, pending,
-                attempts<$2 OR coalesce(leased_until>clock_timestamp(),false),
-                NOT recovered_after_cooldown AND available_at<=statement_timestamp()
-         FROM learning_source.multiselect_review_jobs WHERE cache_key=$1",
-    )
-    .bind(&key)
-    .bind(MAX_ATTEMPTS)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(AppError::internal)?;
-    match saved {
-        Some((Some(Json(result)), false, _, _)) if !result.paused => {
-            return Ok((
-                result
-                    .approved
-                    .into_iter()
-                    .map(|r| (r.source, r.fingerprint))
-                    .collect(),
-                false,
-            ));
-        }
-        Some((_, false, _, _)) | Some((_, true, false, false)) => return Ok(Default::default()),
-        Some((_, true, true, _)) => return Ok((HashMap::new(), true)),
-        _ => {}
-    }
-    if prepare && (queue.0.len() < 8 || queue.0.contains_key(&key)) {
-        queue.0.entry(key).or_insert(Preparation {
-            context,
-            units: vec![],
-            refresh: None,
-        });
-        return Ok((HashMap::new(), true));
-    }
-    Ok(Default::default())
 }
 
 /// Preview order belongs to the learner. Queue locks must have a shared order.

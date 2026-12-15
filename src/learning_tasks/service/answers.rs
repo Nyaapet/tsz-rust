@@ -74,6 +74,7 @@ pub async fn answer(
     mut input: SubmitLearningAnswer,
     invitation_rewards_enabled: bool,
     memory_enabled: bool,
+    ranking_enabled: bool,
 ) -> Result<LearningAnswerReceipt, AppError> {
     let (request_key, question_id) = input.canonicalize()?;
     let h = hash(&input)?;
@@ -245,6 +246,7 @@ pub async fn answer(
         lists: &lists,
         invitation_rewards_enabled,
         memory_enabled,
+        ranking_enabled,
     };
     let result = GradedAnswer {
         submitted,
@@ -272,6 +274,7 @@ pub(in crate::learning_tasks) struct AnswerContext<'a> {
     pub lists: &'a [Uuid],
     pub invitation_rewards_enabled: bool,
     pub memory_enabled: bool,
+    pub ranking_enabled: bool,
 }
 
 pub(in crate::learning_tasks) struct GradedAnswer {
@@ -309,6 +312,7 @@ pub(in crate::learning_tasks) async fn record(
         lists,
         invitation_rewards_enabled,
         memory_enabled,
+        ranking_enabled,
     } = context;
     let GradedAnswer {
         submitted,
@@ -352,7 +356,7 @@ pub(in crate::learning_tasks) async fn record(
                     other.id != q.id && !ans.contains_key(&other.id) && access.can_practice(other)
                 })
                 .count();
-            if mastery::retry(tx, row, q, remaining).await? {
+            if mastery::retry(tx, row, q, remaining, ranking_enabled).await? {
                 target_count += 1;
             }
         }

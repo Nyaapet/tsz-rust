@@ -275,7 +275,16 @@ pub async fn start(
     ApiPath(id): ApiPath<Uuid>,
     ApiJson(input): ApiJson<StartLearningRun>,
 ) -> Result<Json<LearningRun>, AppError> {
-    Ok(Json(super::start(&state.pool, &auth, id, input).await?))
+    Ok(Json(
+        super::start(
+            &state.pool,
+            &auth,
+            id,
+            input,
+            state.multiselect_review_enabled && state.vocabulary_agent.is_some(),
+        )
+        .await?,
+    ))
 }
 #[utoipa::path(get,path="/api/v1/me/learning-plans/{id}/runs",tag="learning_plans",security(("bearer_auth"=[])),params(("id"=Uuid,Path),LearningPageQuery),responses((status=200,description="学习计划",body=LearningPlanRunPage),(status=400,description="参数无效"),(status=401,description="会话失效"),(status=403,description="需要学生资格"),(status=404,description="资源不存在"),(status=409,description="版本、来源、预览或请求键冲突"),(status=422,description="JSON不符合契约")))]
 pub async fn history(
