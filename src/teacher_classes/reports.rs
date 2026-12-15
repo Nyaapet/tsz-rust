@@ -1,7 +1,10 @@
 //! All teacher projections start from a class membership episode and a task recipient.
 //! They deliberately do not read the student's personal learning totals.
 use super::{common::*, model::*, sources};
-use crate::{error::AppError, state::AppState};
+use crate::{
+    error::{AppError, ErrorCode},
+    state::AppState,
+};
 use chrono::{DateTime, NaiveDate, Utc};
 use sqlx::FromRow;
 use uuid::Uuid;
@@ -205,6 +208,16 @@ pub(super) async fn summary(
     id: Uuid,
     class: Option<Uuid>,
 ) -> Result<(ClassTask, Vec<ClassMember>)> {
+    let day = today(tx).await?;
+    summary_for_day(tx, id, class, day).await
+}
+
+async fn summary_for_day(
+    tx: &mut Tx<'_>,
+    id: Uuid,
+    class: Option<Uuid>,
+    day: NaiveDate,
+) -> Result<(ClassTask, Vec<ClassMember>)> {
     let task: Task = sqlx::query_as("SELECT * FROM class_tasks WHERE id=$1")
         .bind(id)
         .fetch_optional(&mut **tx)
@@ -222,13 +235,13 @@ pub(super) async fn summary(
     let rows = task_rows(tx, id, class).await?;
     let scope = class.unwrap_or(id);
     let saved = sqlx::query_scalar::<_, sqlx::types::Json<ClassTask>>(
-        "SELECT CASE WHEN (created_at AT TIME ZONE 'Asia/Shanghai'-interval '4 hours')::date =
-            (statement_timestamp() AT TIME ZONE 'Asia/Shanghai'-interval '4 hours')::date
+        "SELECT CASE WHEN (created_at AT TIME ZONE 'Asia/Shanghai'-interval '4 hours')::date = $4
             THEN summary ELSE summary || '{\"today\":null}'::jsonb END FROM class_task_reports WHERE task_id=$1 AND scope_id=$2 AND revision=$3",
     )
     .bind(id)
     .bind(scope)
     .bind(task.revision)
+    .bind(day)
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::internal)?;
@@ -241,15 +254,7 @@ pub(super) async fn summary(
           count(*),COALESCE(bool_or(NOT available),false) OR EXISTS(SELECT FROM class_goals g WHERE g.task_id=$1 AND g.entry_id IS NOT NULL
             AND NOT EXISTS (SELECT FROM learning_source.current_publications p WHERE p.entry_id=g.entry_id AND p.teaching_eligible AND p.wordlist_archive_generation=g.archive_generation))
           FROM class_source_access WHERE task_id=$1").bind(id).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
-        metrics(
-            task,
-            today(tx).await?,
-            &rows,
-            classes,
-            items,
-            lists,
-            blocked,
-        )
+        metrics(task, day, &rows, classes, items, lists, blocked)
     };
     Ok((report, rows.into_iter().map(Row::member).collect()))
 }
@@ -321,27 +326,61 @@ pub(super) async fn finish(tx: &mut Tx<'_>, task: Uuid, work: Uuid) -> Result<()
 }
 
 pub(super) async fn tasks(state: &AppState, owner: Uuid, query: TaskQuery) -> Result<ClassTasks> {
-    let mut tx = teacher(state, owner).await?;
-    if let Some(class) = query.class_id {
-        owned(&mut tx, owner, class, false).await?;
-    }
+    let mut tx = if query.history.is_some() {
+        let mut tx = task_list_snapshot(&state.pool).await?;
+        // This request only reads; row locks in a repeatable-read transaction
+        // can fail if a class is edited after our snapshot has started.
+        let (verified, class_owned): (bool, bool) = sqlx::query_as(
+            "SELECT EXISTS(SELECT FROM teacher_profiles WHERE user_id=$1 AND verified),
+                   ($2::uuid IS NULL OR EXISTS(SELECT FROM teacher_classes WHERE id=$2 AND teacher_id=$1))",
+        )
+        .bind(owner)
+        .bind(query.class_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(AppError::internal)?;
+        if !verified {
+            return Err(AppError::forbidden(
+                ErrorCode::Forbidden,
+                "需要通过教师认证",
+            ));
+        }
+        if !class_owned {
+            return Err(missing());
+        }
+        tx
+    } else {
+        let mut tx = teacher(state, owner).await?;
+        if let Some(class) = query.class_id {
+            owned(&mut tx, owner, class, false).await?;
+        }
+        tx
+    };
     let search = ClassSearch {
         q: query.q,
         page: query.page,
         page_size: query.page_size,
     };
     let (q, limit, offset) = search.params()?;
+    let day = today(&mut tx).await?;
     let ids:Vec<Uuid>=sqlx::query_scalar("SELECT t.id FROM class_tasks t
         WHERE t.teacher_id=$1 AND strpos(lower(t.name),lower($2))>0
          AND ($3::uuid IS NULL OR EXISTS(SELECT FROM class_targets x WHERE x.task_id=t.id AND x.class_id=$3))
          AND EXISTS(SELECT FROM class_sources s WHERE s.task_id=t.id)
+         AND ($5::boolean IS NULL OR $5=COALESCE(
+             (SELECT (h.summary->>'status') IN ('completed','expired') FROM class_task_reports h
+                WHERE h.task_id=t.id AND h.scope_id=COALESCE($3,t.id) AND h.revision=t.revision),
+             (SELECT count(*)>0 AND (COALESCE(t.end_date<$4,false) OR bool_and(v.answered=v.total))
+                FROM class_recipients r JOIN class_members m ON m.id=r.member_id AND m.status='approved'
+                JOIN class_coverage v ON v.work_id=r.work_id
+                WHERE r.task_id=t.id AND ($3 IS NULL OR r.class_id=$3) AND v.total>0)))
         ORDER BY t.kind='fixed' DESC, (COALESCE(t.end_date<$4,false) OR EXISTS(SELECT FROM class_task_reports h WHERE h.task_id=t.id
             AND h.scope_id=COALESCE($3,t.id) AND h.revision=t.revision)) ASC NULLS FIRST,t.created_at DESC,t.id DESC")
-        .bind(owner).bind(q).bind(query.class_id).bind(today(&mut tx).await?).fetch_all(&mut *tx).await.map_err(AppError::internal)?;
+        .bind(owner).bind(q).bind(query.class_id).bind(day).bind(query.history).fetch_all(&mut *tx).await.map_err(AppError::internal)?;
     let total = ids.len() as i64;
     let mut items = Vec::new();
     for id in ids.into_iter().skip(offset as usize).take(limit as usize) {
-        items.push(summary(&mut tx, id, query.class_id).await?.0);
+        items.push(summary_for_day(&mut tx, id, query.class_id, day).await?.0);
     }
     Ok(ClassTasks { items, total })
 }

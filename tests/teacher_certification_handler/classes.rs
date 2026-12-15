@@ -785,6 +785,22 @@ async fn teaching_lifecycle(pool: PgPool) {
     assert_eq!(daily_info["work"]["status"], "today_completed");
     assert_eq!(daily_info["work"]["progress"]["covered"], 1);
     assert_eq!(daily_info["work"]["progress"]["total"], 2);
+    let history = student_read(
+        &state,
+        &learner,
+        &format!("{works}?history=true&page_size=1"),
+    )
+    .await;
+    assert_eq!(history["total"], 1, "{history}");
+    assert_eq!(history["items"][0]["status"], "expired");
+    let current = student_read(
+        &state,
+        &learner,
+        &format!("{works}?history=false&page_size=1"),
+    )
+    .await;
+    assert_eq!(current["total"], 1, "{current}");
+    assert_eq!(current["items"][0]["status"], "today_completed");
     assert!(next["question"].is_null());
     // Simulate a new learning day. The second day only includes the one remaining target.
     sqlx::query("UPDATE class_answers SET business_day=business_day-1 WHERE work_id=$1")
@@ -809,6 +825,45 @@ async fn teaching_lifecycle(pool: PgPool) {
     assert_eq!(report["task"]["completed"], 1, "{report}");
     assert_eq!(report["task"]["today"], 100.0);
     assert_eq!(report["task"]["average"], 100.0);
+    let (status, history) = get(
+        state.clone(),
+        &format!("{tasks}?history=true&page_size=1"),
+        Some(teacher.clone()),
+    )
+    .await;
+    assert_eq!(status, 200, "{history}");
+    assert_eq!(history["total"], 1, "{history}");
+    assert_eq!(history["items"][0]["id"], task_id);
+    assert_eq!(history["items"][0]["status"], "completed");
+    let scoped_history = format!("{tasks}?history=true&class_id={}", classes[1]);
+    let (status, scoped) = get(state.clone(), &scoped_history, Some(teacher.clone())).await;
+    assert_eq!(status, 200, "{scoped}");
+    assert_eq!(scoped["items"][0]["id"], task_id);
+    assert_eq!(
+        get(state.clone(), &scoped_history, Some(learner.clone()))
+            .await
+            .0,
+        403
+    );
+    assert_eq!(
+        get(
+            state.clone(),
+            &format!("{tasks}?history=true&class_id={}", Uuid::nil()),
+            Some(teacher.clone())
+        )
+        .await
+        .0,
+        404
+    );
+    let current = get(
+        state.clone(),
+        &format!("{tasks}?history=false&page_size=1"),
+        Some(teacher.clone()),
+    )
+    .await
+    .1;
+    assert_eq!(current["total"], 1, "{current}");
+    assert_ne!(current["items"][0]["id"], task_id);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM class_progress_sources")
             .fetch_one(&pool)
