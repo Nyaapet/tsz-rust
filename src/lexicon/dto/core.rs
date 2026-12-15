@@ -197,6 +197,22 @@ pub struct LiaisonBowl {
     )]
     #[schema(default = 0, minimum = -100, maximum = 100)]
     pub right_tip_pct: i8,
+    /// 左端点在锚点内的水平行程百分比，负值向左，正值向右。
+    #[serde(
+        default,
+        deserialize_with = "deserialize_liaison_offset",
+        skip_serializing_if = "liaison_adjustment_is_zero"
+    )]
+    #[schema(default = 0, minimum = -100, maximum = 100)]
+    pub left_tip_x_pct: i8,
+    /// 右端点在锚点内的水平行程百分比，负值向左，正值向右。
+    #[serde(
+        default,
+        deserialize_with = "deserialize_liaison_offset",
+        skip_serializing_if = "liaison_adjustment_is_zero"
+    )]
+    #[schema(default = 0, minimum = -100, maximum = 100)]
+    pub right_tip_x_pct: i8,
 }
 
 pub(crate) fn deserialize_liaison_bowl<'de, D: Deserializer<'de>>(
