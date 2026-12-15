@@ -89,7 +89,7 @@ pub async fn submit(
         let assessment =
             if let (Some(reviewer), Some(admission)) = (&state.translation_reviewer, admission) {
                 reviewer
-                    .assess(admission, work.id, &work.example, &work.answer)
+                    .assess(admission, &work.example, &work.answer)
                     .await
             } else {
                 None

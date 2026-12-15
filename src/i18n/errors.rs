@@ -2395,10 +2395,10 @@ fn details_for(
         )],
         ErrorCode::InvalidRequestBody => &[
             (
-                "模型或 API Key 配置无效，请检查后重试",
-                "模型或 API Key 配置无效，请检查后重试",
-                "模型或 API Key 設定無效，請檢查後重試",
-                "The model or API key configuration is invalid. Check it and try again.",
+                "所选模型不可用，请重新选择",
+                "所选模型不可用，请重新选择",
+                "所選模型無法使用，請重新選擇",
+                "The selected model is unavailable. Choose another model.",
             ),
             (
                 "ChatGPT 账号操作未完成，请检查账号状态或取消正在进行的登录后重试",
@@ -3233,12 +3233,6 @@ fn details_for(
             "Your first answer has already been recorded. Restore your progress from the server.",
         )],
         ErrorCode::ServiceUnavailable => &[
-            (
-                "OpenCode 连接暂时不可用，请稍后重试",
-                "OpenCode 连接暂时不可用，请稍后重试",
-                "OpenCode 連線暫時無法使用，請稍後重試",
-                "The OpenCode connection is temporarily unavailable. Try again later.",
-            ),
             (
                 "模型服务暂时不可用，请稍后重试",
                 "模型服务暂时不可用，请稍后重试",

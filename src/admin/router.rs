@@ -35,36 +35,12 @@ pub fn router(_state: AppState) -> Router<AppState> {
             axum::routing::delete(admin::chatgpt::logout),
         )
         .route(
-            "/opencode/probes",
-            get(admin::opencode_models::probe_report).post(admin::opencode_models::start_probes),
-        )
-        .route("/opencode/models", get(admin::opencode_models::models))
-        .route(
-            "/opencode/providers",
-            get(admin::opencode_models::key_providers),
+            "/ai-models/probes",
+            get(admin::ai_models::probe_report).post(admin::ai_models::start_probes),
         )
         .route(
-            "/opencode/connections",
-            get(admin::opencode_models::connected_providers),
-        )
-        .route(
-            "/opencode/providers/{provider_id}/connections/{connection_id}",
-            axum::routing::delete(admin::opencode_models::disconnect_connection),
-        )
-        .route(
-            "/opencode/providers/{provider_id}/connections/{connection_id}/activate",
-            post(admin::opencode_models::activate_connection),
-        )
-        .route("/opencode/keys", post(admin::opencode_models::connect_key))
-        .route(
-            "/opencode/model",
-            get(admin::opencode_models::current_model).put(admin::opencode_models::select_model),
-        )
-        .route("/opencode", get(admin::opencode::connection))
-        .route("/opencode/login", post(admin::opencode::login))
-        .route(
-            "/opencode/login/{attempt_id}",
-            get(admin::opencode::login_status).delete(admin::opencode::cancel_login),
+            "/ai-models/model",
+            get(admin::ai_models::current_model).put(admin::ai_models::select_model),
         )
         .route("/ai-ledger", get(admin::ai_ledger::list))
         .route("/ai-ledger/costs", get(admin::ai_ledger::costs))

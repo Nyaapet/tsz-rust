@@ -1,5 +1,4 @@
 //! Sentence translation uses the learning run for progress and settlement.
-mod go_decision;
 mod review;
 mod source;
 pub(crate) mod steps;

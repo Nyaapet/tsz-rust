@@ -31,7 +31,7 @@ ADMIN_TEMPLATE_TARGETS = frozenset({
     "admin_accounts_repository", "admin_accounts_reset_password_handler",
     "admin_accounts_status_handler", "admin_ai_ledger_handler",
     "admin_dashboard_handler", "admin_login_code_handler", "admin_login_handler",
-    "admin_logout_all_handler", "admin_opencode_handler", "admin_profile_handler",
+    "admin_logout_all_handler", "admin_ai_models_handler", "admin_profile_handler",
     "admin_refresh_handler", "admin_repository", "admin_seed_service",
     "admin_session_repository", "admin_session_reuse_detection",
     "admin_session_service", "admin_user_detail_handler", "admin_user_list_handler",
