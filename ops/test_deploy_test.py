@@ -17,7 +17,17 @@ from artifact_test_runtime import VerificationError, digest
 
 
 def plan_fixture(root):
-    args = fixture(root)
+    # Real subprocess, synthetic artifact. The Rust integration test owns the
+    # actual setting rules; here we exercise the controller's wire protocol.
+    args = fixture(root, binary=b"""#!/bin/sh
+test "$1" = deploy-check-config || exit 2
+case "$LEARNING_TRANSLATION_REVIEW_PROVIDER" in
+    opencode_go_decision) echo translation_review; exit 1 ;;
+    bad_output) echo "$DEEPSEEK_API_KEY"; exit 1 ;;
+    silent) exit 0 ;;
+esac
+echo ok
+""")
     receipt = {"status": "passed", "source": json.loads(args.manifest.read_text())["source"],
                "ci": json.loads(args.manifest.read_text())["ci"], "artifact_id": 101,
                "verification_attempt": 2, "artifact_sha256": digest(args.artifact),

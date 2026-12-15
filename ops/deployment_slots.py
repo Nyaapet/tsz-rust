@@ -165,16 +165,20 @@ def allow_legacy_worker_drain(run):
     run(["systemctl", "daemon-reload"])
 
 
-def provision(run, target):
-    # Keep the original unit for the initial transition and for slot 8383.
-    # Only modify its stopped instance, with an explicit owner gate and no
-    # forced kill while an already-started worker batch is draining.
-    atomic_text(override_file(target), (
+def override_content(target):
+    return (
         f"PORT={target.port}\n"
         "BIND_IP=127.0.0.1\n"
         "TSZ_WORKER_SLOT_FILE=/opt/tsz-rust/worker-slot\n"
         "DEPLOYMENT_SMOKE_ONLY=false\n"
-    ))
+    )
+
+
+def provision(run, target):
+    # Keep the original unit for the initial transition and for slot 8383.
+    # Only modify its stopped instance, with an explicit owner gate and no
+    # forced kill while an already-started worker batch is draining.
+    atomic_text(override_file(target), override_content(target))
     settings = f"EnvironmentFile={override_file(target)}\nTimeoutStopSec=infinity\n"
     if target == LEGACY:
         atomic_text(SYSTEMD / "tsz-rust.service.d/90-deployment-slot.conf", "[Service]\n" + settings)

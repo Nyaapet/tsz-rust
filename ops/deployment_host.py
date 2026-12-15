@@ -248,13 +248,19 @@ def configuration():
     for line in (ROOT / ".env").read_text().splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
             continue
-        if line.startswith("export "):
-            line = line[7:]
         key, separator, value = line.partition("=")
         require(separator and re.fullmatch(r"[A-Z][A-Z0-9_]*", key.strip()), "unsupported_environment_file")
-        tokens = shlex.split(value, comments=True, posix=True)
-        require(len(tokens) <= 1 and "$" not in value and "`" not in value, "unsupported_environment_expansion")
-        values[key.strip()] = tokens[0] if tokens else ""
+        # Restrict the input to forms shared by the candidate and systemd.
+        # A trailing "# note" is part of an EnvironmentFile value, not a comment.
+        value = value.strip()
+        require(not any(c in value for c in ("$", "`", "\\", "\x00")), "unsupported_environment_expansion")
+        if value.startswith(("'", '"')):
+            require(len(value) >= 2 and value.endswith(value[0]) and value[0] not in value[1:-1],
+                    "unsupported_environment_file")
+            value = value[1:-1]
+        else:
+            require(not re.search(r"""[\s'"]""", value), "unsupported_environment_file")
+        values[key.strip()] = value
     require(values.get("COOKIE_SECURE", "true") == "true", "cookie_secure_required")
     return values
 
@@ -314,7 +320,7 @@ def check_service_configuration(plan=None, *, slot=None):
     cfg = configuration()
     settings = [line.split('=', 1) for line in run([
         'systemctl', 'show', slot.unit, '-p', 'EnvironmentFiles', '-p', 'Environment',
-        '-p', 'WorkingDirectory', '-p', 'User', '-p', 'Group',
+        '-p', 'WorkingDirectory', '-p', 'User', '-p', 'Group', '-p', 'PassEnvironment', '-p', 'UnsetEnvironment',
     ]).decode().splitlines() if '=' in line]
     environment_files = ' '.join(value for key, value in settings if key == 'EnvironmentFiles')
     settings = dict(settings)
@@ -322,9 +328,17 @@ def check_service_configuration(plan=None, *, slot=None):
     managed_env = base_env + f' {slots.override_file(slot)} (ignore_errors=no)'
     require(environment_files in (base_env, managed_env)
             and settings.get('WorkingDirectory') == str(ROOT), 'unsupported_service_configuration')
-    overrides = dict(item.split('=', 1) for item in shlex.split(settings.get('Environment', '')) if '=' in item)
-    require(all(key not in overrides or overrides[key] == cfg.get(key, CONFIG_DEFAULTS.get(key, ''))
-                for key in CONFIG_KEYS), 'service_configuration_override')
+    if environment_files == managed_env:
+        override = slots.override_file(slot)
+        require(override.is_file() and not override.is_symlink()
+                and override.read_bytes() == slots.override_content(slot).encode(), "unsupported_slot_configuration")
+    # Reject settings absent from the candidate environment, including explicit
+    # empty values. Avoid maintaining a separate list of application settings.
+    require(not settings.get("PassEnvironment") and not settings.get("UnsetEnvironment"),
+            "service_configuration_override")
+    for assignment in shlex.split(settings.get("Environment", "")):
+        key, separator, value = assignment.partition("=")
+        require(separator and value == cfg.get(key, CONFIG_DEFAULTS.get(key)), "service_configuration_override")
     if plan is not None:
         if plan.get("overlap_from"):
             require(settings.get("User", "") in ("", "root") and settings.get("Group", "") in ("", "root"),
@@ -333,9 +347,11 @@ def check_service_configuration(plan=None, *, slot=None):
     return cfg
 
 
-def start_formal(plan):
+def start_formal(plan, *, restoring=False):
     slot = baseline_slot(plan)
     check_service_configuration(plan, slot=slot)
+    if not restoring:
+        check_preflight_snapshot(state(plan))
     run(['systemctl', 'start', slot.unit])
 
 
@@ -449,10 +465,56 @@ def stop_candidate(plan):
         (LOCK / "candidate_pid").unlink(missing_ok=True)
 
 
+def check_preflight_snapshot(value):
+    if "checked_env_sha256" in value:
+        require(sha(ROOT / ".env") == value["checked_env_sha256"], "deployment_configuration_changed")
+
+
 def process_environment(plan):
     cfg = configuration()
-    require(configuration_identity(cfg) == state(plan)["configuration_sha256"], "deployment_configuration_changed")
+    value = state(plan)
+    require(configuration_identity(cfg) == value["configuration_sha256"], "deployment_configuration_changed")
+    check_preflight_snapshot(value)
     return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), **cfg}
+
+
+def check_candidate_configuration(plan):
+    """Run the verified, still-uninstalled candidate before changing the live service."""
+    incoming = transaction(plan) / "incoming"
+    require(incoming.is_file() and not incoming.is_symlink() and sha(incoming) == plan["artifact_sha256"],
+            "uploaded_digest_mismatch")
+    before = sha(ROOT / ".env")
+    environment = process_environment(plan)
+    try:
+        result = subprocess.run(
+            [str(incoming), "deploy-check-config"], cwd=ROOT, env=environment,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=15, check=False, pass_fds=tuple(OPERATION_FDS),
+        )
+    except subprocess.TimeoutExpired:
+        raise HostError("candidate_config_check_timeout") from None
+    except OSError:
+        raise HostError("candidate_config_check_failed") from None
+    # Never relay arbitrary subprocess output to state, CI logs or receipts.
+    section = result.stdout.strip()
+    if result.returncode == 1 and section in (
+        b"config", b"translation_review", b"vocabulary_agent", b"handwriting", b"storage", b"speech"
+    ):
+        if section == b"config":
+            raise HostError("candidate_config_invalid")
+        raise HostError("candidate_config_" + section.decode("ascii") + "_invalid")
+    require(result.returncode == 0 and section == b"ok", "candidate_config_check_failed")
+    require(sha(ROOT / ".env") == before, "deployment_configuration_changed")
+    return before
+
+
+def begin_mutation(plan):
+    value = state(plan)
+    # A resumed slot handoff may have already installed the candidate.
+    if not value["mutation_started"]:
+        value["checked_env_sha256"] = check_candidate_configuration(plan)
+        value["mutation_started"] = True
+        atomic(state_path(plan), value)
 
 
 def start_candidate(plan):
@@ -700,7 +762,7 @@ def recover(plan, credentials):
         run([str(slot.binary), "deploy-undo-migrations", str(minimum), str(maximum)], environment=process_environment(plan), timeout=120)
         require(ledger() == original, "recovery_ledger_mismatch")
     manifests.restore_deployment(backup_dir=transaction(plan) / "backup", artifact=slot.binary, manifest_path=MANIFEST)
-    start_formal(plan)
+    start_formal(plan, restoring=True)
     wait_formal(plan["baseline"]["service"]["file_sha256"], slot=slot)
     auth_smoke(plan, "recovery", credentials)
     manifests.verify_manifest(MANIFEST, slot.binary)
@@ -717,8 +779,7 @@ def action(name, plan, credentials, milestone):
         backup(plan)
     elif name == "stop":
         baseline_matches(plan)
-        value["mutation_started"] = True
-        atomic(state_path(plan), value)
+        begin_mutation(plan)
         stop_controlled_slot(slot)
     elif name == "install":
         require(sha(transaction(plan) / "incoming") == plan["artifact_sha256"], "uploaded_digest_mismatch")
@@ -734,6 +795,7 @@ def action(name, plan, credentials, milestone):
                              for row in sorted(json.loads(run([str(slot.binary), "deploy-info"]).decode())["migrations"], key=lambda r: r["version"])
                              if row["direction"] == "up"], "candidate_migration_ledger_mismatch")
     elif name == "formal_start":
+        check_preflight_snapshot(value)
         stop_candidate(plan)
         start_formal(plan)
         wait_formal(plan["artifact_sha256"], milestone, slot=slot)
@@ -777,9 +839,7 @@ def assert_overlap_ledger(plan):
 def prepare_overlap(plan, old, target):
     baseline_matches(plan)
     assert_overlap_ledger(plan)
-    value = state(plan)
-    value["mutation_started"] = True
-    atomic(state_path(plan), value)
+    begin_mutation(plan)
     slots.ensure_owner(old)
     if old.port == slots.LEGACY.port:
         # The bridge binary already supports draining all worker batches. Apply
@@ -800,6 +860,7 @@ def prepare_overlap(plan, old, target):
         slots.provision(run, slots.SLOTS[target.port])
         check_service_configuration(plan, slot=target)
         value = state(plan)
+        check_preflight_snapshot(value)
         value["candidate_start_intent"] = True
         atomic(state_path(plan), value)
         run(["systemctl", "start", target.unit])

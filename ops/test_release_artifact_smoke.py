@@ -22,9 +22,9 @@ INFO = {"schema_version": 1, "migrations": [
 LEDGER = [{"version": 1, "checksum": "a" * 96, "success": True}]
 
 
-def fixture(root):
+def fixture(root, *, binary=b"synthetic test artifact"):
     artifact = root / "tsz-rust"
-    artifact.write_bytes(b"synthetic test artifact")
+    artifact.write_bytes(binary)
     manifest = root / "manifest.json"
     create_manifest(artifact=artifact, output=manifest, repository="LonelyFellas/tsz-rust",
                     git_ref="refs/heads/main", git_sha=SHA, git_tree=TREE,
