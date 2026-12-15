@@ -408,11 +408,25 @@ pub struct StudyQuery {
 
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in=Query)]
+pub struct ClassWorkQuery {
+    pub q: Option<String>,
+    #[param(minimum = 1)]
+    pub page: Option<u32>,
+    #[param(minimum = 1, maximum = 100)]
+    pub page_size: Option<u32>,
+    /// true: 已完成或已失效；false: 其他状态；省略时返回全部任务。
+    pub history: Option<bool>,
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in=Query)]
 pub struct TaskQuery {
     pub q: Option<String>,
     pub page: Option<u32>,
     pub page_size: Option<u32>,
     pub class_id: Option<Uuid>,
+    /// true: 已完成或已失效；false: 其他状态；省略时返回全部任务。
+    pub history: Option<bool>,
 }
 
 #[derive(Deserialize, IntoParams)]

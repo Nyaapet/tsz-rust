@@ -335,9 +335,16 @@ pub(super) async fn tasks(state: &AppState, owner: Uuid, query: TaskQuery) -> Re
         WHERE t.teacher_id=$1 AND strpos(lower(t.name),lower($2))>0
          AND ($3::uuid IS NULL OR EXISTS(SELECT FROM class_targets x WHERE x.task_id=t.id AND x.class_id=$3))
          AND EXISTS(SELECT FROM class_sources s WHERE s.task_id=t.id)
+         AND ($5::boolean IS NULL OR $5=COALESCE(
+             (SELECT (h.summary->>'status') IN ('completed','expired') FROM class_task_reports h
+                WHERE h.task_id=t.id AND h.scope_id=COALESCE($3,t.id) AND h.revision=t.revision),
+             (SELECT count(*)>0 AND (COALESCE(t.end_date<$4,false) OR bool_and(v.answered=v.total))
+                FROM class_recipients r JOIN class_members m ON m.id=r.member_id AND m.status='approved'
+                JOIN class_coverage v ON v.work_id=r.work_id
+                WHERE r.task_id=t.id AND ($3 IS NULL OR r.class_id=$3) AND v.total>0)))
         ORDER BY t.kind='fixed' DESC, (COALESCE(t.end_date<$4,false) OR EXISTS(SELECT FROM class_task_reports h WHERE h.task_id=t.id
             AND h.scope_id=COALESCE($3,t.id) AND h.revision=t.revision)) ASC NULLS FIRST,t.created_at DESC,t.id DESC")
-        .bind(owner).bind(q).bind(query.class_id).bind(today(&mut tx).await?).fetch_all(&mut *tx).await.map_err(AppError::internal)?;
+        .bind(owner).bind(q).bind(query.class_id).bind(today(&mut tx).await?).bind(query.history).fetch_all(&mut *tx).await.map_err(AppError::internal)?;
     let total = ids.len() as i64;
     let mut items = Vec::new();
     for id in ids.into_iter().skip(offset as usize).take(limit as usize) {

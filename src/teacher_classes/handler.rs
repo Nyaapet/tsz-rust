@@ -283,13 +283,13 @@ pub async fn publish(
     ))
 }
 
-#[utoipa::path(get,path="/api/v1/me/class-tasks",tag="teacher-classes",params(ClassSearch),
+#[utoipa::path(get,path="/api/v1/me/class-tasks",tag="teacher-classes",params(ClassWorkQuery),
 
  responses((status=200,body=ClassWorks),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
 pub async fn work(
     State(state): State<AppState>,
     auth: AuthUser,
-    ApiQuery(query): ApiQuery<ClassSearch>,
+    ApiQuery(query): ApiQuery<ClassWorkQuery>,
 ) -> Result<Json<ClassWorks>, AppError> {
     Ok(Json(super::practice::work(&state, &auth, query).await?))
 }

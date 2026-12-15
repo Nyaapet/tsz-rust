@@ -112,9 +112,16 @@ impl WorkView {
 
 pub(super) enum WorkScope<'a> {
     Mine,
+    Filtered {
+        ids: &'a [Uuid],
+        day: chrono::NaiveDate,
+    },
     One(Uuid),
     // The class view must sort by live status and progress before pagination.
-    Class { member: Uuid, ids: &'a [Uuid] },
+    Class {
+        member: Uuid,
+        ids: &'a [Uuid],
+    },
 }
 
 // Page before joining the coverage and source aggregates. No per-task round trips.
@@ -126,12 +133,16 @@ pub(super) async fn load(
     limit: i64,
     offset: i64,
 ) -> Result<Vec<ClassWork>> {
-    let (work, member, ids) = match scope {
-        WorkScope::Mine => (None, None, None),
-        WorkScope::One(id) => (Some(id), None, None),
-        WorkScope::Class { member, ids } => (None, Some(member), Some(ids)),
+    let (work, member, ids, day) = match scope {
+        WorkScope::Mine => (None, None, None, None),
+        WorkScope::Filtered { ids, day } => (None, None, Some(ids), Some(day)),
+        WorkScope::One(id) => (Some(id), None, None, None),
+        WorkScope::Class { member, ids } => (None, Some(member), Some(ids), None),
     };
-    let day = today(tx).await?;
+    let day = match day {
+        Some(day) => day,
+        None => today(tx).await?,
+    };
     let rows:Vec<WorkView>=sqlx::query_as("WITH page AS MATERIALIZED (
         SELECT w.* FROM class_works w JOIN class_tasks filter_task ON filter_task.id=w.task_id
         WHERE w.student_id=$1 AND ($2::uuid IS NULL OR w.id=$2) AND strpos(lower(filter_task.name),lower($5))>0
@@ -165,7 +176,7 @@ async fn view(tx: &mut Tx<'_>, user: Uuid, id: Uuid) -> Result<ClassWork> {
 pub(super) async fn work(
     state: &AppState,
     auth: &AuthUser,
-    query: ClassSearch,
+    query: ClassWorkQuery,
 ) -> Result<ClassWorks> {
     let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
     let settings = repository::learner(&mut tx, auth).await?;
@@ -183,7 +194,33 @@ pub(super) async fn work(
     .execute(&mut *tx)
     .await
     .map_err(AppError::internal)?;
-    let (term, limit, offset) = query.params()?;
+    let search = ClassSearch {
+        q: query.q,
+        page: query.page,
+        page_size: query.page_size,
+    };
+    let (term, limit, offset) = search.params()?;
+    if let Some(history) = query.history {
+        let day = today(&mut tx).await?;
+        let ids = task_ids_by_history(&mut tx, auth.subject, term, day, history).await?;
+        let total = ids.len() as i64;
+        let page: Vec<_> = ids
+            .into_iter()
+            .skip(offset as usize)
+            .take(limit as usize)
+            .collect();
+        let items = load(
+            &mut tx,
+            auth.subject,
+            WorkScope::Filtered { ids: &page, day },
+            "",
+            limit,
+            0,
+        )
+        .await?;
+        tx.commit().await.map_err(AppError::internal)?;
+        return Ok(ClassWorks { items, total });
+    }
     let total=sqlx::query_scalar("SELECT count(*) FROM class_works w JOIN class_tasks t ON t.id=w.task_id WHERE w.student_id=$1 AND strpos(lower(t.name),lower($2))>0
         AND (w.closed_progress IS NOT NULL OR EXISTS(SELECT FROM class_sources s WHERE s.task_id=w.task_id)
               OR EXISTS(SELECT FROM class_answers a WHERE a.work_id=w.id))")
@@ -191,6 +228,35 @@ pub(super) async fn work(
     let items = load(&mut tx, auth.subject, WorkScope::Mine, term, limit, offset).await?;
     tx.commit().await.map_err(AppError::internal)?;
     Ok(ClassWorks { items, total })
+}
+
+// Match the terminal cases and ordering in WorkView::project: closure wins;
+// otherwise a paused task is not historical even if its deadline has passed.
+async fn task_ids_by_history(
+    tx: &mut Tx<'_>,
+    student: Uuid,
+    term: &str,
+    day: chrono::NaiveDate,
+    history: bool,
+) -> Result<Vec<Uuid>> {
+    sqlx::query_scalar("SELECT w.id FROM class_works w JOIN class_tasks t ON t.id=w.task_id
+        WHERE w.student_id=$1 AND strpos(lower(t.name),lower($2))>0
+        AND (w.closed_progress IS NOT NULL OR EXISTS(SELECT FROM class_sources s WHERE s.task_id=w.task_id)
+             OR EXISTS(SELECT FROM class_answers a WHERE a.work_id=w.id))
+        AND $4 = (
+            w.closed_progress IS NOT NULL
+            OR NOT EXISTS(SELECT FROM class_recipients r JOIN class_members m ON m.id=r.member_id
+                WHERE r.work_id=w.id AND m.status='approved')
+            OR (EXISTS(SELECT FROM class_sources s WHERE s.task_id=w.task_id)
+                AND EXISTS(SELECT FROM teacher_profiles p JOIN users u ON u.id=p.user_id
+                    WHERE p.user_id=t.teacher_id AND p.verified AND u.status='active'
+                    AND NOT EXISTS(SELECT FROM account_deletion_requests d WHERE d.user_id=u.id
+                        AND d.status='pending' AND d.effective_at<=clock_timestamp()))
+                AND (COALESCE(t.end_date<$3,false) OR EXISTS(SELECT FROM class_coverage v
+                    WHERE v.work_id=w.id AND v.total>0 AND v.answered=v.total))))
+        ORDER BY w.created_at DESC,w.id DESC")
+        .bind(student).bind(term).bind(day).bind(history)
+        .fetch_all(&mut **tx).await.map_err(AppError::internal)
 }
 
 async fn candidate(tx: &mut Tx<'_>, work: Uuid, previous: Option<Uuid>) -> Result<Option<Goal>> {
