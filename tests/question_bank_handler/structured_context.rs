@@ -635,6 +635,61 @@ async fn review_cricket_list(pool: &PgPool) -> (Fixture, Value) {
 }
 
 #[sqlx::test]
+async fn retired_wordlist_expansion_never_calls_agent_or_stalls_structured_reviews(pool: PgPool) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tsz_rust::{
+        learning_tasks::question::structured::run_multiselect_review_once,
+        question_bank::worker::AgentConfig,
+    };
+    let (mut f, list) = review_cricket_list(&pool).await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let app = axum::Router::new().fallback(move || async move {
+        seen.fetch_add(1, Ordering::SeqCst);
+        StatusCode::SERVICE_UNAVAILABLE
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let agent = Arc::new(AgentConfig {
+        base_url: format!("http://{}", listener.local_addr().unwrap()),
+        outbound_token: "isolated-agent-token-with-32-characters".into(),
+        client: reqwest::Client::new(),
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    f.state.vocabulary_agent = Some(agent.clone());
+    f.state.multiselect_review_enabled = true;
+    structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        strict_multi_select(list),
+    )
+    .await;
+    // A pre-upgrade wordlist job shares the old version with live grammar jobs.
+    let rows=sqlx::query("INSERT INTO learning_source.multiselect_review_jobs(cache_key,publication_id,context,available_at)
+        SELECT $1,publication_id,jsonb_set(context,'{wordlist}','true'),available_at-interval '1 minute'
+        FROM learning_source.multiselect_review_jobs WHERE context->>'version'='context-review-v8'")
+        .bind(vec![9u8;32]).execute(&pool).await.unwrap();
+    assert_eq!(rows.rows_affected(), 1);
+    assert!(run_multiselect_review_once(&pool, &agent).await.unwrap());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let retired: bool = sqlx::query_scalar(
+        "SELECT NOT pending AND leased_until IS NULL AND result->'approved'='[]'::jsonb
+        FROM learning_source.multiselect_review_jobs WHERE cache_key=$1",
+    )
+    .bind(vec![9u8; 32])
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(retired);
+    assert!(run_multiselect_review_once(&pool, &agent).await.unwrap());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    server.abort();
+}
+
+#[sqlx::test]
 async fn background_multiselect_review_is_scoped_and_fail_closed(pool: PgPool) {
     use std::sync::{Arc, Mutex};
     use tsz_rust::{

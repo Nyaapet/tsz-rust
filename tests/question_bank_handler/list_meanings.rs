@@ -572,6 +572,24 @@ async fn identical_aliases_are_allowed_but_conflicting_readings_are_not(pool: Pg
     let path = "/api/v1/me/learning-plans/preview";
     let before = structured_request(&f, "POST", path, input.clone()).await;
     assert!(before["eligible_count"].as_i64().unwrap() > 0, "{before}");
+    // Ordering of translations can differ across spelling aliases of one reading.
+    for (key, words) in [
+        ("orange", ["橙子", "甜橙"]),
+        ("alternate2", ["甜橙", "橙子"]),
+    ] {
+        let changed=sqlx::query("UPDATE dictionary.entry_contents SET senses=jsonb_set(senses,'{0,translations}',$1) WHERE source_key=$2")
+            .bind(json!(words.map(|word|json!({"code":"zh","word":word})))).bind(key).execute(&pool).await.unwrap();
+        assert_eq!(changed.rows_affected(), 1);
+    }
+    let reordered = structured_request(&f, "POST", path, input.clone()).await;
+    assert!(
+        !reordered["choice"]["unavailable_items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["spelling"] == "bank"),
+        "{reordered}"
+    );
     sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator)
          SELECT id,'orange-other','orange','noun',$1,'ambiguous-fixture' FROM dictionary.datasets WHERE status='active'")
         .bind(json!([{"glosses":["a second independent interpretation"],"translations":[{"code":"zh","word":"橙子"}]}])).execute(&pool).await.unwrap();

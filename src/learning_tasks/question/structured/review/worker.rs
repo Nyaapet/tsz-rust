@@ -295,7 +295,12 @@ async fn process(
     agent: &AgentConfig,
     context: &Context,
 ) -> Result<Outcome, AppError> {
-    if context.version != VERSION && context.version != RANK_VERSION {
+    // Drain pre-upgrade wordlist expansion jobs without a paid call. The old
+    // version is still live for grammar frames, never for wordlist selections.
+    if !matches!(
+        (context.version.as_str(), context.wordlist),
+        (VERSION, false) | (RANK_VERSION, true)
+    ) {
         return Ok(Outcome::default());
     }
     let current: bool = sqlx::query_scalar(

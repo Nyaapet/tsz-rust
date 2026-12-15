@@ -410,7 +410,9 @@ impl Evidence {
         };
         matches.any(|r| {
             r.glosses != first.glosses
-                || r.translations != first.translations
+                || (r.translations != first.translations
+                    && r.translations.iter().collect::<HashSet<_>>()
+                        != first.translations.iter().collect::<HashSet<_>>())
                 || r.equivalents != first.equivalents
                 || r.tags != first.tags
                 || r.parents != first.parents
