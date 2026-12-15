@@ -283,9 +283,20 @@ async fn model_selection_is_forwarded_to_agent_and_reread(pool: PgPool) {
     let retired = json!({"source":"opencode","provider_id":"retired","model_id":"retired"});
     let target =
         json!({"source":"chatgpt","provider_id":"oaiapp_fixture","model_id":"fixture-model"});
-    for (selection, status, expected) in [
-        (&retired, StatusCode::UNPROCESSABLE_ENTITY, &original),
-        (&target, StatusCode::OK, &target),
+    for (body, status, error, expected) in [
+        (
+            retired.to_string(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some("invalid_request_body"),
+            &original,
+        ),
+        (
+            "{".to_owned(),
+            StatusCode::BAD_REQUEST,
+            Some("invalid_json"),
+            &original,
+        ),
+        (target.to_string(), StatusCode::OK, None, &target),
     ] {
         let response = tsz_rust::router(state.clone())
             .oneshot(
@@ -294,12 +305,22 @@ async fn model_selection_is_forwarded_to_agent_and_reread(pool: PgPool) {
                     .uri("/api/v1/admin/ai-models/model")
                     .header("authorization", format!("Bearer {token}"))
                     .header("content-type", "application/json")
-                    .body(Body::from(selection.to_string()))
+                    .body(Body::from(body))
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(response.status(), status);
+        if let Some(code) = error {
+            assert_eq!(
+                response.headers()["content-type"],
+                "application/problem+json"
+            );
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            let problem: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(problem["code"], code);
+            assert_eq!(problem["status"], status.as_u16());
+        }
         assert_eq!(
             &request(&state, Some(&token), Method::GET, "/model").await.2,
             expected

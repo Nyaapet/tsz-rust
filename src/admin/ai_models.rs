@@ -11,6 +11,7 @@ use utoipa::ToSchema;
 
 use crate::{
     admin::{AdminAuth, authorization::require_super_admin},
+    api::ApiJson,
     error::{AppError, ErrorCode},
     state::AppState,
 };
@@ -204,12 +205,26 @@ pub async fn current_model(
     selection(&state, None).await
 }
 
-#[utoipa::path(put, path="/api/v1/admin/ai-models/model", tag="admin", security(("bearer_auth"=[])), request_body=AiModelSelection,
-    responses((status=200,body=AiModelSelection),(status=400,description="模型不可用"),(status=401,description="会话失效"),(status=403,description="仅超管"),(status=503,description="Agent 不可用")))]
+#[utoipa::path(
+    put,
+    path = "/api/v1/admin/ai-models/model",
+    tag = "admin",
+    security(("bearer_auth" = [])),
+    request_body = AiModelSelection,
+    responses(
+        (status = 200, body = AiModelSelection),
+        (status = 400, description = "JSON 语法错误或模型不可用"),
+        (status = 401, description = "会话失效"),
+        (status = 403, description = "仅超管"),
+        (status = 413, description = "请求体过大"),
+        (status = 422, description = "模型来源或请求字段无效"),
+        (status = 503, description = "Agent 不可用"),
+    )
+)]
 pub async fn select_model(
     State(state): State<AppState>,
     auth: AdminAuth,
-    Json(body): Json<AiModelSelection>,
+    ApiJson(body): ApiJson<AiModelSelection>,
 ) -> Result<Response, AppError> {
     require_super_admin(&state, &auth).await?;
     selection(&state, Some(body)).await
