@@ -195,6 +195,28 @@ async fn rejects_invalid_chat_before_contacting_agent(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn studio_model_options_must_be_json_strings(pool: PgPool) {
+    let actor = admin(&pool, EDIT).await;
+    let state = AppState::for_test(pool);
+    for path in ["/studio/chat", "/studio/estimate"] {
+        for (field, value) in [
+            ("model", json!({"deepseek-v4-pro":null})),
+            ("reasoning_effort", json!({"max":null})),
+            ("model", json!(0)),
+            ("reasoning_effort", json!(true)),
+        ] {
+            let mut body = question();
+            body[field] = value;
+            assert_eq!(
+                call(&state, Some(actor), "POST", path, body).await.0,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{path} {field}"
+            );
+        }
+    }
+}
+
+#[sqlx::test]
 async fn chat_forwards_only_the_signed_in_actor_and_streams_before_completion(pool: PgPool) {
     let owner = admin(&pool, EDIT).await;
     let mut chat = question();

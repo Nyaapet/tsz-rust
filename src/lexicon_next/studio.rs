@@ -216,6 +216,17 @@ enum NextStudioReasoningEffort {
     Max,
 }
 
+// Serde unit enums also accept externally tagged objects. The two optional
+// model controls must be strings when present, before any paid dispatch.
+fn model_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    T::deserialize(serde::de::value::StringDeserializer::<D::Error>::new(value)).map(Some)
+}
+
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NextStudioChatInput {
@@ -261,7 +272,7 @@ pub(crate) struct NextStudioChatInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
+        deserialize_with = "model_option"
     )]
     #[schema(nullable = false)]
     model: Option<NextStudioModel>,
@@ -269,7 +280,7 @@ pub(crate) struct NextStudioChatInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
+        deserialize_with = "model_option"
     )]
     #[schema(nullable = false)]
     reasoning_effort: Option<NextStudioReasoningEffort>,
