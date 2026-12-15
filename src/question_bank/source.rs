@@ -419,9 +419,15 @@ pub async fn synonym_refs(
     AppError,
 > {
     let publications = published::read_learning_in(tx, &[entry]).await?;
+    published_synonyms(publications.get(&entry))
+}
+
+pub(super) fn published_synonyms(
+    publication: Option<&published::CurrentPublication>,
+) -> Result<(HashSet<Uuid>, HashSet<String>), AppError> {
     let mut ids = std::collections::HashSet::new();
     let mut words = std::collections::HashSet::new();
-    if let Some(p) = publications.get(&entry) {
+    if let Some(p) = publication {
         let content = p.content_v3()?;
         for relation in content
             .meanings

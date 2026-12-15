@@ -225,17 +225,87 @@ fn example<'a>(
         .map(String::as_str)
 }
 
+#[derive(Serialize)]
+struct RankRequest<'a> {
+    #[serde(flatten)]
+    prompt: &'a Prompt<'a>,
+    level: &'a str,
+    direction: &'static str,
+    candidates: Vec<PromptCandidate<'a>>,
+}
+
+async fn rank_shortlist(
+    pool: &PgPool,
+    agent: &AgentConfig,
+    context: &Context,
+    rank: &RankInput,
+    prompt: &Prompt<'_>,
+) -> Result<Outcome, AppError> {
+    use crate::question_bank::source;
+    let mut ids: Vec<_> = rank.candidates.iter().map(|r| r.source.entry_id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if !(2..=12).contains(&ids.len())
+        || ids.len() != rank.candidates.len()
+        || ids.contains(&context.entry_id)
+        || !context.wordlist
+    {
+        return Err(invalid_review());
+    }
+    let mut tx = pool.begin().await.map_err(AppError::internal)?;
+    let rows = source::candidates(&mut tx, &ids, &context.level, &context.profile).await?;
+    let mut candidates = Vec::with_capacity(ids.len());
+    for (i, reference) in rank.candidates.iter().enumerate() {
+        let Some(row) = rows.iter().find(|row| {
+            row.teaching_eligible
+                && row.source == reference.source
+                && row.content_fingerprint == reference.fingerprint
+        }) else {
+            return Ok(Outcome::default());
+        };
+        candidates.push(PromptCandidate {
+            id: format!("C{:02}", i + 1),
+            word: &row.spelling,
+            definition: &row.definition,
+            example: None,
+        });
+    }
+    tx.commit().await.map_err(AppError::internal)?;
+    let mut request = RankRequest {
+        prompt,
+        level: &context.level,
+        direction: if rank.reverse { "zh_to_en" } else { "en_to_zh" },
+        candidates,
+    };
+    let first: RankOrder = call(agent, "rank", &request).await?;
+    if !first.valid(ids.len()) {
+        return Err(invalid_review());
+    }
+    request.candidates.reverse();
+    let second: RankOrder = call(agent, "rank", &request).await?;
+    let ranking = RankOrder::consensus(first, second, ids.len()).ok_or_else(invalid_review)?;
+    Ok(Outcome {
+        ranking: Some(ranking),
+        ..Outcome::default()
+    })
+}
+
 async fn process(
     pool: &PgPool,
     agent: &AgentConfig,
     context: &Context,
 ) -> Result<Outcome, AppError> {
-    if context.version != VERSION {
+    // Drain pre-upgrade wordlist expansion jobs without a paid call. The old
+    // version is still live for grammar frames, never for wordlist selections.
+    if !matches!(
+        (context.version.as_str(), context.wordlist),
+        (VERSION, false) | (RANK_VERSION, true)
+    ) {
         return Ok(Outcome::default());
     }
     let current: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM learning_source.next_entries
-         WHERE id=$1 AND current_publication_id=$2 AND wordlist_archive_generation=$3)",
+         WHERE id=$1 AND current_publication_id=$2 AND wordlist_archive_generation=$3 AND teaching_eligible)",
     )
     .bind(context.entry_id)
     .bind(context.publication_id)
@@ -276,6 +346,10 @@ async fn process(
         other_meanings: &context.other_meanings,
     };
 
+    if context.version == RANK_VERSION {
+        let rank = context.ranking.as_ref().ok_or_else(invalid_review)?;
+        return rank_shortlist(pool, agent, context, rank, &prompt).await;
+    }
     let expansion: Expansion = call(agent, "expand", &prompt).await?;
     let terms = expansion.terms(&prompt.positives)?;
     let mut tx = pool.begin().await.map_err(AppError::internal)?;
@@ -314,6 +388,7 @@ async fn process(
     let first: Review = call(agent, "review", &request).await?;
     let Some(first) = first.approved(&prompt.positives, &request.candidates)? else {
         return Ok(Outcome {
+            ranking: None,
             paused: true,
             approved: vec![],
         });
@@ -325,6 +400,7 @@ async fn process(
     let second: Review = call(agent, "review", &request).await?;
     let Some(second) = second.approved(&prompt.positives, &request.candidates)? else {
         return Ok(Outcome {
+            ranking: None,
             paused: true,
             approved: vec![],
         });
@@ -343,6 +419,7 @@ async fn process(
         .collect();
     Ok(Outcome {
         paused: false,
+        ranking: None,
         approved,
     })
 }
@@ -354,7 +431,7 @@ pub async fn run_once(pool: &PgPool, agent: &AgentConfig) -> Result<bool, AppErr
         "WITH next AS (
             SELECT j.cache_key FROM learning_source.multiselect_review_jobs j
             WHERE j.pending AND j.attempts<$2 AND j.available_at<=statement_timestamp()
-              AND j.context->>'version'=$3
+              AND j.context->>'version' IN ($3,$4)
               AND (j.leased_until IS NULL OR j.leased_until<=statement_timestamp())
             ORDER BY j.available_at, j.cache_key LIMIT 1 FOR UPDATE OF j SKIP LOCKED
          )
@@ -369,6 +446,7 @@ pub async fn run_once(pool: &PgPool, agent: &AgentConfig) -> Result<bool, AppErr
     .bind(Uuid::now_v7())
     .bind(MAX_ATTEMPTS)
     .bind(VERSION)
+    .bind(RANK_VERSION)
     .fetch_optional(pool)
     .await
     .map_err(AppError::internal)?

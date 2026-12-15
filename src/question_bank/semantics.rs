@@ -29,7 +29,7 @@ pub(crate) struct DictionarySenseId {
     pub(crate) source_key: String,
     index: usize,
 }
-#[derive(sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 struct Record {
     dataset_id: i64,
     source_key: String,
@@ -39,7 +39,7 @@ struct Record {
     sense_topics: Option<Json<Vec<SenseTopics>>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct SenseTopics {
     glosses: HashSet<String>,
     topics: HashSet<String>,
@@ -311,6 +311,42 @@ impl Evidence {
             .fetch_all(&mut **tx)
             .await
             .map_err(AppError::internal)?;
+        Ok(Self::parse_records(&keys, records))
+    }
+
+    // Load each spelling once per publication page. Group only records for that
+    // exact alias set: another candidate cannot fill a missing reading.
+    pub(super) async fn load_groups(
+        tx: &mut Tx<'_>,
+        groups: HashSet<Vec<String>>,
+    ) -> Result<HashMap<Vec<String>, Self>, AppError> {
+        if groups.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut keys: Vec<_> = groups.iter().flatten().map(|s| key_v1(s)).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let records: Vec<Record> = sqlx::query_as(include_str!("evidence.sql"))
+            .bind(&keys)
+            .bind(true)
+            .bind(true)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(AppError::internal)?;
+        let mut result = HashMap::new();
+        for spellings in groups {
+            let aliases: Vec<_> = spellings.iter().map(|s| key_v1(s)).collect();
+            let own = records
+                .iter()
+                .filter(|r| aliases.contains(&r.normalized_term))
+                .cloned()
+                .collect();
+            result.insert(spellings, Self::parse_records(&aliases, own));
+        }
+        Ok(result)
+    }
+
+    fn parse_records(keys: &[String], records: Vec<Record>) -> Self {
         let represented: HashSet<_> = records.iter().map(|r| r.normalized_term.clone()).collect();
         let complete = !keys.is_empty()
             && keys.iter().all(|k| represented.contains(k))
@@ -346,7 +382,7 @@ impl Evidence {
                 }
             }
         }
-        Ok(Self::from_senses(complete, senses))
+        Self::from_senses(complete, senses)
     }
     pub fn context(&self, target: &QuestionCandidate) -> Option<Context> {
         self.sense_context(target, &[])
@@ -362,6 +398,27 @@ impl Evidence {
         self.context(target).or_else(|| {
             self.explicit_sense(target, equivalents)?;
             self.sense_context(target, equivalents)
+        })
+    }
+
+    /// Identical copies of a reading under spelling aliases are one meaning.
+    /// Conflicting glosses or relations for a shared translation are ambiguous.
+    pub(super) fn ambiguous_choice(&self, row: &QuestionCandidate, terms: &[String]) -> bool {
+        let mut matches = self.translation_matches(row, terms);
+        let Some(first) = matches.next() else {
+            return false;
+        };
+        matches.any(|r| {
+            r.glosses != first.glosses
+                || (r.translations != first.translations
+                    && r.translations.iter().collect::<HashSet<_>>()
+                        != first.translations.iter().collect::<HashSet<_>>())
+                || r.equivalents != first.equivalents
+                || r.tags != first.tags
+                || r.parents != first.parents
+                || r.children != first.children
+                || r.antonyms != first.antonyms
+                || r.coordinates != first.coordinates
         })
     }
 

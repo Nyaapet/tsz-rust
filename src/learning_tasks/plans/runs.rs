@@ -15,6 +15,7 @@ pub async fn start(
     auth: &AuthUser,
     id: Uuid,
     input: StartLearningRun,
+    ranking_enabled: bool,
 ) -> Result<LearningRun, AppError> {
     let h = hash(&(id, &input))?;
     let mut receipt = begin(pool, auth, &[]).await?;
@@ -255,6 +256,7 @@ pub async fn start(
                 run_id,
                 &c.settings_snapshot,
                 t.question_type.as_deref() == Some(choice_learning::CHOICE),
+                ranking_enabled,
             )
             .await?;
         }

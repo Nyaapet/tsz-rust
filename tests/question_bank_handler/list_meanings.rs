@@ -309,24 +309,33 @@ async fn single_and_multi_recompute_content_but_reloading_does_not(pool: PgPool)
 }
 
 #[sqlx::test]
-async fn only_queue_wordlist_suggestions_on_verified_shortage(pool: PgPool) {
+async fn rank_only_checked_supplements_without_blocking_preview(pool: PgPool) {
     let (mut f, _, ids, mut body) = example(&pool).await;
-    let app=axum::Router::new()
-        .route("/v2/learning/multiselect/expand",axum::routing::post(|axum::Json(body):axum::Json<Value>|async move{
-            assert_eq!(body["scope"],"wordlist");
-            assert_eq!(body["word"],"bank");
-            assert_eq!(body["positives"][0]["definition"],"银行");
-            assert!(body["other_meanings"].as_array().unwrap().contains(&json!("储备")));
-            axum::Json(json!({"queries":[{"positive_id":"P01","terms":[{"en":"apple","zh":"苹果"},{"en":"banana","zh":"香蕉"},{"en":"not_a_publication","zh":"虚构建议"}]}]}))
-        }))
-        .route("/v2/learning/multiselect/review",axum::routing::post(|axum::Json(body):axum::Json<Value>|async move{
-            assert_eq!(body["scope"],"wordlist");
-            let reviews:Vec<_>=body["candidates"].as_array().unwrap().iter().map(|o|{
-                assert_ne!(o["definition"],"虚构建议");
-                json!({"id":o["id"],"verdict":"eligible","checks":[{"positive_id":"P01","verdict":"distinct"}]})
-            }).collect();
-            axum::Json(json!({"pause":false,"reviews":reviews}))
-        }));
+    let app = axum::Router::new().route(
+        "/v2/learning/multiselect/rank",
+        axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+            assert_eq!(body["scope"], "wordlist");
+            assert_eq!(body["word"], "bank");
+            assert_eq!(body["level"], "A1");
+            assert_eq!(body["direction"], "en_to_zh");
+            assert_eq!(body["positives"][0]["definition"], "银行");
+            assert!(
+                body["other_meanings"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("储备"))
+            );
+            let options = body["candidates"].as_array().unwrap();
+            let mut labels: Vec<_> = options
+                .iter()
+                .map(|c| c["definition"].as_str().unwrap())
+                .collect();
+            labels.sort();
+            assert_eq!(labels, ["橙子", "番茄"]);
+            assert!(!body.to_string().contains("entry_id"));
+            axum::Json(json!({"ordered_ids":["C02","C01"],"suitable_count":1}))
+        }),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -335,20 +344,13 @@ async fn only_queue_wordlist_suggestions_on_verified_shortage(pool: PgPool) {
         outbound_token: "isolated-agent-token-with-32-characters".into(),
         client: reqwest::Client::new(),
     });
-    f.state.vocabulary_agent = Some(agent.clone());
-    f.state.multiselect_review_enabled = true;
     body["items"][0]["meaning_selection"]["definition_ids"] = json!([ids[0]]);
     let (code, list) = call(&f, "POST", "/api/v1/me/wordlists", body).await;
     assert_eq!(code, 200, "{list}");
     let spec = json!({"task_type":"longterm","wordlist_ids":[list["id"]],"question_type":"choice_en_to_zh","choice_policy":"strict_tiered_v1"});
-    let preview = structured_request(
-        &f,
-        "POST",
-        "/api/v1/me/learning-plans/preview",
-        spec.clone(),
-    )
-    .await;
-    assert!(preview["eligible_count"].as_i64().unwrap() > 0);
+    let path = "/api/v1/me/learning-plans/preview";
+    let plain = structured_request(&f, "POST", path, spec.clone()).await;
+    assert!(plain["can_create"] == true, "{plain}");
     let query =
         "SELECT context FROM learning_source.multiselect_review_jobs WHERE context->>'word'='bank'";
     assert!(
@@ -358,53 +360,30 @@ async fn only_queue_wordlist_suggestions_on_verified_shortage(pool: PgPool) {
             .unwrap()
             .is_empty()
     );
-    // Both outsiders lose their semantic evidence; no unverified substitution.
-    sqlx::query(
-        "DELETE FROM dictionary.entry_contents WHERE normalized_term=ANY(ARRAY['tomato','orange'])",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    f.state.vocabulary_agent = Some(agent.clone());
+    f.state.multiselect_review_enabled = true;
     for _ in 0..2 {
-        structured_request(
-            &f,
-            "POST",
-            "/api/v1/me/learning-plans/preview",
-            spec.clone(),
-        )
-        .await;
+        let ready = structured_request(&f, "POST", path, spec.clone()).await;
+        assert_eq!(ready["preview_fingerprint"], plain["preview_fingerprint"]);
     }
     let jobs = sqlx::query_scalar::<_, Value>(query)
         .fetch_all(&pool)
         .await
         .unwrap();
     assert_eq!(jobs.len(), 1);
-    sqlx::query("UPDATE learning_source.multiselect_review_jobs SET attempts=3,available_at=clock_timestamp()+interval '1 hour' WHERE context->>'word'='bank'").execute(&pool).await.unwrap();
-    let cooling = structured_request(
-        &f,
-        "POST",
-        "/api/v1/me/learning-plans/preview",
-        spec.clone(),
-    )
-    .await;
-    assert!(
-        cooling["choice"]["unavailable_items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|r| r["reason"] != "preparing_distractors")
-    );
-    sqlx::query("UPDATE learning_source.multiselect_review_jobs SET available_at=clock_timestamp() WHERE context->>'word'='bank'").execute(&pool).await.unwrap();
-    structured_request(
-        &f,
-        "POST",
-        "/api/v1/me/learning-plans/preview",
-        spec.clone(),
-    )
-    .await;
     assert_eq!(jobs[0]["positives"].as_array().unwrap().len(), 1);
     assert!(!jobs[0].to_string().contains(list["id"].as_str().unwrap()));
     assert!(!jobs[0].to_string().contains("private"));
+    sqlx::query("UPDATE learning_source.multiselect_review_jobs SET attempts=3,available_at=clock_timestamp()+interval '1 hour'").execute(&pool).await.unwrap();
+    let cooling = structured_request(&f, "POST", path, spec.clone()).await;
+    assert_eq!(cooling["preview_fingerprint"], plain["preview_fingerprint"]);
+    sqlx::query(
+        "UPDATE learning_source.multiselect_review_jobs SET available_at=clock_timestamp()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    structured_request(&f, "POST", path, spec.clone()).await;
     assert!(
         tsz_rust::learning_tasks::question::structured::run_multiselect_review_once(&pool, &agent)
             .await
@@ -412,9 +391,70 @@ async fn only_queue_wordlist_suggestions_on_verified_shortage(pool: PgPool) {
     );
     server.abort();
     let outcome:Value=sqlx::query_scalar("SELECT result FROM learning_source.multiselect_review_jobs WHERE NOT pending AND context->>'word'='bank'").fetch_one(&pool).await.unwrap();
-    assert_eq!(outcome["approved"].as_array().unwrap().len(), 2);
-    // Recommending two entries already in the list cannot conjure a third option.
-    let after = structured_request(&f, "POST", "/api/v1/me/learning-plans/preview", spec).await;
+    assert_eq!(outcome["ranking"]["ordered_ids"], json!(["C02", "C01"]));
+    assert_eq!(outcome["ranking"]["suitable_count"], 1);
+    assert_eq!(outcome["approved"], json!([]));
+    let ranked = structured_request(&f, "POST", path, spec.clone()).await;
+    assert_eq!(ranked["preview_fingerprint"], plain["preview_fingerprint"]);
+    let (_, page) = practice(&f, &list["id"], "choice_en_to_zh").await;
+    let labels: Vec<_> = page["items"][0]["meaning_choice"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["definition"].as_str().unwrap())
+        .collect();
+    for expected in ["苹果", "香蕉", "银行"] {
+        assert!(labels.contains(&expected), "{labels:?}");
+    }
+    sqlx::query(
+        "DELETE FROM dictionary.entry_contents WHERE normalized_term=ANY(ARRAY['tomato','orange'])",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let after = structured_request(&f, "POST", path, spec).await;
+    assert_eq!(after["eligible_count"], 0);
+    assert_eq!(
+        sqlx::query_scalar::<_, Value>(query)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[sqlx::test]
+async fn verified_recall_can_reach_a_publication_past_the_first_page(pool: PgPool) {
+    let (f, _, ids, mut body) = example(&pool).await;
+    wordlists_support::next::set_archived(&pool, f.entries[2], true).await;
+    wordlists_support::next::set_archived(&pool, f.entries[3], true).await;
+    for i in 0..64 {
+        published_entry_in(&f.state, &format!("sample{i}"), &["无证据"], None, |_| {}).await;
+    }
+    let melon = published_entry_in(&f.state, "melon", &["甜瓜"], None, |_| {}).await;
+    sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator)
+         SELECT id,'melon','melon','noun',$1,'late-source' FROM dictionary.datasets WHERE status='active'")
+        .bind(json!([{"glosses":["a sweet fruit"],"translations":[{"code":"zh","word":"甜瓜"}]}])).execute(&pool).await.unwrap();
+    body["items"][0]["meaning_selection"]["definition_ids"] = json!([ids[0]]);
+    let list = structured_request(&f, "POST", "/api/v1/me/wordlists", body).await;
+    let (_, page) = practice(&f, &list["id"], "choice_en_to_zh").await;
+    let q = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["meaning_choice"]["spelling"] == "bank")
+        .unwrap();
+    let mut labels: Vec<_> = q["meaning_choice"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["definition"].as_str().unwrap())
+        .collect();
+    labels.sort_unstable();
+    assert_eq!(labels, ["甜瓜", "苹果", "银行", "香蕉"]);
+    wordlists_support::next::set_archived(&pool, melon, true).await;
+    let after=structured_request(&f,"POST","/api/v1/me/learning-plans/preview",json!({"task_type":"longterm","wordlist_ids":[list["id"]],"question_type":"choice_en_to_zh","choice_policy":"strict_tiered_v1"})).await;
     assert_eq!(after["eligible_count"], 0);
 }
 
@@ -448,7 +488,7 @@ async fn migration_preserves_existing_rows_and_refuses_to_lose_a_selection(pool:
 }
 
 #[sqlx::test]
-async fn partially_available_preview_can_create_with_pending_recall(pool: PgPool) {
+async fn partial_plan_still_works_when_a_target_lacks_safe_candidates(pool: PgPool) {
     let mut f = fixture(&pool).await;
     f.state.vocabulary_agent = Some(std::sync::Arc::new(
         tsz_rust::question_bank::worker::AgentConfig {
@@ -486,7 +526,7 @@ async fn partially_available_preview_can_create_with_pending_recall(pool: PgPool
     )
     .await;
     assert_eq!(
-        preview["choice"]["unavailable_items"][0]["reason"], "preparing_distractors",
+        preview["choice"]["unavailable_items"][0]["reason"], "insufficient_distractors",
         "{preview}"
     );
     assert!(preview["can_create"] == true, "{preview}");
@@ -520,4 +560,88 @@ async fn matching_wordlists_are_independent_of_click_order(pool: PgPool) {
             structured_request(&f, "POST", "/api/v1/me/learning-plans/preview", spec).await;
         assert_eq!(preview["eligible_count"], count, "{preview}");
     }
+}
+
+#[sqlx::test]
+async fn identical_aliases_are_allowed_but_conflicting_readings_are_not(pool: PgPool) {
+    let (f, _, ids, mut body) = example(&pool).await;
+    body["items"][0]["meaning_selection"]["definition_ids"] = json!([ids[0]]);
+    let list = structured_request(&f, "POST", "/api/v1/me/wordlists", body).await;
+    wordlists_support::next::set_archived(&pool, f.entries[3], true).await;
+    let input = json!({"task_type":"longterm","wordlist_ids":[list["id"]],"question_type":"choice_en_to_zh","choice_policy":"strict_tiered_v1"});
+    let path = "/api/v1/me/learning-plans/preview";
+    let before = structured_request(&f, "POST", path, input.clone()).await;
+    assert!(before["eligible_count"].as_i64().unwrap() > 0, "{before}");
+    // Ordering of translations can differ across spelling aliases of one reading.
+    for (key, words) in [
+        ("orange", ["橙子", "甜橙"]),
+        ("alternate2", ["甜橙", "橙子"]),
+    ] {
+        let changed=sqlx::query("UPDATE dictionary.entry_contents SET senses=jsonb_set(senses,'{0,translations}',$1) WHERE source_key=$2")
+            .bind(json!(words.map(|word|json!({"code":"zh","word":word})))).bind(key).execute(&pool).await.unwrap();
+        assert_eq!(changed.rows_affected(), 1);
+    }
+    let reordered = structured_request(&f, "POST", path, input.clone()).await;
+    assert!(
+        !reordered["choice"]["unavailable_items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["spelling"] == "bank"),
+        "{reordered}"
+    );
+    sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator)
+         SELECT id,'orange-other','orange','noun',$1,'ambiguous-fixture' FROM dictionary.datasets WHERE status='active'")
+        .bind(json!([{"glosses":["a second independent interpretation"],"translations":[{"code":"zh","word":"橙子"}]}])).execute(&pool).await.unwrap();
+    let after = structured_request(&f, "POST", path, input).await;
+    assert!(
+        after["choice"]["unavailable_items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["spelling"] == "bank" && i["reason"] == "insufficient_distractors"),
+        "{after}"
+    );
+}
+
+#[sqlx::test]
+async fn compatible_local_combination_can_require_more_than_twelve_entries(pool: PgPool) {
+    let (f, _, ids, mut body) = example(&pool).await;
+    body["items"][0]["meaning_selection"]["definition_ids"] = json!([ids[0]]);
+    body["items"].as_array_mut().unwrap().truncate(1);
+    for i in 0..14 {
+        let word = format!("fixture{i}");
+        let label = if i < 12 {
+            "衣物"
+        } else if i == 12 {
+            "海边的灯塔"
+        } else {
+            "从山上落下的瀑布"
+        };
+        let entry = published_entry_in(&f.state, &word, &[label], None, |_| {}).await;
+        sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator) SELECT id,$1,$1,'noun',$2,'test' FROM dictionary.datasets WHERE status='active'")
+            .bind(word).bind(json!([{"glosses":[format!("distinct{i}")],"translations":[{"code":"zh","word":label}]}])).execute(&pool).await.unwrap();
+        body["items"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"entry_id":entry,"private_note":""}));
+    }
+    let list = structured_request(&f, "POST", "/api/v1/me/wordlists", body).await;
+    let (_, page) = practice(&f, &list["id"], "choice_en_to_zh").await;
+    let q = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["meaning_choice"]["spelling"] == "bank")
+        .unwrap();
+    let labels: std::collections::HashSet<_> = q["meaning_choice"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["definition"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        labels,
+        std::collections::HashSet::from(["银行", "衣物", "海边的灯塔", "从山上落下的瀑布"])
+    );
 }

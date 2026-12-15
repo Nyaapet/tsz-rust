@@ -859,6 +859,7 @@ pub(super) async fn multi_select(
                     review::Outcome {
                         paused: false,
                         approved: current,
+                        ranking: None,
                     },
                 ));
             }

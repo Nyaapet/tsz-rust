@@ -218,6 +218,8 @@ impl QuestionHandle<'_> {
                 lists: &lists,
                 invitation_rewards_enabled: self.state.invitation_reward_amount.is_some(),
                 memory_enabled: false,
+                ranking_enabled: self.state.multiselect_review_enabled
+                    && self.state.vocabulary_agent.is_some(),
             };
             let digest = hash(&progress.requests)?;
             settlement::record(

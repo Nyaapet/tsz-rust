@@ -151,13 +151,16 @@ pub async fn retry(
     row: &RunRow,
     q: &QuestionRow,
     remaining: usize,
+    ranking_enabled: bool,
 ) -> Result<bool, AppError> {
     if remaining < 3 || row.target_count >= 30 {
         return Ok(false);
     }
     let mut answer: super::question::AnswerSnapshot =
         serde_json::from_value(q.answer_snapshot.clone()).map_err(AppError::internal)?;
-    if !crate::question_bank::list_choices::refresh_retry(tx, q, row, &mut answer).await? {
+    if !crate::question_bank::list_choices::refresh_retry(tx, q, row, &mut answer, ranking_enabled)
+        .await?
+    {
         return Ok(false);
     }
     // Grading an existing question can use historical sources. Appending a copy

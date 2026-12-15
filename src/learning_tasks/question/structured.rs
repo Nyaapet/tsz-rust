@@ -4,7 +4,7 @@ mod contrast;
 mod review;
 mod review_evidence;
 mod selection;
-pub(crate) use review::{WordlistQueue, wordlist_suggestions};
+pub(crate) use review::WordlistQueue;
 pub(crate) use selection::curated;
 pub(crate) use selection::english_glosses;
 
