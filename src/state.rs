@@ -17,7 +17,6 @@ use axum::extract::FromRef;
 #[derive(Clone)]
 pub struct AppState {
     pub interface_languages: crate::i18n::InterfaceLanguages,
-    pub opencode: Option<Arc<crate::admin::opencode::OpenCodeConfig>>,
     pub(crate) lexicon_probe: Arc<crate::lexicon_next::generation::CapabilityProbe>,
     pub vocabulary_agent: Option<Arc<crate::question_bank::worker::AgentConfig>>,
     pub multiselect_review_enabled: bool,
@@ -53,32 +52,6 @@ pub struct AppState {
 }
 
 impl AppState {
-    #[doc(hidden)]
-    pub fn with_go_translation_reviewer_for_test(mut self, endpoint: &str) -> Self {
-        self.translation_reviewer = Some(Arc::new(
-            crate::learning_tasks::translation::Reviewer::new_go_decision(
-                endpoint,
-                "gemini-decision-1".into(),
-                "go-decision-fixture-token".into(),
-            )
-            .expect("valid test Go Decision reviewer"),
-        ));
-        self
-    }
-
-    #[doc(hidden)]
-    pub fn with_opencode_translation_pool_for_test(mut self, endpoint: &str, models: &str) -> Self {
-        self.translation_reviewer = Some(Arc::new(
-            crate::learning_tasks::translation::Reviewer::new_opencode_pool(
-                models,
-                "opencode-translation-fixture-token".into(),
-                Some(endpoint),
-            )
-            .expect("valid test OpenCode translation pool"),
-        ));
-        self
-    }
-
     #[doc(hidden)]
     pub fn with_translation_reviewer_for_test(mut self, endpoint: &str) -> Self {
         self.translation_reviewer = Some(Arc::new(
@@ -175,7 +148,6 @@ impl AppState {
             lexicon_next_example_review_required: false,
             lexicon_next_entry_assistant_enabled: false,
             class_name_suggestions_shared: false,
-            opencode: None,
         }
     }
 

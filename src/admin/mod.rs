@@ -1,12 +1,11 @@
 pub mod accounts;
 pub mod ai_ledger;
+pub mod ai_models;
 pub mod auth;
 pub(crate) mod authorization;
 pub mod chatgpt;
 mod extract;
 mod model;
-pub mod opencode;
-pub mod opencode_models;
 pub mod permissions;
 pub mod profile;
 pub mod publication_permission;

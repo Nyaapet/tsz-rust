@@ -16,11 +16,11 @@ Rust API 前缀为 `/api/v1`，`PORT` 默认 `8383`。Web 与 Admin 的本地代
 
 导出和同步时，以配套 Rust checkout 的 `docs/openapi.json` 为输入。在维护共享包的 `tsz` checkout 执行快照生成和受影响消费者的发布契约生成，审查差异后验证实际调用。 [Rust 导出与兼容验证](../.agents/skills/contract-sync/SKILL.md) · [前端生成命令](https://github.com/LonelyFellas/tsz/blob/main/.agents/skills/contract-sync/SKILL.md)
 
-## OpenCode 账号连接
+## AI 模型探测与选择
 
-超管可通过 `GET /api/v1/admin/opencode` 查询服务器的 OpenCode 连接状态，`POST /api/v1/admin/opencode/login` 发起设备授权，`GET/DELETE /api/v1/admin/opencode/login/{attempt_id}` 查询或取消。只返回连接标志、官方授权链接、临时请求 ID、过期时间及 `pending/complete/failed/expired` 状态，不返回任何 Console 凭证或原始异常。成功响应 `Cache-Control: no-store`；全部接口重新核对当前超管角色。
+超级管理员通过 `GET /api/v1/admin/ai-models/probes` 读取 Agent 的探测报告，通过同路径 `POST` 启动探测并获取首份报告（202）。用 `GET /api/v1/admin/ai-models/model` 读取当前出题模型，`PUT` 提交 `source`、`provider_id` 与 `model_id`，保存后返回当前选择。来源仅限 `direct` 和 `chatgpt`。每次请求都核对当前超级管理员身份，成功响应带 `Cache-Control: no-store`。
 
-配置项为 `OPENCODE_SERVER_URL` 与 `OPENCODE_SERVER_PASSWORD`，需要真实 OpenCode v2 服务（已验证 v2.1.4）。凭证保存在 OpenCode 自身的数据目录，业务库不新增表；`connected` 仅表示存在已保存连接，不证明额度或模型可用。模型目录、API Key 接入与 Agent 出题模型选择见前端仓库 `docs/features/opencode-models/README.md`；需配套 Agent `0005` 迁移及 API/worker 更新。主任务记录在前端仓库 `docs/features/opencode-connect/README.md`。
+Rust 通过 Agent 的 `/v1/model-probes` 和 `/v1/model-selection` 访问模型。直连模型的凭据由 Agent 管理。ChatGPT 账号仍由独立的 `/api/v1/admin/chatgpt` 系列接口管理。模型来源限制只适用于选择和探测，历史账单保留原模型名称。配套升级时先让 Agent 的选择和探测报告符合新来源约束，再协调切换 Rust 与后台的管理路径。
 
 ## 智能词库 AI 工作台
 
@@ -135,7 +135,7 @@ Agent 按 1048576 token 的上下文窗口估算输入，在达到 90% 时自动
 
 旧客户端沿用原有任务。候选 Web 对旧 API 隐藏翻译选项，因此可先迁移并切换 Rust，再切换 Web。生成翻译数据后，保留能读取翻译快照的服务版本和数据库迁移。可停用模型配置关闭新任务入口，已有题仍可通过规则判定或查看参考句继续。配置与验收见前端主记录 `docs/features/practice-translation/design.md`。
 
-测试服通过 `LEARNING_TRANSLATION_REVIEW_PROVIDER=opencode_go_decision` 使用 Go Decision。配置模型和服务端 Key，地址固定为 Go 的 System One 端点。接线沿用同一 Web 契约，Decision 返回译意和目标词用法的结构化结论。
+翻译判定由 Rust 单独配置。设 `LEARNING_TRANSLATION_REVIEW_PROVIDER=deepseek` 并在 Rust 服务端提供 `DEEPSEEK_API_KEY`，即可固定使用 `https://api.deepseek.com/chat/completions` 和 `deepseek-flash`。切换前移除原服务的地址、模型、模型列表和密钥配置。只设置密钥不会开启翻译。其他兼容 JSON 的 Chat Completions 服务沿用 `chat_completions`、`LEARNING_TRANSLATION_REVIEW_URL`、`LEARNING_TRANSLATION_REVIEW_MODEL` 和独立的 `LEARNING_TRANSLATION_REVIEW_API_KEY`。两种方式均按同一 Web 契约分别判定译意和目标词用法。
 
 配套发布先更新后端，再启用支持新题型的 Web。发音提示记录写入独立表，旧连接已缓存的学习题查询在迁移前后结果形状一致。新 API 对旧客户端隐藏新计划、拒绝读取新轮次。新 Web 连旧 API 时按已公布能力使用已有题型。产生新题型、作答或提示事实后，保留兼容 schema 与 API，采用前滚修复。
 

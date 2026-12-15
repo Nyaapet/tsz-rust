@@ -1,156 +1,73 @@
-use super::{
-    TranslationAssessment, TranslationExample, TranslationJudgment as Judgment, go_decision,
-};
+use super::{TranslationAssessment, TranslationExample, TranslationJudgment as Judgment};
 use crate::error::{AppError, ErrorCode};
 use crate::i18n::{InterfaceLocaleV1, output::current_locale};
 use crate::learning_tasks::question::leaks;
 use crate::lexicon::text_tokenization::tokenize;
 use crate::state::AppState;
 use redis::Script;
-use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
-use std::{
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
 use tokio::sync::{Semaphore, SemaphorePermit};
 use uuid::Uuid;
 
 const TIMEOUT: Duration = Duration::from_secs(7);
-const LAST_MODEL_RESERVED_TIME: Duration = Duration::from_secs(4);
 const MAX_RESPONSE: usize = 32 * 1024;
-const GO_CHAT_ENDPOINT: &str = "https://opencode.ai/inference/go/openai/v1/chat/completions";
-const FREE_DECISION_ENDPOINT: &str = "https://opencode.ai/inference/systemone/v1/systemone";
+const DEEPSEEK_ENDPOINT: &str = "https://api.deepseek.com/chat/completions";
+const DEEPSEEK_MODEL: &str = "deepseek-flash";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Protocol {
-    ChatCompletions,
-    GoChatCompletions,
-    GoDecision,
-    FreeDecision,
-}
-
-struct ReviewModel {
-    endpoint: reqwest::Url,
-    id: String,
-    protocol: Protocol,
-    ready_at: Mutex<Instant>,
-}
-
-impl ReviewModel {
-    fn new(endpoint: &str, id: String, protocol: Protocol) -> anyhow::Result<Self> {
-        let endpoint = reqwest::Url::parse(endpoint)
-            .map_err(|_| anyhow::anyhow!("invalid translation review URL"))?;
-        anyhow::ensure!(
-            (endpoint.scheme() == "https" || (loopback(&endpoint) && endpoint.scheme() == "http"))
-                && endpoint.username().is_empty()
-                && endpoint.password().is_none()
-                && endpoint.query().is_none()
-                && endpoint.fragment().is_none(),
-            "translation review URL must use HTTPS or loopback HTTP"
-        );
-        anyhow::ensure!(
-            !id.trim().is_empty() && id.len() <= 120,
-            "invalid translation review model"
-        );
-        Ok(Self {
-            endpoint,
-            id,
-            protocol,
-            ready_at: Mutex::new(Instant::now()),
-        })
-    }
-
-    fn ready(&self, now: Instant) -> bool {
-        *self.ready_at.lock().expect("translation model cooldown") <= now
-    }
-
-    fn cool_down(&self, delay: Duration) {
-        let mut ready_at = self.ready_at.lock().expect("translation model cooldown");
-        *ready_at = (*ready_at).max(Instant::now() + delay);
-    }
-}
-
-fn loopback(endpoint: &reqwest::Url) -> bool {
-    matches!(
-        endpoint.host_str(),
-        Some("localhost" | "127.0.0.1" | "[::1]")
-    )
-}
-
-#[derive(Debug)]
-enum FailedReview {
-    Http(StatusCode, Option<Duration>),
-    Transport,
-    InvalidResponse,
-}
-
-impl FailedReview {
-    fn cooldown(&self) -> Duration {
-        match self {
-            Self::Http(StatusCode::TOO_MANY_REQUESTS, retry_after) => retry_after
-                .unwrap_or(Duration::from_secs(30))
-                .clamp(Duration::from_secs(5), Duration::from_secs(300)),
-            Self::Http(
-                StatusCode::UNAUTHORIZED
-                | StatusCode::FORBIDDEN
-                | StatusCode::NOT_FOUND
-                | StatusCode::GONE,
-                _,
-            ) => Duration::from_secs(300),
-            _ => Duration::from_secs(15),
-        }
-    }
-}
-
-pub(super) struct ReviewAdmission<'a> {
-    _permit: SemaphorePermit<'a>,
-    models: Vec<&'a ReviewModel>,
-}
+pub(super) type ReviewAdmission<'a> = SemaphorePermit<'a>;
 
 pub(crate) struct Reviewer {
-    models: Vec<ReviewModel>,
+    endpoint: reqwest::Url,
+    model: String,
     api_key: Option<String>,
+    disable_thinking: bool,
     client: reqwest::Client,
     slots: Semaphore,
 }
 
 impl Reviewer {
     pub(crate) fn from_env() -> anyhow::Result<Option<Arc<Self>>> {
-        let setting = |name: &str| std::env::var(name).ok().filter(|s| !s.trim().is_empty());
+        Self::from_settings(|name| std::env::var(name).ok())
+    }
+
+    fn from_settings(read: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option<Arc<Self>>> {
+        let setting = |name: &str| read(name).filter(|s| !s.trim().is_empty());
         let provider = setting("LEARNING_TRANSLATION_REVIEW_PROVIDER");
         let endpoint = setting("LEARNING_TRANSLATION_REVIEW_URL");
         let model = setting("LEARNING_TRANSLATION_REVIEW_MODEL");
-        let models = setting("LEARNING_TRANSLATION_REVIEW_MODELS");
-        let key = setting("LEARNING_TRANSLATION_REVIEW_API_KEY");
-        // A provisioned key can be installed on the server before enabling a provider.
-        if provider.is_none() && endpoint.is_none() && model.is_none() && models.is_none() {
-            return Ok(None);
-        }
-        let require_model =
-            || model.ok_or_else(|| anyhow::anyhow!("translation review model missing"));
+
         let reviewer = match provider.as_deref() {
-            Some("opencode_go_decision") => {
+            // Provisioning a secret alone must never enable a provider.
+            None if endpoint.is_none() && model.is_none() => return Ok(None),
+            Some("deepseek") => {
                 anyhow::ensure!(
-                    endpoint.is_none(),
-                    "OpenCode Go Decision uses its fixed URL"
+                    endpoint.is_none() && model.is_none(),
+                    "DeepSeek translation review uses a fixed endpoint and model"
                 );
-                let key =
-                    key.ok_or_else(|| anyhow::anyhow!("OpenCode Go Decision API key missing"))?;
-                match models {
-                    Some(selection) => Self::new_opencode_pool(&selection, key, None)?,
-                    None => Self::new_go_decision(go_decision::ENDPOINT, require_model()?, key)?,
+                // Never reuse the key for a previously configured chat service.
+                let key = setting("DEEPSEEK_API_KEY")
+                    .ok_or_else(|| anyhow::anyhow!("DEEPSEEK_API_KEY missing"))?;
+                anyhow::ensure!(
+                    key.bytes().all(|b| b.is_ascii_graphic()),
+                    "invalid DEEPSEEK_API_KEY"
+                );
+                Self {
+                    disable_thinking: true,
+                    ..Self::new(DEEPSEEK_ENDPOINT, DEEPSEEK_MODEL.to_owned(), Some(key))?
                 }
             }
             None | Some("chat_completions") => {
-                anyhow::ensure!(
-                    models.is_none(),
-                    "translation review model list requires OpenCode"
-                );
                 let endpoint =
                     endpoint.ok_or_else(|| anyhow::anyhow!("translation review URL missing"))?;
-                Self::new(&endpoint, require_model()?, key)?
+                let model =
+                    model.ok_or_else(|| anyhow::anyhow!("translation review model missing"))?;
+                Self::new(
+                    &endpoint,
+                    model,
+                    setting("LEARNING_TRANSLATION_REVIEW_API_KEY"),
+                )?
             }
             Some(_) => anyhow::bail!("unsupported translation review provider"),
         };
@@ -162,24 +79,41 @@ impl Reviewer {
         model: String,
         api_key: Option<String>,
     ) -> anyhow::Result<Self> {
-        Self::with_models(
-            vec![ReviewModel::new(
-                endpoint,
-                model,
-                Protocol::ChatCompletions,
-            )?],
-            api_key,
-        )
-    }
-
-    fn with_models(models: Vec<ReviewModel>, api_key: Option<String>) -> anyhow::Result<Self> {
+        let endpoint = reqwest::Url::parse(endpoint)
+            .map_err(|_| anyhow::anyhow!("invalid translation review URL"))?;
+        let loopback = matches!(
+            endpoint.host_str(),
+            Some("localhost" | "127.0.0.1" | "[::1]")
+        );
         anyhow::ensure!(
-            api_key.is_some() || models.iter().all(|model| loopback(&model.endpoint)),
+            (endpoint.scheme() == "https" || (loopback && endpoint.scheme() == "http"))
+                && endpoint.username().is_empty()
+                && endpoint.password().is_none()
+                && endpoint.query().is_none()
+                && endpoint.fragment().is_none(),
+            "translation review URL must use HTTPS or loopback HTTP"
+        );
+        let host = endpoint
+            .host_str()
+            .unwrap_or_default()
+            .trim_end_matches('.');
+        anyhow::ensure!(
+            host != "opencode.ai" && !host.ends_with(".opencode.ai"),
+            "unsupported translation review host"
+        );
+        anyhow::ensure!(
+            !model.trim().is_empty() && model.len() <= 120,
+            "invalid translation review model"
+        );
+        anyhow::ensure!(
+            api_key.is_some() || loopback,
             "translation review API key missing"
         );
         Ok(Self {
-            models,
+            endpoint,
+            model,
             api_key,
+            disable_thinking: false,
             client: reqwest::Client::builder()
                 .timeout(TIMEOUT)
                 .user_agent("tsz-translation-review/1.0")
@@ -187,62 +121,6 @@ impl Reviewer {
                 .build()?,
             slots: Semaphore::new(8),
         })
-    }
-
-    pub(crate) fn new_go_decision(
-        endpoint: &str,
-        model: String,
-        key: String,
-    ) -> anyhow::Result<Self> {
-        Self::with_models(
-            vec![ReviewModel::new(endpoint, model, Protocol::GoDecision)?],
-            Some(key),
-        )
-    }
-
-    pub(crate) fn new_opencode_pool(
-        selection: &str,
-        key: String,
-        test_endpoint: Option<&str>,
-    ) -> anyhow::Result<Self> {
-        let mut models: Vec<ReviewModel> = Vec::new();
-        for entry in selection.split(',') {
-            let (tier, id) = entry
-                .trim()
-                .split_once(':')
-                .ok_or_else(|| anyhow::anyhow!("OpenCode translation models require tier:model"))?;
-            let (protocol, endpoint) = match tier {
-                "free-decision" if id.ends_with("-free") => {
-                    (Protocol::FreeDecision, FREE_DECISION_ENDPOINT)
-                }
-                "go-decision" => (Protocol::GoDecision, go_decision::ENDPOINT),
-                "go-chat" => (Protocol::GoChatCompletions, GO_CHAT_ENDPOINT),
-                _ => anyhow::bail!("unsupported OpenCode translation model tier"),
-            };
-            anyhow::ensure!(
-                id.bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.')),
-                "invalid OpenCode translation model ID"
-            );
-            anyhow::ensure!(
-                !models
-                    .iter()
-                    .any(|model| model.id == id && model.protocol == protocol),
-                "duplicate OpenCode translation model"
-            );
-            models.push(ReviewModel::new(
-                test_endpoint.unwrap_or(endpoint),
-                id.to_owned(),
-                protocol,
-            )?);
-        }
-        // Keep the declared priority inside the paid Go tier.
-        models.sort_by_key(|model| model.protocol != Protocol::FreeDecision);
-        tracing::info!(
-            models = ?models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(),
-            "OpenCode translation model order"
-        );
-        Self::with_models(models, Some(key))
     }
 
     pub(super) async fn admit(
@@ -256,108 +134,16 @@ impl Reviewer {
                 "翻译判定暂时繁忙，请稍后重试",
             )
         };
-        let now = Instant::now();
-        let models: Vec<_> = self
-            .models
-            .iter()
-            .filter(|model| model.ready(now))
-            .collect();
-        if models.is_empty() {
-            return Err(busy());
-        }
         let permit = self.slots.try_acquire().map_err(|_| busy())?;
         if !reserve_review(state, learner).await {
             return Err(busy());
         }
-        Ok(ReviewAdmission {
-            _permit: permit,
-            models,
-        })
+        Ok(permit)
     }
 
-    pub(super) async fn assess(
-        &self,
-        admission: ReviewAdmission<'_>,
-        session: Uuid,
-        example: &TranslationExample,
-        answer: &str,
-    ) -> Option<TranslationAssessment> {
-        let deadline = Instant::now() + TIMEOUT;
-        let ReviewAdmission { _permit, models } = admission;
-        let len = models.len();
-        for (index, model) in models.into_iter().enumerate() {
-            let now = Instant::now();
-            if index > 0 && !model.ready(now) {
-                continue;
-            }
-            let remaining = deadline.saturating_duration_since(now);
-            let later_models = len - index - 1;
-            // Earlier attempts share the time available before the last model's reserve.
-            let budget = if later_models == 0 {
-                remaining
-            } else {
-                remaining
-                    .saturating_sub(LAST_MODEL_RESERVED_TIME)
-                    .div_f64(later_models as f64)
-            };
-            if budget.is_zero() {
-                continue;
-            }
-            match self
-                .assess_model(model, session, example, answer, budget)
-                .await
-            {
-                Ok(assessment) => return Some(assessment),
-                Err(error) if self.models.len() > 1 => {
-                    model.cool_down(error.cooldown());
-                    tracing::warn!(model = %model.id, ?error, "OpenCode translation model unavailable");
-                }
-                Err(_) => {}
-            }
-        }
-        None
-    }
-
-    async fn assess_model(
-        &self,
-        model: &ReviewModel,
-        session: Uuid,
-        example: &TranslationExample,
-        answer: &str,
-        budget: Duration,
-    ) -> Result<TranslationAssessment, FailedReview> {
-        let clue = example.clues.first().ok_or(FailedReview::InvalidResponse)?;
-        let mut material = json!({
-            "chinese": clue.text,
-            "target_word": example.target_word,
-            "target_forms": example.target_forms,
-            "part_of_speech": example.part_of_speech,
-            "sense_definition": example.sense_definition,
-            "student_answer": answer
-        });
-        if matches!(
-            model.protocol,
-            Protocol::GoDecision | Protocol::FreeDecision
-        ) {
-            material["english_reference"] = json!(&example.reference);
-            let result = self
-                .post(
-                    model,
-                    session,
-                    go_decision::request(&model.id, &material),
-                    budget,
-                )
-                .await?;
-            return go_decision::assessment(&result, example, answer)
-                .ok_or(FailedReview::InvalidResponse);
-        }
-        material["feedback_language"] = json!(
-            current_locale()
-                .unwrap_or(InterfaceLocaleV1::ZhHans)
-                .as_str()
-        );
-        let payload = json!({
-            "model": model.id,
+    fn request(&self, material: serde_json::Value) -> reqwest::RequestBuilder {
+        let mut payload = json!({
+            "model": self.model,
             "max_tokens": 500,
             "response_format": { "type": "json_object" },
             "messages": [
@@ -365,60 +151,51 @@ impl Reviewer {
                 { "role": "user", "content": material.to_string() }
             ]
         });
-        let data = self.post(model, session, payload, budget).await?;
-        let envelope: Completion =
-            serde_json::from_slice(&data).map_err(|_| FailedReview::InvalidResponse)?;
-        let output = &envelope
-            .choices
-            .first()
-            .ok_or(FailedReview::InvalidResponse)?
-            .message
-            .content;
-        let review: Review =
-            serde_json::from_str(output).map_err(|_| FailedReview::InvalidResponse)?;
-        Ok(review.validate(example, answer))
-    }
-
-    async fn post(
-        &self,
-        model: &ReviewModel,
-        session: Uuid,
-        payload: serde_json::Value,
-        budget: Duration,
-    ) -> Result<Vec<u8>, FailedReview> {
+        if self.disable_thinking {
+            payload["thinking"] = json!({"type": "disabled"});
+        }
         let mut request = self
             .client
-            .post(model.endpoint.clone())
-            .timeout(budget)
+            .post(self.endpoint.clone())
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(payload.to_string());
-        if model.protocol == Protocol::GoChatCompletions {
-            request = request.header("x-opencode-session", session.to_string());
-        }
         if let Some(key) = &self.api_key {
             request = request.bearer_auth(key);
         }
-        let mut response = request.send().await.map_err(|_| FailedReview::Transport)?;
+        request
+    }
+
+    pub(super) async fn assess(
+        &self,
+        _admission: ReviewAdmission<'_>,
+        example: &TranslationExample,
+        answer: &str,
+    ) -> Option<TranslationAssessment> {
+        let clue = example.clues.first()?;
+        let material = json!({
+            "chinese": clue.text,
+            "target_word": example.target_word,
+            "target_forms": example.target_forms,
+            "part_of_speech": example.part_of_speech,
+            "sense_definition": example.sense_definition,
+            "student_answer": answer,
+            "feedback_language": current_locale().unwrap_or(InterfaceLocaleV1::ZhHans).as_str()
+        });
+        let mut response = self.request(material).send().await.ok()?;
         if !response.status().is_success() {
-            let retry_after = response
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok()?.parse::<u64>().ok())
-                .map(Duration::from_secs);
-            return Err(FailedReview::Http(response.status(), retry_after));
+            return None;
         }
         let mut data = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| FailedReview::Transport)?
-        {
+        while let Some(chunk) = response.chunk().await.ok()? {
             if data.len() + chunk.len() > MAX_RESPONSE {
-                return Err(FailedReview::InvalidResponse);
+                return None;
             }
             data.extend_from_slice(&chunk);
         }
-        Ok(data)
+        let envelope: Completion = serde_json::from_slice(&data).ok()?;
+        let output = &envelope.choices.first()?.message.content;
+        let review: Review = serde_json::from_str(output).ok()?;
+        Some(review.validate(example, answer))
     }
 }
 
@@ -540,7 +317,7 @@ impl Review {
     }
 }
 
-pub(super) fn contains_target(example: &TranslationExample, text: &str) -> bool {
+fn contains_target(example: &TranslationExample, text: &str) -> bool {
     example
         .target_forms
         .iter()
@@ -583,4 +360,89 @@ pub(super) fn sentence_key(sentence: &str) -> String {
         || sentence.clone(),
         |first| first.to_ascii_lowercase() + &sentence[1..],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn configured(pairs: &[(&str, &str)]) -> anyhow::Result<Option<Arc<Reviewer>>> {
+        Reviewer::from_settings(|name| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        })
+    }
+
+    #[test]
+    fn deepseek_uses_its_fixed_model_and_dedicated_key_only() {
+        let provider = ("LEARNING_TRANSLATION_REVIEW_PROVIDER", "deepseek");
+        let key = ("DEEPSEEK_API_KEY", "deepseek-fixture");
+        let other_key = ("LEARNING_TRANSLATION_REVIEW_API_KEY", "other-fixture");
+        assert!(configured(&[key, other_key]).unwrap().is_none());
+        assert!(configured(&[provider, other_key]).is_err());
+        let reviewer = configured(&[provider, key, other_key]).unwrap().unwrap();
+        let request = reviewer
+            .request(json!({"student_answer":"Test"}))
+            .build()
+            .unwrap();
+        assert_eq!(
+            request.url().as_str(),
+            "https://api.deepseek.com/chat/completions"
+        );
+        assert_eq!(
+            request.headers()["authorization"],
+            "Bearer deepseek-fixture"
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert_eq!(body["model"], "deepseek-flash");
+        assert_eq!(body["thinking"], json!({"type": "disabled"}));
+        assert_eq!(body["response_format"]["type"], "json_object");
+        for extra in [
+            ("LEARNING_TRANSLATION_REVIEW_URL", "https://example.test"),
+            ("LEARNING_TRANSLATION_REVIEW_MODEL", "another-model"),
+            ("DEEPSEEK_API_KEY", "invalid\nkey"),
+        ] {
+            assert!(configured(&[provider, extra, key]).is_err());
+        }
+    }
+
+    #[test]
+    fn chat_completions_keeps_credentials_separate_and_rejects_unsafe_endpoints() {
+        let provider = ("LEARNING_TRANSLATION_REVIEW_PROVIDER", "chat_completions");
+        let model = ("LEARNING_TRANSLATION_REVIEW_MODEL", "custom");
+        let url = "LEARNING_TRANSLATION_REVIEW_URL";
+        let custom = (url, "https://model.example/chat/completions");
+        let key = ("LEARNING_TRANSLATION_REVIEW_API_KEY", "custom-fixture");
+        let direct_key = ("DEEPSEEK_API_KEY", "deepseek-fixture");
+        assert!(configured(&[provider, model, custom, direct_key]).is_err());
+        let reviewer = configured(&[model, custom, key, direct_key])
+            .unwrap()
+            .unwrap();
+        let request = reviewer.request(json!({})).build().unwrap();
+        assert_eq!(request.headers()["authorization"], "Bearer custom-fixture");
+        let body: serde_json::Value =
+            serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert!(body.get("thinking").is_none());
+        assert!(
+            configured(&[provider, model, (url, "http://127.0.0.1:9999/review")])
+                .unwrap()
+                .is_some()
+        );
+        for endpoint in [
+            "http://remote.test",
+            "https://user:password@model.example",
+            "https://model.example/?key=token",
+            "https://model.example/#fragment",
+            "https://opencode.ai/inference",
+            "https://api.opencode.ai./inference",
+        ] {
+            assert!(
+                configured(&[provider, model, (url, endpoint), key]).is_err(),
+                "{endpoint}"
+            );
+        }
+    }
 }

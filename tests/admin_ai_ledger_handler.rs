@@ -283,6 +283,25 @@ async fn with_upstream(pool: PgPool) -> (AppState, Upstream, tokio::task::JoinHa
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn historical_ledger_items_keep_their_original_model_and_cost(pool: PgPool) {
+    let (state, mock, server) = with_upstream(pool).await;
+    let (_, token) = seed(&state, AdminRole::SuperAdmin).await;
+    let mut page = payload();
+    page["total"] = json!(1);
+    page["summary"]["observed_calls"] = json!(1);
+    page["items"] = json!([{
+        "call_id":Uuid::now_v7(), "run_id":null, "external_request_id":null,
+        "model":"opencode/opencode/deepseek-v4.1-flash-free", "created_at":"2026-10-28T04:00:00Z",
+        "input_tokens":null, "output_tokens":null, "cost":"0.000000000000", "metrics":null
+    }]);
+    *mock.response.lock().await = (StatusCode::OK, page.clone());
+    let (status, _, body) = request(&state, Some(&token), "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["items"], page["items"]);
+    server.abort();
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn only_current_super_admin_can_read_ledger(pool: PgPool) {
     let (state, mock, server) = with_upstream(pool).await;
     let (ordinary, token) = seed(&state, AdminRole::Admin).await;
