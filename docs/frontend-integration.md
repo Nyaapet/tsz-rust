@@ -22,6 +22,22 @@ Rust API 前缀为 `/api/v1`，`PORT` 默认 `8383`。Web 与 Admin 的本地代
 
 配置项为 `OPENCODE_SERVER_URL` 与 `OPENCODE_SERVER_PASSWORD`，需要真实 OpenCode v2 服务（已验证 v2.1.4）。凭证保存在 OpenCode 自身的数据目录，业务库不新增表；`connected` 仅表示存在已保存连接，不证明额度或模型可用。模型目录、API Key 接入与 Agent 出题模型选择见前端仓库 `docs/features/opencode-models/README.md`；需配套 Agent `0005` 迁移及 API/worker 更新。主任务记录在前端仓库 `docs/features/opencode-connect/README.md`。
 
+## 智能词库 AI 工作台
+
+主记录见 `tsz-admin/docs/features/lexicon-ai-studio/plan.md`。工作台接口均需 `words.access` 和 `words.edit`。在 `/api/v1/admin/lexicon-next/studio` 读取和保存当前管理员的私有文档。首次 GET 返回版本 0 和空串。PUT 传当前版本及最多 32 MiB 的 UTF-8 JSON 原文，成功后版本加一。遇到 409 应保留本地编辑并重新读取，旧 API 的 404 不代表空文档或保存成功。
+
+`POST /api/v1/admin/lexicon-next/studio/chat` 仅传本轮对话所需内容。可选的 `images` 数组按顺序携带本轮原图，每项提供 `name` 和 `data_url`。无图时省略或传空数组，不能传 `null`。仅接受 PNG、JPEG 和 WebP 的标准 Base64 数据地址，JPEG 使用 `image/jpeg`。Rust 校验文件签名，不访问外部图片地址，不把原图写入工作台文档。每次最多 8 张，解码后单张最多 10 MiB、合计最多 16 MiB。整个对话请求上限为 40 MiB，扣除图片数据地址后仍限 16 MiB。
+
+对话请求可另传 `requirements`、`continuation`、`graded` 和 `context_report`，均不可传 `null`。`history` 最多 8192 条，每条 1 至 64000 字符。按时间排列的用户要求独立于对话历史，最多 4096 条，每条 1 至 4000 字符，合计最多 1048576 字符。续写要原样传入已显示的前缀。对话、模板生成和试生成的前缀与每次新增文本分别最多 32000 字符。保存模板或作为 `instructions` 使用时仍限 4000 字符。只有 `mode=preview` 可以设 `graded=true` 请求六级结构化试生成。
+
+Agent 按 1048576 token 的上下文窗口估算输入，在达到 90% 时自动压缩，并预留 8192 token 供回复使用。仅在显式传入 `context_report=true` 时，逐行 JSON 的首行可出现一次 `type=context`，包含压缩前的估算量 `input_tokens`、实际发送内容的估算量 `sent_tokens` 和是否已压缩 `compressed`。两项估算均为非负整数，发送量不能超过原估算量或 1040384，未压缩时两者须相等。该行不计入回答正文。
+
+工作台对话从请求到流结束共用 165 秒。响应为逐行 JSON，只有以唯一 `done` 结束的非空答复可以采纳。中断或出错后不要自动重发。流内的 `output_limit` 表示模型输出达到上限，`answer_too_long` 表示答复超过字符限制，`generation_timeout` 表示生成超时，`context_limit` 表示上下文超限。派发前发现上下文超限时返回 HTTP 422，`code=invalid_request_body` 且 `meta.code=context_limit`。
+
+板块生成、候选查询及追问可在 `NextAgentInput` 提供 `studio_instructions`，候选按编辑者、草稿快照和规则隔离，旧请求省略此字段。
+
+先更新 Agent，再更新 Rust、共享包与 Admin。迁移 `20261215005900` 新增工作台表，已保存文档时拒绝降级。后续迁移 `20261215010000` 将文档上限从 2 MiB 提升到 32 MiB，有超过 2 MiB 的文档时拒绝回退至旧上限。回退服务须保留对已应用迁移的支持。
+
 ## 新版词库语言筛选
 
 `lexicon-next` 的 `/entries`、`/workspace/entries`、`/workspace/stats` 和 `/workspace/creators` 接受可选 `target_language` / `medium_locale`。选定媒介语言后，词条须具备对应释义或译词，词义搜索与常见释义仅取该语言；省略时保留空草稿。管理列表、垃圾桶、计数和统计复用过滤条件，旧请求与响应结构保持兼容。配套后端须先于启用筛选参数的前端发布；主任务与验收记录在前端仓库 `docs/features/lexicon-language-filters/README.md`。
