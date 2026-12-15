@@ -112,6 +112,8 @@ fn liaison_adjustments_preserve_ssml_and_preview_cache() {
             bowl: (left_offset_pct != 0).then_some(crate::lexicon::dto::LiaisonBowl {
                 curve_pct: 50,
                 apex_pct: -75,
+                left_tip_x_pct: -30,
+                right_tip_x_pct: 50,
                 left_tip_pct: -100,
                 right_tip_pct: 30,
             }),

@@ -324,6 +324,14 @@ fn liaison_bowl_requires_an_object_in_both_wire_formats() {
         json!({"apex_pct":101}),
         json!({"apex_pct":-101}),
         json!({"apex_pct":1.5}),
+        json!({"left_tip_x_pct":-101}),
+        json!({"left_tip_x_pct":101}),
+        json!({"left_tip_x_pct":2.5}),
+        json!({"left_tip_x_pct":null}),
+        json!({"right_tip_x_pct":-101}),
+        json!({"right_tip_x_pct":101}),
+        json!({"right_tip_x_pct":2.5}),
+        json!({"right_tip_x_pct":null}),
     ] {
         let mark = json!({"type": "liaison", "start": 0, "end": 2, "bowl": bowl});
         assert!(
@@ -338,6 +346,10 @@ fn liaison_bowl_requires_an_object_in_both_wire_formats() {
     for bowl in [
         json!({}),
         json!({"apex_pct":-100}),
+        json!({"left_tip_x_pct":-100}),
+        json!({"left_tip_x_pct":100,"right_tip_x_pct":-100}),
+        json!({"right_tip_x_pct":-100}),
+        json!({"right_tip_x_pct":100,"apex_pct":-7,"right_tip_pct":-37}),
         json!({"curve_pct": -100, "apex_pct":100,"right_tip_pct": 100}),
     ] {
         let mark = json!({"type": "liaison", "start": 0, "end": 2, "bowl": bowl});
