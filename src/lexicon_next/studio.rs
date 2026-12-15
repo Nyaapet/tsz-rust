@@ -201,6 +201,22 @@ fn requirements_schema() -> utoipa::openapi::schema::Array {
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "kebab-case")]
+enum NextStudioModel {
+    DeepseekFlash,
+    DeepseekV4Pro,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum NextStudioReasoningEffort {
+    None,
+    Low,
+    High,
+    Max,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NextStudioChatInput {
     request_id: Uuid,
@@ -241,6 +257,22 @@ pub(crate) struct NextStudioChatInput {
     )]
     #[schema(nullable = false)]
     context_report: Option<bool>,
+    /// Defaults to deepseek-flash. Only Flash accepts images.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schema(nullable = false)]
+    model: Option<NextStudioModel>,
+    /// Defaults to none, preserving non-thinking generation for older clients.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schema(nullable = false)]
+    reasoning_effort: Option<NextStudioReasoningEffort>,
     /// Combined reference text may contain up to 24,000 characters.
     #[schema(max_items = 8)]
     references: Vec<NextStudioReference>,
@@ -366,6 +398,12 @@ fn invalid() -> AppError {
 }
 
 async fn prepare(input: NextStudioChatInput, actor: Uuid) -> Result<Vec<u8>, AppError> {
+    if !input.images.is_empty() && matches!(input.model, Some(NextStudioModel::DeepseekV4Pro)) {
+        return Err(AppError::unprocessable(
+            ErrorCode::InvalidRequestBody,
+            "DeepSeek V4 Pro 不支持图片，请切换至 Flash 或移除图片",
+        ));
+    }
     if !input.valid() {
         return Err(invalid());
     }
