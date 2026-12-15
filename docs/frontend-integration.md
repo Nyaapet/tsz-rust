@@ -28,6 +28,10 @@ Rust 通过 Agent 的 `/v1/model-probes` 和 `/v1/model-selection` 访问模型�
 
 `POST /api/v1/admin/lexicon-next/studio/chat` 仅传本轮对话所需内容。可选的 `images` 数组按顺序携带本轮原图，每项提供 `name` 和 `data_url`。无图时省略或传空数组，不能传 `null`。仅接受 PNG、JPEG 和 WebP 的标准 Base64 数据地址，JPEG 使用 `image/jpeg`。Rust 校验文件签名，不访问外部图片地址，不把原图写入工作台文档。每次最多 8 张，解码后单张最多 10 MiB、合计最多 16 MiB。整个对话请求上限为 40 MiB，扣除图片数据地址后仍限 16 MiB。
 
+工作台的 `chat` 和 `estimate` 共用可选字段 `model`（默认 `deepseek-flash`，可选 `deepseek-v4-pro`）与 `reasoning_effort`（默认 `none`，可选 `low`、`high`、`max`）。两者均不接受 `null`。V4 Pro 仅支持文字，请求带图时返回 422，不丢弃图片或自动更换模型。旧调用省略这两个字段，保持 Flash 关闭推理。先升级 Agent，再升级 Rust 和后台，旧服务会拒绝新增字段。
+
+`POST /api/v1/admin/lexicon-next/studio/estimate` 按聊天输入预估窗口用量与压缩范围，不调用付费模型。`POST /api/v1/admin/lexicon-next/studio/receipt` 只接收本次 `request_id`，按登录管理员查回执。客户端使用 `output_tokens × 1000 / duration_ms` 计算平均速度，未知或零耗时时不推断速度。首字等待由浏览器独立测量。
+
 对话请求可另传 `requirements`、`continuation`、`graded` 和 `context_report`，均不可传 `null`。`history` 最多 8192 条，每条 1 至 64000 字符。按时间排列的用户要求独立于对话历史，最多 4096 条，每条 1 至 4000 字符，合计最多 1048576 字符。续写要原样传入已显示的前缀。对话、模板生成和试生成的前缀与每次新增文本分别最多 32000 字符。保存模板或作为 `instructions` 使用时仍限 4000 字符。只有 `mode=preview` 可以设 `graded=true` 请求六级结构化试生成。
 
 Agent 按 1048576 token 的上下文窗口估算输入，在达到 90% 时自动压缩，并预留 8192 token 供回复使用。仅在显式传入 `context_report=true` 时，逐行 JSON 的首行可出现一次 `type=context`，包含压缩前的估算量 `input_tokens`、实际发送内容的估算量 `sent_tokens` 和是否已压缩 `compressed`。两项估算均为非负整数，发送量不能超过原估算量或 1040384，未压缩时两者须相等。该行不计入回答正文。

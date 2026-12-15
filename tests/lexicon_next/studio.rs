@@ -162,6 +162,10 @@ async fn rejects_invalid_chat_before_contacting_agent(pool: PgPool) {
         ("continuation", json!("字".repeat(32001))),
         ("graded", Value::Null),
         ("graded", json!(true)),
+        ("model", Value::Null),
+        ("model", json!("other")),
+        ("reasoning_effort", Value::Null),
+        ("reasoning_effort", json!("medium")),
         ("context_report", Value::Null),
         ("context_report", json!(1)),
         (
@@ -191,9 +195,33 @@ async fn rejects_invalid_chat_before_contacting_agent(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn studio_model_options_must_be_json_strings(pool: PgPool) {
+    let actor = admin(&pool, EDIT).await;
+    let state = AppState::for_test(pool);
+    for path in ["/studio/chat", "/studio/estimate"] {
+        for (field, value) in [
+            ("model", json!({"deepseek-v4-pro":null})),
+            ("reasoning_effort", json!({"max":null})),
+            ("model", json!(0)),
+            ("reasoning_effort", json!(true)),
+        ] {
+            let mut body = question();
+            body[field] = value;
+            assert_eq!(
+                call(&state, Some(actor), "POST", path, body).await.0,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{path} {field}"
+            );
+        }
+    }
+}
+
+#[sqlx::test]
 async fn chat_forwards_only_the_signed_in_actor_and_streams_before_completion(pool: PgPool) {
     let owner = admin(&pool, EDIT).await;
-    let chat = question();
+    let mut chat = question();
+    chat["model"] = json!("deepseek-v4-pro");
+    chat["reasoning_effort"] = json!("max");
     let mut expected = chat.clone();
     expected["actor_id"] = json!(owner);
     let (release, waiting) = tokio::sync::watch::channel(false);
@@ -925,7 +953,9 @@ async fn studio_scale_resource_cas_and_global_rollback(pool: PgPool) {
 async fn studio_scale_gateway_binds_actor_and_preserves_unknown_usage(pool: PgPool) {
     let owner = admin(&pool, EDIT).await;
     let other = admin(&pool, EDIT).await;
-    let body = question();
+    let mut body = question();
+    body["model"] = json!("deepseek-v4-pro");
+    body["reasoning_effort"] = json!("low");
     let request = body["request_id"].clone();
     let receipt = json!({"request_id":request,"call_id":null,"input_tokens":null,"output_tokens":0,"cache_hit_tokens":0,"cache_miss_tokens":null,"duration_ms":null});
     let expected = receipt.clone();
@@ -957,12 +987,23 @@ async fn studio_scale_gateway_binds_actor_and_preserves_unknown_usage(pool: PgPo
                         )
                             .into_response();
                     }
+                    assert_eq!(input["model"], "deepseek-v4-pro");
+                    assert_eq!(input["reasoning_effort"], "low");
                     Json(result).into_response()
                 }
             }),
         );
     let (state, server) = with_agent(pool, routes).await;
     let post = |actor, path, body| call(&state, Some(actor), "POST", path, body);
+    let mut illustrated = body.clone();
+    illustrated["images"] =
+        json!([{"name":"a.png","data_url":"data:image/png;base64,iVBORw0KGgo="}]);
+    for path in ["/studio/estimate", "/studio/chat"] {
+        assert_eq!(
+            post(owner, path, illustrated.clone()).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
     let query = json!({"request_id":request});
     assert_eq!(
         post(owner, "/studio/receipt", query.clone()).await,
