@@ -195,6 +195,7 @@ mod tests {
 
     fn exercise(structure: u128, senses: &[(u128, bool)]) -> MultiSelectSnapshot {
         MultiSelectSnapshot {
+            list_scoped: false,
             evidence: None,
             structure_id: Uuid::from_u128(structure),
             prompt: "word".into(),

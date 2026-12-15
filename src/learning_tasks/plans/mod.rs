@@ -397,7 +397,13 @@ async fn preview_in(
     } else if count == 0 {
         reasons.push(
             if prepare_multiselect_review && multiselect_preparing(&pool) {
-                MULTISELECT_PREPARING
+                if input.question_type.as_deref()
+                    == Some(crate::question_bank::learning::MULTI_SELECT)
+                {
+                    MULTISELECT_PREPARING
+                } else {
+                    "单选题正在准备，请稍后重新预览"
+                }
             } else if input.question_type.as_deref()
                 == Some(crate::question_bank::learning::MULTI_SELECT)
             {

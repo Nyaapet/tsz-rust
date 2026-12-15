@@ -184,7 +184,8 @@ async fn project(
         let sources = access.learning_sources(&context.english_variant)?;
         let mut pool = question::build_wordlist_candidates(&sources, &context)?;
         if mixed && !sources.is_empty() {
-            let alternatives = choice::build_pool(tx, &sources, &context, false, false).await?;
+            let alternatives =
+                choice::build_pool(tx, &sources, &context, false, false, None).await?;
             let mut by_key: BTreeMap<_, _> = alternatives
                 .candidates
                 .into_iter()

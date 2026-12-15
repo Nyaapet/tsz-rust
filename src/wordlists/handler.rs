@@ -291,7 +291,7 @@ pub async fn update(
         service::update(&state, &auth, id, input, &headers).await?,
     ))
 }
-#[utoipa::path(get,path="/api/v1/me/wordlists/{id}/edit",tag="wordlists",params(("id"=Uuid,Path),("X-TSZ-Wordlist-Custom-Items"=Option<String>,Header,description="v1 返回稳定项标识、自定义词汇和计数；旧客户端读取自定义内容返回 409",example="v1")),security(("bearer_auth"=[])),
+#[utoipa::path(get,path="/api/v1/me/wordlists/{id}/edit",tag="wordlists",params(("id"=Uuid,Path),("X-TSZ-Wordlist-Meanings"=Option<String>,Header,description="v1 返回词表项选定的练习释义，需同时支持稳定项标识",example="v1"),("X-TSZ-Wordlist-Custom-Items"=Option<String>,Header,description="v1 返回稳定项标识、自定义词汇和计数；旧客户端读取自定义内容返回 409",example="v1")),security(("bearer_auth"=[])),
 responses((status=409,description="客户端不支持此词表的自定义内容，请刷新页面"),(status=403,description="需要先绑定手机号"),(status=200,description="一致版本下的完整有序ID；词义和备注独立分页",body=WordlistEditSnapshot),(status=401,description="会话无效"),(status=404,description="不可访问")))]
 pub async fn edit(
     State(state): State<AppState>,

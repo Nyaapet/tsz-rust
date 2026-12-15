@@ -394,6 +394,9 @@ pub struct LearningMeaningOption {
 #[serde(deny_unknown_fields)]
 pub struct LearningMultiSelect {
     pub text: String,
+    /// True for questions covering the meanings selected by the wordlist author.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub list_scoped: Option<bool>,
     /// Half-open range measured in Unicode code points.
     pub highlight_start: usize,
     pub highlight_end: usize,

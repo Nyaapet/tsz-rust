@@ -157,6 +157,9 @@ pub async fn retry(
     }
     let mut answer: super::question::AnswerSnapshot =
         serde_json::from_value(q.answer_snapshot.clone()).map_err(AppError::internal)?;
+    if !crate::question_bank::list_choices::refresh_retry(tx, q, row, &mut answer).await? {
+        return Ok(false);
+    }
     // Grading an existing question can use historical sources. Appending a copy
     // is a new use of the target and every selected distractor.
     let mut referenced: Vec<Uuid> = q.entry_id.into_iter().collect();

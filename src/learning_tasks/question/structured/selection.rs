@@ -174,7 +174,7 @@ fn neutral_context(before: &str, after: &str) -> bool {
     neutral(before) && neutral(after)
 }
 
-fn english_glosses(sense: &WordSenseV3, dialect: Dialect) -> HashSet<String> {
+pub(crate) fn english_glosses(sense: &WordSenseV3, dialect: Dialect) -> HashSet<String> {
     use crate::lexicon::dto::{DialectVariantRichTextSlotV3, EnglishTextV3};
     sense
         .definitions
@@ -950,6 +950,7 @@ pub(super) async fn multi_select(
             }
         }
         let snapshot = MultiSelectSnapshot {
+            list_scoped: false,
             structure_id: id,
             prompt: frame.text.to_owned(),
             highlight_start: frame.start,

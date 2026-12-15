@@ -282,6 +282,18 @@ async fn single_choice_does_not_treat_single_character_equivalent_as_wrong(pool:
     )
     .await;
     assert_eq!(preview["eligible_count"], 0, "{preview}");
+    let item = super::list_meanings::selected_item(&pool, pear).await;
+    let list = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/wordlists",
+        json!({"idempotency_key":Uuid::now_v7(),"name":"梨","items":[item]}),
+    )
+    .await;
+    for kind in ["choice_en_to_zh", "choice_zh_to_en"] {
+        let preview=structured_request(&f,"POST","/api/v1/me/learning-plans/preview",json!({"task_type":"longterm","wordlist_ids":[list["id"]],"question_type":kind,"choice_policy":"strict_tiered_v1"})).await;
+        assert_eq!(preview["eligible_count"], 0, "{kind}: {preview}");
+    }
 }
 
 #[sqlx::test]
@@ -1144,6 +1156,31 @@ async fn nested_seed_meanings_cannot_be_two_correct_options(pool: PgPool) {
     )
     .await;
     assert_eq!(preview["eligible_count"], 0, "{preview}");
+    let mut item = super::list_meanings::selected_item(&pool, seed).await;
+    let id:Uuid=sqlx::query_scalar("SELECT (snapshot#>>'{meanings,pos,0,senses,1,definitions,0,id}')::uuid FROM learning_source.current_publications WHERE entry_id=$1").bind(seed).fetch_one(&pool).await.unwrap();
+    item["meaning_selection"]["definition_ids"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(id));
+    let list = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/wordlists",
+        json!({"idempotency_key":Uuid::now_v7(),"name":"seed","items":[item]}),
+    )
+    .await;
+    let from_list = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        strict_multi_select(list["id"].clone()),
+    )
+    .await;
+    assert_eq!(from_list["eligible_count"], 0, "{from_list}");
+    assert_eq!(
+        from_list["choice"]["unavailable_items"][0]["reason"],
+        "overlapping_correct_options"
+    );
     assert_eq!(
         preview["choice"]["unavailable_items"][0]["reason"], "overlapping_correct_options",
         "{preview}"

@@ -2,6 +2,7 @@ mod algorithm;
 pub mod dto;
 pub mod handler;
 pub(crate) mod learning;
+pub(crate) mod list_choices;
 pub(crate) mod semantics;
 pub(crate) mod source;
 pub mod worker;

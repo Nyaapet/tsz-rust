@@ -186,7 +186,15 @@ pub(super) async fn candidates_for_sources(
         )
         .await?;
         if multiple && choice::multi_allows_single(policy) {
-            let singles = choice::build_pool(tx, &sources, context, true, true).await?;
+            let singles = choice::build_pool(
+                tx,
+                &sources,
+                context,
+                true,
+                true,
+                Some(extra.prepare_multiselect_review),
+            )
+            .await?;
             result.practice_supply.extend(singles.practice_supply);
             let mut singles: std::collections::BTreeMap<_, _> = singles
                 .candidates
@@ -217,6 +225,7 @@ pub(super) async fn candidates_for_sources(
             context,
             policy.is_some(),
             question_type == Some(crate::question_bank::learning::CHOICE_EN_TO_ZH),
+            Some(extra.prepare_multiselect_review),
         )
         .await?
     } else if wordlist {
@@ -302,6 +311,7 @@ pub(super) fn strict_choice_preview(
             Reason::CustomSourceUnsupported
         } else {
             match pool.choice_failures.get(&c.unit_key).map(String::as_str) {
+                Some("unselected_meaning") => continue,
                 Some("missing_structure") => Reason::MissingStructure,
                 Some("insufficient_correct_options") => Reason::InsufficientCorrectOptions,
                 Some("overlapping_correct_options") => Reason::OverlappingCorrectOptions,

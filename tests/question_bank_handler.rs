@@ -3726,7 +3726,7 @@ async fn publish_test_read_aloud_demo(pool: &PgPool, entry: Uuid) {
     .await;
 }
 
-const STRUCTURED_CAPS: &str = "choice-v1,choice-en-to-zh-v1,mastery-v1,wordlist-spelling-v1,strict-choice-v1,practice-config-v1,multi-select-v1,multiselect-diagnostics-v1";
+const STRUCTURED_CAPS: &str = "choice-v1,choice-en-to-zh-v1,mastery-v1,wordlist-spelling-v1,strict-choice-v1,practice-config-v1,multi-select-v1,wordlist-meanings-v1,multiselect-diagnostics-v1";
 
 async fn structured_request(f: &Fixture, method: &str, path: &str, body: Value) -> Value {
     let (status, value) = call_with_capabilities(f, method, path, body, STRUCTURED_CAPS).await;
@@ -4369,3 +4369,6 @@ async fn private_practice_uses_only_batch_options_and_never_seeds_public_recall(
     assert!(!leaked);
     f.state.pool.close().await;
 }
+
+#[path = "question_bank_handler/list_meanings.rs"]
+mod list_meanings;

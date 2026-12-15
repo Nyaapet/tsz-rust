@@ -201,9 +201,17 @@ pub(crate) fn valid_question(q: &super::repository::QuestionRow) -> bool {
         && !answer.keys.iter().any(|key| leaks(&prompt.definition, key))
         && answer.multi_select.as_ref().is_none_or(|multi| {
             answer.choice.is_none()
-                && multi.valid()
+                && (multi.valid()
+                    || (q.cycle_unit_id == Some(q.id)
+                        && multi.list_scoped
+                        && (2..=3).contains(&multi.options.len())
+                        && multi
+                            .options
+                            .iter()
+                            .all(|o| o.correct && chinese_prompt(&o.definition))))
                 && multi.options.iter().filter(|o| o.correct).all(|o| {
-                    Some(o.source.entry_id) == q.entry_id && Some(o.source.pos_id) == q.pos_id
+                    Some(o.source.entry_id) == q.entry_id
+                        && (multi.list_scoped || Some(o.source.pos_id) == q.pos_id)
                 })
                 && multi
                     .options

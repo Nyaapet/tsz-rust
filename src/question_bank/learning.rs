@@ -185,7 +185,13 @@ pub async fn capability_guard(
     let follow_along = crate::learning_tasks::plans::mixed_follow_along_capable(request.headers());
     let translation = crate::learning_tasks::translation::capable(request.headers());
     let structured = structured_capable(request.headers());
+    let list_meanings = request
+        .headers()
+        .get("x-tsz-learning-capabilities")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|cap| cap.trim() == "wordlist-meanings-v1"));
     if structured
+        && list_meanings
         && mastery_capable
         && spelling_capable
         && strict
@@ -210,6 +216,12 @@ pub async fn capability_guard(
     let creates_cycle = path.contains("/cycles");
     let (mut request_parts, body) = request.into_parts();
     let auth = AuthUser::from_request_parts(&mut request_parts, &state).await?;
+    if is_run && !list_meanings && sqlx::query_scalar::<_,bool>(
+        "SELECT EXISTS(SELECT FROM learning_questions q JOIN learning_runs r ON q.run_id=r.id
+          WHERE r.id=$1 AND r.user_id=$2 AND q.answer_snapshot#>>'{multi_select,list_scoped}'='true')")
+          .bind(id).bind(auth.subject).fetch_one(&state.pool).await.map_err(AppError::internal)?{
+        return Err(super::conflict("请更新客户端后继续词表释义多选练习"));
+    }
     if !configured {
         let sql = if is_run {
             "SELECT t.choice_policy FROM learning_runs r JOIN learning_tasks t ON t.id=r.task_id WHERE r.id=$1 AND r.user_id=$2"
@@ -323,6 +335,7 @@ pub async fn build_pool(
     settings: &LearningContext,
     strict: bool,
     meaning_choice: bool,
+    prepare: Option<bool>,
 ) -> Result<CandidatePool, AppError> {
     let mut pool = crate::learning_tasks::question::build_candidates(sources, settings)?;
     let mut ids: Vec<_> = sources.iter().map(|s| s.entry_id).collect();
@@ -343,7 +356,33 @@ pub async fn build_pool(
         )
         .await?;
     let mut eligible = Vec::new();
+    use super::list_choices::{Direction, Pool};
+    let mut list = if let Some(prepare) = prepare {
+        let mut list = Pool::for_sources(tx, sources, settings).await?;
+        list.prepare = prepare;
+        list
+    } else {
+        Pool::default()
+    };
     for mut candidate in pool.candidates {
+        if list.applies(&candidate) {
+            let direction = if meaning_choice {
+                Direction::Meaning
+            } else {
+                Direction::Spelling
+            };
+            match list
+                .preview(tx, &mut candidate, settings, direction)
+                .await?
+            {
+                Ok(()) => eligible.push(candidate),
+                Err(reason) => {
+                    pool.choice_failures
+                        .insert(candidate.unit_key, reason.into());
+                }
+            }
+            continue;
+        }
         let Some(target) = targets.iter().find(|t| {
             Some(t.source.entry_id) == candidate.entry_id
                 && Some(t.source.publication_id) == candidate.publication_id
@@ -395,6 +434,7 @@ pub async fn build_pool(
         });
         eligible.push(candidate);
     }
+    list.queue.flush(tx).await?;
     use crate::learning_tasks::plans::{dto::PracticeQuestionType, readiness::TypeSupply};
     pool.practice_supply.insert(
         PracticeQuestionType::SingleChoice,
@@ -418,6 +458,10 @@ pub async fn materialize(
         if let Some(value) = unit.answer_snapshot.get("choice").filter(|v| !v.is_null()) {
             let c: ChoiceSnapshot =
                 serde_json::from_value(value.clone()).map_err(AppError::internal)?;
+            // Wordlist selections are drawn when a new question instance exists.
+            if c.strategy_version.as_deref() == Some(super::list_choices::VERSION) {
+                continue;
+            }
             has_deferred |= c.deferred;
             if c.deferred {
                 target_publications.push(c.content.target.source.publication_id);
@@ -442,7 +486,9 @@ pub async fn materialize(
     for unit in units {
         let mut answer: AnswerSnapshot =
             serde_json::from_value(unit.answer_snapshot.clone()).map_err(AppError::internal)?;
-        let Some(c) = answer.choice.as_mut().filter(|c| c.deferred) else {
+        let Some(c) = answer.choice.as_mut().filter(|c| {
+            c.deferred && c.strategy_version.as_deref() != Some(super::list_choices::VERSION)
+        }) else {
             continue;
         };
         let content = algorithm

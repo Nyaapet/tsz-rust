@@ -274,6 +274,7 @@ pub async fn admin_items(
                 item_id: *id,
                 entry_id: Some(*id),
                 custom_word: None,
+                meaning_selection: None,
                 author_note: notes.remove(id).unwrap_or_default(),
             })
             .collect()
