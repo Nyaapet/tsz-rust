@@ -15,19 +15,6 @@ const EDIT_EXAMPLES: &[&str] = &[
     "sentences.access",
 ];
 
-async fn with_agent(pool: PgPool, routes: Router) -> (AppState, tokio::task::JoinHandle<()>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
-    let mut state = AppState::for_test(pool);
-    state.vocabulary_agent = Some(Arc::new(tsz_rust::question_bank::worker::AgentConfig {
-        base_url,
-        outbound_token: "local-test-service-token-000000000".into(),
-        client: reqwest::Client::new(),
-    }));
-    (state, server)
-}
-
 fn generation(entry: &Value) -> Value {
     json!({
         "run_id":Uuid::now_v7(), "base_revision":entry["revision"], "snapshot_id":"a".repeat(64),
@@ -95,8 +82,9 @@ async fn example_options_are_negotiated_and_preserved_for_generation_and_reuse(p
 
     let entry = create(&state, owner).await;
     let path = format!("/entries/{}/generation", entry["id"].as_str().unwrap());
-    let input = generation(&entry);
-    let mut legacy = input.clone();
+    let mut legacy = generation(&entry);
+    let mut input = legacy.clone();
+    input["studio_instructions"] = json!("按工作台要求生成。");
     legacy.as_object_mut().unwrap().remove("example_options");
     let submit = async |body: &Value| request(&state, owner, "POST", &path, body, SECTION).await;
     assert_eq!(submit(&legacy).await.0, StatusCode::OK);
@@ -122,9 +110,15 @@ async fn example_options_are_negotiated_and_preserved_for_generation_and_reuse(p
     {
         let calls = captured.lock().unwrap();
         assert!(calls[0].1["scope"].get("example_options").is_none());
+        assert!(calls[0].1["scope"].get("studio_instructions").is_none());
         for (headers, body) in &calls[1..3] {
             assert_eq!(headers["x-tsz-next-section-candidates"], "v1");
             assert_eq!(body["scope"]["example_options"], input["example_options"]);
+            assert_eq!(body["scope"]["actor_id"], json!(owner));
+            assert_eq!(
+                body["scope"]["studio_instructions"],
+                input["studio_instructions"]
+            );
             assert_eq!(body["scope"]["medium"], "zh-Hans");
         }
         assert_eq!(
@@ -133,6 +127,9 @@ async fn example_options_are_negotiated_and_preserved_for_generation_and_reuse(p
         );
     }
     for (pointer, value) in [
+        ("/studio_instructions", Value::Null),
+        ("/studio_instructions", json!("  ")),
+        ("/studio_instructions", json!("字".repeat(4001))),
         ("/example_options", Value::Null),
         ("/example_options/count", json!(0)),
         ("/example_options/count", json!(13)),

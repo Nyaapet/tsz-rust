@@ -45,6 +45,7 @@ pub mod sentence_model;
 mod sentence_publication;
 pub mod sentence_referencing_entries;
 pub mod sentences;
+pub(crate) mod studio;
 pub mod test_fixtures;
 pub(crate) mod test_purge;
 mod workspace;
@@ -92,6 +93,14 @@ pub fn router() -> Router<AppState> {
             response
         },
     );
+    let private_headers =
+        axum::middleware::map_response(async |mut response: axum::response::Response| {
+            response.headers_mut().insert(
+                axum::http::header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("private, no-store"),
+            );
+            response
+        });
     Router::new()
         .route(
             "/workspace/entry-states",
@@ -114,15 +123,20 @@ pub fn router() -> Router<AppState> {
             "/capabilities",
             get(capabilities)
                 .layer(vary.clone())
-                .layer(axum::middleware::map_response(
-                    async |mut response: axum::response::Response| {
-                        response.headers_mut().insert(
-                            axum::http::header::CACHE_CONTROL,
-                            axum::http::HeaderValue::from_static("private, no-store"),
-                        );
-                        response
-                    },
-                )),
+                .layer(private_headers.clone()),
+        )
+        .route(
+            "/studio",
+            get(studio::read)
+                .put(studio::save)
+                .layer(DefaultBodyLimit::max(studio::MAX_BODY_BYTES))
+                .layer(private_headers.clone()),
+        )
+        .route(
+            "/studio/chat",
+            axum::routing::post(studio::chat)
+                .layer(DefaultBodyLimit::max(40 * 1024 * 1024))
+                .layer(private_headers.clone()),
         )
         .route("/draft-schema", get(draft_schema))
         .route(
@@ -170,19 +184,21 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/entries/{id}/generation",
-            axum::routing::post(generation::advance),
+            axum::routing::post(generation::advance).layer(private_headers.clone()),
         )
         .route(
             "/entries/{id}/generation/assistant",
-            axum::routing::post(generation::form_assistant::ask_form_candidate),
+            axum::routing::post(generation::form_assistant::ask_form_candidate)
+                .layer(private_headers.clone()),
         )
         .route(
             "/entries/{id}/generation/example-assistant",
-            axum::routing::post(generation::example_assistant::ask_example_candidate),
+            axum::routing::post(generation::example_assistant::ask_example_candidate)
+                .layer(private_headers.clone()),
         )
         .route(
             "/entries/{id}/generation/candidates",
-            axum::routing::post(generation::candidates),
+            axum::routing::post(generation::candidates).layer(private_headers.clone()),
         )
         .route(
             "/entries/{id}/generation/dictionary-reference",

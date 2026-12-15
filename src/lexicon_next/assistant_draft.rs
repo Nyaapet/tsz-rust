@@ -192,6 +192,7 @@ pub(super) fn input(
             .map(|(_, row)| row)
             .collect(),
         example_options: None,
+        studio_instructions: None,
         force_refresh: false,
     })
 }

@@ -63,6 +63,7 @@ async fn form_assistant_checks_access_and_rejects_stale_or_unsafe_proposals(pool
     let input = json!({
         "generation": {
             "run_id":Uuid::now_v7(), "base_revision":entry["revision"],"snapshot_id":"a".repeat(64),
+            "studio_instructions":"先给常用词形",
             "headword":"centre","target":"en-GB","sections":["forms"],"existing_pos":[],"examples":[],"senses":[]
         },
         "source_run_id":Uuid::now_v7(), "request_id":Uuid::now_v7(), "candidate_revision":2,
@@ -112,6 +113,10 @@ async fn form_assistant_checks_access_and_rejects_stale_or_unsafe_proposals(pool
         let (headers, body) = &calls[0];
         assert_eq!(headers["x-tsz-next-shared-candidates"], "v1");
         assert_eq!(body["generation"]["scope"]["actor_id"], json!(owner));
+        assert_eq!(
+            body["generation"]["scope"]["studio_instructions"],
+            "先给常用词形"
+        );
         assert_eq!(body["generation"]["scope"]["entry_id"], id);
         assert!(body["generation"]["materials"].is_array());
         assert_eq!(body["source_run_id"], input["source_run_id"]);
