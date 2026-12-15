@@ -229,6 +229,36 @@ pub const ROUTE_POLICIES: &[(&str, &str, RoutePolicy)] = &[
     ),
     (
         "GET",
+        "/lexicon-next/studio/threads",
+        RoutePolicy::All(&["words.access", "words.edit"]),
+    ),
+    (
+        "GET",
+        "/lexicon-next/studio/threads/{id}",
+        RoutePolicy::All(&["words.access", "words.edit"]),
+    ),
+    (
+        "GET",
+        "/lexicon-next/studio/catalog",
+        RoutePolicy::All(&["words.access", "words.edit"]),
+    ),
+    (
+        "POST",
+        "/lexicon-next/studio/changes",
+        RoutePolicy::All(&["words.access", "words.edit"]),
+    ),
+    (
+        "POST",
+        "/lexicon-next/studio/estimate",
+        RoutePolicy::All(&["words.access", "words.edit"]),
+    ),
+    (
+        "POST",
+        "/lexicon-next/studio/receipt",
+        RoutePolicy::All(&["words.access", "words.edit"]),
+    ),
+    (
+        "GET",
         "/lexicon-next/capabilities",
         RoutePolicy::All(&["words.access"]),
     ),

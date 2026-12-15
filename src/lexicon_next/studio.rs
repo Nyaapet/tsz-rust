@@ -1,5 +1,8 @@
 //! A private workspace, independent of entry drafts. The Agent receives only
 //! the explicit conversation and references, never the stored document.
+mod document;
+pub(crate) mod parts;
+pub(crate) mod usage;
 use super::generation::{decode_body, present};
 use crate::{
     admin::{AdminAuth, permissions},
@@ -51,7 +54,7 @@ pub(crate) async fn read(
     auth: AdminAuth,
 ) -> Result<Json<NextStudioDocument>, AppError> {
     let document = sqlx::query_as::<_, NextStudioDocument>(
-        "SELECT revision, document FROM lexicon_next.studio_documents WHERE actor_id=$1",
+        "SELECT revision, document FROM lexicon_next.studio_exports WHERE actor_id=$1",
     )
     .bind(auth.subject)
     .fetch_optional(&state.pool)
@@ -84,6 +87,7 @@ pub(crate) async fn save(
     }
     // Revision zero may create but never overwrite. A stale positive revision
     // must never recreate a missing document.
+    let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
     let write = if input.revision == 0 {
         sqlx::query_scalar::<_, i64>(
             "INSERT INTO lexicon_next.studio_documents(actor_id, document, revision)
@@ -94,7 +98,7 @@ pub(crate) async fn save(
     } else {
         sqlx::query_scalar(
             "UPDATE lexicon_next.studio_documents
-             SET document=$2, revision=revision+1, updated_at=clock_timestamp()
+             SET document=$2, catalog=NULL,catalog_revision=0, revision=revision+1, updated_at=clock_timestamp()
              WHERE actor_id=$1 AND revision=$3 RETURNING revision",
         )
         .bind(auth.subject)
@@ -102,16 +106,16 @@ pub(crate) async fn save(
         .bind(input.revision)
     };
     input.revision = write
-        .fetch_optional(&state.pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(AppError::internal)?
-        .ok_or_else(|| {
-            AppError::conflict(
-                ErrorCode::RevisionConflict,
-                Some("revision"),
-                "工作台已在其他页面保存，请保留本地内容并核对最新版本",
-            )
-        })?;
+        .ok_or_else(parts::conflict)?;
+    sqlx::query("DELETE FROM lexicon_next.studio_threads WHERE actor_id=$1")
+        .bind(auth.subject)
+        .execute(&mut *tx)
+        .await
+        .map_err(AppError::internal)?;
+    tx.commit().await.map_err(AppError::internal)?;
     Ok(Json(input))
 }
 
@@ -354,70 +358,48 @@ fn unavailable() -> AppError {
     )
 }
 
-#[utoipa::path(post, path="/api/v1/admin/lexicon-next/studio/chat",
-    tag="admin-lexicon-next", security(("bearer_auth"=[])), request_body=NextStudioChatInput,
-    responses((status=200,body=NextStudioEvent,content_type="application/x-ndjson",
-        description="每行一个事件。仅以 done 结束的完整回答可采纳，中断后不要自动重发。"),
-        (status=401), (status=403), (status=409), (status=413), (status=422), (status=429), (status=503)))]
-pub(crate) async fn chat(
-    State(state): State<AppState>,
-    Extension(deadline): Extension<GenerationAgentDeadline>,
-    auth: AdminAuth,
-    request: Request,
-) -> Result<Response, AppError> {
-    let input = NextStudioChatInput::extract(request, &state).await?;
-    let invalid = || {
-        AppError::unprocessable(
-            ErrorCode::InvalidRequestBody,
-            "请核对提问并精简历史记录和参考资料",
-        )
-    };
+fn invalid() -> AppError {
+    AppError::unprocessable(
+        ErrorCode::InvalidRequestBody,
+        "请核对提问并精简历史记录和参考资料",
+    )
+}
+
+async fn prepare(input: NextStudioChatInput, actor: Uuid) -> Result<Vec<u8>, AppError> {
     if !input.valid() {
         return Err(invalid());
     }
-    let actor = auth.subject;
-    let allow_context = input.context_report.unwrap_or_default();
-    // Both the text history and the inline images may now be several MiB.
-    let body = tokio::task::spawn_blocking(move || input.agent_body(actor))
+    tokio::task::spawn_blocking(move || input.agent_body(actor))
         .await
-        .map_err(AppError::internal)??;
+        .map_err(AppError::internal)?
+}
+
+async fn dispatch(
+    state: &AppState,
+    operation: &str,
+    body: Vec<u8>,
+    deadline: Option<Instant>,
+) -> Result<reqwest::Response, AppError> {
     let config = state.vocabulary_agent.as_deref().ok_or_else(unavailable)?;
-    let response = config
+    let mut request = config
         .client
-        .post(format!("{}/v2/lexicon/studio/chat", config.base_url))
+        .post(format!("{}/v2/lexicon/studio/{operation}", config.base_url))
         .bearer_auth(&config.outbound_token)
         .header(header::CONTENT_TYPE, "application/json")
-        .body(body)
-        .timeout(
+        .body(body);
+    if let Some(deadline) = deadline {
+        request = request.timeout(
             deadline
-                .0
                 .checked_duration_since(Instant::now())
                 .ok_or_else(unavailable)?,
-        )
-        .send()
-        .await
-        .map_err(|_| unavailable())?;
+        );
+    }
+    let response = request.send().await.map_err(|_| unavailable())?;
     match response.status() {
-        StatusCode::OK
-            if response
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.split(';').next())
-                .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/x-ndjson")) => {}
-        StatusCode::CONFLICT => {
-            return Err(AppError::conflict(
-                ErrorCode::IdempotencyConflict,
-                None,
-                "这次提问已受理，请勿重复提交",
-            ));
-        }
-        StatusCode::TOO_MANY_REQUESTS => {
-            return Err(AppError::rate_limited(
-                ErrorCode::LexiconAssistantRateLimited,
-                "提问过于频繁，请稍后再试",
-            ));
-        }
+        StatusCode::TOO_MANY_REQUESTS => Err(AppError::rate_limited(
+            ErrorCode::LexiconAssistantRateLimited,
+            "提问过于频繁，请稍后再试",
+        )),
         StatusCode::UNPROCESSABLE_ENTITY => {
             #[derive(Deserialize)]
             struct AgentProblem {
@@ -436,7 +418,42 @@ pub(crate) async fn chat(
                     ..Default::default()
                 }));
             }
-            return Err(invalid());
+            Err(invalid())
+        }
+
+        _ => Ok(response),
+    }
+}
+
+#[utoipa::path(post, path="/api/v1/admin/lexicon-next/studio/chat",
+    tag="admin-lexicon-next", security(("bearer_auth"=[])), request_body=NextStudioChatInput,
+    responses((status=200,body=NextStudioEvent,content_type="application/x-ndjson",
+        description="每行一个事件。仅以 done 结束的完整回答可采纳，中断后不要自动重发。"),
+        (status=401), (status=403), (status=409), (status=413), (status=422), (status=429), (status=503)))]
+pub(crate) async fn chat(
+    State(state): State<AppState>,
+    Extension(deadline): Extension<GenerationAgentDeadline>,
+    auth: AdminAuth,
+    request: Request,
+) -> Result<Response, AppError> {
+    let input = NextStudioChatInput::extract(request, &state).await?;
+    let allow_context = input.context_report.unwrap_or_default();
+    let body = prepare(input, auth.subject).await?;
+    let response = dispatch(&state, "chat", body, Some(deadline.0)).await?;
+    match response.status() {
+        StatusCode::OK
+            if response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.split(';').next())
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/x-ndjson")) => {}
+        StatusCode::CONFLICT => {
+            return Err(AppError::conflict(
+                ErrorCode::IdempotencyConflict,
+                None,
+                "这次提问已受理，请勿重复提交",
+            ));
         }
         _ => return Err(unavailable()),
     }
