@@ -93,7 +93,7 @@ impl NextExampleOptions {
 }
 
 // Parse null explicitly so enum selectors return a data error (422) rather than a syntax error.
-fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+pub(super) fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -123,6 +123,14 @@ pub struct NextAgentInput {
     )]
     #[schema(nullable = false)]
     pub example_options: Option<NextExampleOptions>,
+    /// Private editor instructions. Together with the actor and snapshot they scope candidate reuse.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schema(nullable = false, min_length = 1, max_length = 4000)]
+    pub studio_instructions: Option<String>,
     /// Bypass cached candidates when generating forms or grammar independently.
     /// With the x-tsz-next-section-candidates: v1 header, also supports a single groups,
     /// senses, definitions, equivalents, relations, examples or translations section,
@@ -619,6 +627,10 @@ async fn prepare<'a>(
         ));
     }
     if input.run_id.is_nil()
+        || input
+            .studio_instructions
+            .as_ref()
+            .is_some_and(|rules| rules.trim().is_empty() || rules.chars().count() > 4000)
         || (input.force_refresh
             && reusable_section(&input.sections, supports_section_candidates(headers)).is_none())
         || input.headword.trim().is_empty()
@@ -756,6 +768,11 @@ async fn prepare<'a>(
         scope["equivalent_catalog"] =
             json!({"registers": options(catalog.registers), "domains": options(catalog.domains)});
     }
+    if let Some(rules) = &input.studio_instructions {
+        // Keep the negotiated candidate protocol. The Agent binds private candidates
+        // to this actor, the exact instructions and the snapshot, even on refresh.
+        scope["studio_instructions"] = json!(rules);
+    }
     if let Some(options) = &input.example_options {
         scope["example_options"] = json!(options);
     }
@@ -807,7 +824,7 @@ async fn decode<T: DeserializeOwned>(response: Response) -> Result<T, AppError> 
     decode_body(response, 300_000).await
 }
 
-async fn decode_body<T: DeserializeOwned>(
+pub(super) async fn decode_body<T: DeserializeOwned>(
     mut response: Response,
     limit: usize,
 ) -> Result<T, AppError> {

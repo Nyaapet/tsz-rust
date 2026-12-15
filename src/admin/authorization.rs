@@ -214,6 +214,21 @@ pub const ROUTE_POLICIES: &[(&str, &str, RoutePolicy)] = &[
     ),
     (
         "GET",
+        "/lexicon-next/studio",
+        RoutePolicy::All(&["words.access", "words.edit"]),
+    ),
+    (
+        "PUT",
+        "/lexicon-next/studio",
+        RoutePolicy::All(&["words.access", "words.edit"]),
+    ),
+    (
+        "POST",
+        "/lexicon-next/studio/chat",
+        RoutePolicy::All(&["words.access", "words.edit"]),
+    ),
+    (
+        "GET",
         "/lexicon-next/capabilities",
         RoutePolicy::All(&["words.access"]),
     ),

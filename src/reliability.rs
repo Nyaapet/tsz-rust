@@ -12,6 +12,8 @@ use std::{panic::AssertUnwindSafe, time::Duration};
 // refresh/advance calls and their response bodies together, leaving time for the
 // post-dispatch access and revision checks before the HTTP boundary expires.
 const GENERATION_AGENT_SECONDS: u64 = 50;
+// Studio uses a single deadline across request parsing, dispatch and streaming.
+const STUDIO_CHAT_SECONDS: u64 = 165;
 #[derive(Clone, Copy)]
 pub(crate) struct GenerationAgentDeadline(pub tokio::time::Instant);
 
@@ -40,6 +42,13 @@ pub async fn boundary(mut request: Request, next: Next) -> Response {
             tokio::time::Instant::now() + Duration::from_secs(26),
         ));
         28
+    } else if route == "/api/v1/admin/lexicon-next/studio/chat"
+        && request.method() == axum::http::Method::POST
+    {
+        request.extensions_mut().insert(GenerationAgentDeadline(
+            tokio::time::Instant::now() + Duration::from_secs(STUDIO_CHAT_SECONDS),
+        ));
+        STUDIO_CHAT_SECONDS
     } else if route == "/api/v1/admin/lexicon-next/entries/{id}/generation"
         && request.method() == axum::http::Method::POST
     {

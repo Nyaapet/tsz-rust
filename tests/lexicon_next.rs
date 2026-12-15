@@ -26,6 +26,24 @@ mod example_assistant;
 #[path = "lexicon_next/form_assistant.rs"]
 mod form_assistant;
 
+#[path = "lexicon_next/studio.rs"]
+mod studio;
+
+async fn with_agent(pool: PgPool, routes: axum::Router) -> (AppState, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let mut state = AppState::for_test(pool);
+    state.vocabulary_agent = Some(std::sync::Arc::new(
+        tsz_rust::question_bank::worker::AgentConfig {
+            base_url,
+            outbound_token: "local-test-service-token-000000000".into(),
+            client: reqwest::Client::new(),
+        },
+    ));
+    (state, server)
+}
+
 async fn admin(pool: &PgPool, permissions: &[&str]) -> Uuid {
     let id = Uuid::now_v7();
     AdminRepository::new(pool.clone())
