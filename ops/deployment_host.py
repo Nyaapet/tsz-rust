@@ -248,13 +248,19 @@ def configuration():
     for line in (ROOT / ".env").read_text().splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
             continue
-        if line.startswith("export "):
-            line = line[7:]
         key, separator, value = line.partition("=")
         require(separator and re.fullmatch(r"[A-Z][A-Z0-9_]*", key.strip()), "unsupported_environment_file")
-        tokens = shlex.split(value, comments=True, posix=True)
-        require(len(tokens) <= 1 and "$" not in value and "`" not in value, "unsupported_environment_expansion")
-        values[key.strip()] = tokens[0] if tokens else ""
+        # Restrict the input to forms shared by the candidate and systemd.
+        # A trailing "# note" is part of an EnvironmentFile value, not a comment.
+        value = value.strip()
+        require(not any(c in value for c in ("$", "`", "\\", "\x00")), "unsupported_environment_expansion")
+        if value.startswith(("'", '"')):
+            require(len(value) >= 2 and value.endswith(value[0]) and value[0] not in value[1:-1],
+                    "unsupported_environment_file")
+            value = value[1:-1]
+        else:
+            require(not re.search(r"""[\s'"]""", value), "unsupported_environment_file")
+        values[key.strip()] = value
     require(values.get("COOKIE_SECURE", "true") == "true", "cookie_secure_required")
     return values
 
@@ -314,7 +320,7 @@ def check_service_configuration(plan=None, *, slot=None):
     cfg = configuration()
     settings = [line.split('=', 1) for line in run([
         'systemctl', 'show', slot.unit, '-p', 'EnvironmentFiles', '-p', 'Environment',
-        '-p', 'WorkingDirectory', '-p', 'User', '-p', 'Group',
+        '-p', 'WorkingDirectory', '-p', 'User', '-p', 'Group', '-p', 'PassEnvironment', '-p', 'UnsetEnvironment',
     ]).decode().splitlines() if '=' in line]
     environment_files = ' '.join(value for key, value in settings if key == 'EnvironmentFiles')
     settings = dict(settings)
@@ -322,13 +328,17 @@ def check_service_configuration(plan=None, *, slot=None):
     managed_env = base_env + f' {slots.override_file(slot)} (ignore_errors=no)'
     require(environment_files in (base_env, managed_env)
             and settings.get('WorkingDirectory') == str(ROOT), 'unsupported_service_configuration')
-    overrides = dict(item.split('=', 1) for item in shlex.split(settings.get('Environment', '')) if '=' in item)
-    # The check binary receives the .env settings, not systemd-only provider overrides.
-    require(all(value == cfg.get(key, CONFIG_DEFAULTS.get(key, ''))
-                for key, value in overrides.items()
-                if key in CONFIG_KEYS or key == "DEEPSEEK_API_KEY" or key.startswith((
-                    "LEARNING_TRANSLATION_REVIEW_", "VOCABULARY_AGENT_", "HANDWRITING_", "AZURE_SPEECH_"
-                ))), 'service_configuration_override')
+    if environment_files == managed_env:
+        override = slots.override_file(slot)
+        require(override.is_file() and not override.is_symlink()
+                and override.read_bytes() == slots.override_content(slot).encode(), "unsupported_slot_configuration")
+    # Reject settings absent from the candidate environment, including explicit
+    # empty values. Avoid maintaining a separate list of application settings.
+    require(not settings.get("PassEnvironment") and not settings.get("UnsetEnvironment"),
+            "service_configuration_override")
+    for assignment in shlex.split(settings.get("Environment", "")):
+        key, separator, value = assignment.partition("=")
+        require(separator and value == cfg.get(key, CONFIG_DEFAULTS.get(key)), "service_configuration_override")
     if plan is not None:
         if plan.get("overlap_from"):
             require(settings.get("User", "") in ("", "root") and settings.get("Group", "") in ("", "root"),
@@ -337,9 +347,11 @@ def check_service_configuration(plan=None, *, slot=None):
     return cfg
 
 
-def start_formal(plan):
+def start_formal(plan, *, restoring=False):
     slot = baseline_slot(plan)
     check_service_configuration(plan, slot=slot)
+    if not restoring:
+        check_preflight_snapshot(state(plan))
     run(['systemctl', 'start', slot.unit])
 
 
@@ -750,7 +762,7 @@ def recover(plan, credentials):
         run([str(slot.binary), "deploy-undo-migrations", str(minimum), str(maximum)], environment=process_environment(plan), timeout=120)
         require(ledger() == original, "recovery_ledger_mismatch")
     manifests.restore_deployment(backup_dir=transaction(plan) / "backup", artifact=slot.binary, manifest_path=MANIFEST)
-    start_formal(plan)
+    start_formal(plan, restoring=True)
     wait_formal(plan["baseline"]["service"]["file_sha256"], slot=slot)
     auth_smoke(plan, "recovery", credentials)
     manifests.verify_manifest(MANIFEST, slot.binary)

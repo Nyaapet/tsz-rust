@@ -441,17 +441,68 @@ class HostOperationTests(unittest.TestCase):
                         host.action("formal_start", plan, None, None)
                     start.assert_not_called()
 
-    def test_systemd_cannot_inject_an_unchecked_translation_provider(self):
+    def test_systemd_cannot_inject_unchecked_service_settings(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             with self.environment(root):
                 self.prepare(root)
                 settings = (f"EnvironmentFiles={host.ROOT}/.env (ignore_errors=no)\n"
-                            "Environment=LEARNING_TRANSLATION_REVIEW_PROVIDER=opencode_go_decision\n"
+                            f"WorkingDirectory={host.ROOT}\n")
+                for extra in ("Environment=LEARNING_TRANSLATION_REVIEW_PROVIDER=opencode_go_decision",
+                              "Environment=AZURE_SPEECH_ENABLED=",
+                              "Environment=AVATAR_PUBLIC_BASE_URL=https://example.invalid",
+                              "UnsetEnvironment=DEEPSEEK_API_KEY", "PassEnvironment=LEARNING_TRANSLATION_REVIEW_MODEL"):
+                    with self.subTest(extra=extra), patch.object(host, "run", return_value=(settings+extra).encode()):
+                        with self.assertRaisesRegex(host.HostError, "^service_configuration_override$"):
+                            host.check_service_configuration()
+
+    def test_managed_slot_file_must_match_the_template_before_cutover(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.environment(root):
+                self.prepare(root)
+                slot = host.slots.LEGACY
+                host.slots.provision(Mock(), slot)
+                override = host.slots.override_file(slot)
+                settings = (f"EnvironmentFiles={host.ROOT}/.env (ignore_errors=no)\n"
+                            f"EnvironmentFiles={override} (ignore_errors=no)\n"
                             f"WorkingDirectory={host.ROOT}\n")
                 with patch.object(host, "run", return_value=settings.encode()):
-                    with self.assertRaisesRegex(host.HostError, "^service_configuration_override$"):
-                        host.check_service_configuration()
+                    host.check_service_configuration(slot=slot)
+                    with override.open("a") as extra:
+                        extra.write("LEARNING_TRANSLATION_REVIEW_PROVIDER=opencode_go_decision\n")
+                    with self.assertRaisesRegex(host.HostError, "^unsupported_slot_configuration$"):
+                        host.check_service_configuration(slot=slot)
+
+    def test_environment_file_must_have_the_same_meaning_for_systemd(self):
+        with tempfile.TemporaryDirectory() as directory, self.environment(Path(directory)):
+            self.prepare(Path(directory))
+            env = host.ROOT / ".env"
+            env.write_text("KEY='literal # hash'\n# comment\n")
+            self.assertEqual(host.configuration(), {"KEY": "literal # hash"})
+            for line in ("LEARNING_TRANSLATION_REVIEW_PROVIDER=deepseek # note", "export KEY=secret",
+                         'KEY=some"thing"', 'KEY="unterminated'):
+                with self.subTest(line=line):
+                    env.write_text(line+"\n")
+                    with self.assertRaises(host.HostError):
+                        host.configuration()
+
+    def test_formal_start_rechecks_snapshot_after_candidate_shutdown(self):
+        with tempfile.TemporaryDirectory() as directory, self.environment(Path(directory)):
+            plan = self.prepare(Path(directory))
+            self.acquire(plan)
+            host.write_incoming(plan, io.BytesIO(Path(plan["artifact_path"]).read_bytes()))
+            host.begin_mutation(plan)
+            def change_during_shutdown(_plan):
+                with (host.ROOT / ".env").open("a") as env:
+                    env.write("LEARNING_TRANSLATION_REVIEW_PROVIDER=opencode_go_decision\n")
+            settings = f"EnvironmentFiles={host.ROOT}/.env (ignore_errors=no)\nWorkingDirectory={host.ROOT}\n"
+            with patch.object(host, "stop_candidate", side_effect=change_during_shutdown), \
+                    patch.object(host, "run", return_value=settings.encode()) as command, patch.object(host, "wait_formal"):
+                with self.assertRaisesRegex(host.HostError, "^deployment_configuration_changed$"):
+                    host.action("formal_start", plan, None, None)
+                self.assertEqual(command.call_count, 1)
+                self.assertEqual(command.call_args.args[0][:2], ["systemctl", "show"])
 
     def test_backup_and_atomic_install_bind_original_and_ci_digest(self):
         with tempfile.TemporaryDirectory() as directory:
