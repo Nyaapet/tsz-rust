@@ -170,6 +170,36 @@ class DeploymentTransactionTests(unittest.TestCase):
             self.assertEqual(adapter.calls.count("cutover"), 2)
             self.assertFalse(host.LOCK.exists())
 
+    def test_candidate_config_blocks_before_mutation_and_releases_both_locks(self):
+        for overlap in (False, True):
+            for provider, stage in (("opencode_go_decision", "candidate_config_translation_review_invalid"),
+                                    ("bad_output", "candidate_config_check_failed"),
+                                    ("silent", "candidate_config_check_failed")):
+                with self.subTest(overlap=overlap, provider=provider), tempfile.TemporaryDirectory() as directory, \
+                        self.transaction(Path(directory), overlap=overlap) as (plan, controller, _, service):
+                    original = host.MANIFEST.read_bytes()
+                    with (host.ROOT / ".env").open("a") as env:
+                        env.write(f"LEARNING_TRANSLATION_REVIEW_PROVIDER={provider}\nDEEPSEEK_API_KEY=private-fixture\n")
+                    with patch.object(host, "stop_controlled_slot") as stop, \
+                            patch.object(host.slots, "route", return_value={"web": 8383, "admin": 8383}), \
+                            patch.object(host.slots, "configured_slot", return_value=host.slots.LEGACY), \
+                            patch.object(host.slots, "pid", return_value=42), \
+                            patch.object(host.slots, "ensure_owner", side_effect=host.HostError("too_late")) as prepare:
+                        result = controller.apply(plan)
+                    self.assertEqual(result["failed_stage"], stage)
+                    self.assertEqual(result["status"], "blocked")
+                    self.assertFalse(result["mutation_started"])
+                    self.assertFalse(host.state(plan)["mutation_started"])
+                    self.assertNotIn("private-fixture", json.dumps(result))
+                    self.assertEqual(host.state(plan)["completed"], ["backup", "upload"])
+                    self.assertTrue(service["running"])
+                    stop.assert_not_called()
+                    prepare.assert_not_called()
+                    self.assertFalse(host.LOCK.exists())
+                    self.assertFalse((controller.directory / "active").exists())
+                    self.assertEqual(host.BINARY.read_bytes(), b"previous-binary")
+                    self.assertEqual(host.MANIFEST.read_bytes(), original)
+
     def test_controller_and_host_complete_actual_file_transaction(self):
         with tempfile.TemporaryDirectory() as directory, self.transaction(Path(directory)) as (plan,controller,adapter,service):
             result=controller.apply(plan)

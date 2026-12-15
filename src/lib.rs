@@ -29,6 +29,7 @@ pub mod request_id;
 pub mod safe_log;
 pub mod session;
 pub mod speech;
+pub mod startup;
 pub mod state;
 pub mod teacher_certification;
 pub mod teacher_classes;
@@ -285,6 +286,8 @@ fn unavailable(reason: &str) -> (StatusCode, Json<serde_json::Value>) {
 /// 总入口：读配置 -> 绑端口 -> serve。绑socket的部分不适合单测
 /// 所以和 router() 分开，让逻辑（router）可测、启动（run）够薄。
 pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> anyhow::Result<()> {
+    let services = startup::Services::prepare(&config)?;
+
     // 启动即迁移：migrations/ 于编译期内嵌进二进制（sqlx 的 `migrate` feature），
     // 部署到空库时自动建表/升级——裸机部署无需单独跑 `sqlx migrate run`，二进制自带迁移。
     // 放在 bind 之前：迁移未完成不开始收流量，避免 readyz 过早报 ready。
@@ -312,23 +315,6 @@ pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> a
     // 免得第一个打到不存在账号的登录请求在 async worker 上现算、拖慢当时的在途请求。
     let _ = platform::dummy_hash();
 
-    // 构建仅做本地配置装配，不发远端请求；未配置时得到空 registry。
-    let object_storage = match &config.test_resources {
-        Some(test) => test.registry(None)?,
-        None => config.object_storage.build_registry()?,
-    };
-    let speech_provider = config
-        .azure_speech
-        .as_ref()
-        .map(|speech| speech.build_provider())
-        .transpose()?
-        .map(|provider| Arc::new(provider) as Arc<dyn speech::SpeechProvider>);
-    let follow_along_speech = config
-        .azure_speech
-        .as_ref()
-        .map(|speech| speech.build_follow_along())
-        .transpose()?
-        .map(Arc::new);
     let addr = std::net::SocketAddr::new(config.bind_ip, config.port.get());
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     tracing::info!("listening on {addr}");
@@ -372,16 +358,16 @@ pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> a
         invitation_reward_amount,
         login_reward_enabled: config.login_reward_enabled,
         learning_memory_enabled: config.learning_memory_enabled,
-        handwriting: crate::learning_tasks::handwriting::InkRecognizer::from_env()?.map(Arc::new),
-        object_storage,
+        handwriting: services.handwriting,
+        object_storage: services.storage,
         test_resources: config.test_resources.map(Arc::new),
         test_resource_purge_enabled: config.test_resource_purge_enabled,
         avatar_public_base_url: config.avatar_public_base_url,
-        speech_provider,
-        follow_along_speech,
+        speech_provider: services.speech,
+        follow_along_speech: services.follow_along,
         smart_lexicon_v3_flags: config.smart_lexicon_v3_flags,
         lexicon_probe: Default::default(),
-        vocabulary_agent: crate::question_bank::worker::AgentConfig::from_env()?,
+        vocabulary_agent: services.agent,
         multiselect_review_enabled: config.multiselect_review_enabled,
         private_recommendations_enabled: config.private_recommendations_enabled,
         private_recommendations_run_id: config.private_recommendations_run_id,
@@ -390,7 +376,7 @@ pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> a
         lexicon_next_example_review_required: config.lexicon_next_example_review_required,
         lexicon_next_entry_assistant_enabled: config.lexicon_next_entry_assistant_enabled,
         class_name_suggestions_shared: config.class_name_suggestions_shared,
-        translation_reviewer: crate::learning_tasks::translation::Reviewer::from_env()?,
+        translation_reviewer: services.reviewer,
     };
 
     let (stop, shutdown) = tokio::sync::watch::channel(false);

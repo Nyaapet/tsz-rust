@@ -125,3 +125,48 @@ async fn separately_built_routers_keep_state_and_request_ids_independent() {
         );
     }
 }
+
+#[test]
+fn deployment_preflight_checks_startup_settings_without_a_database_or_model() {
+    let directory = tempfile::tempdir().unwrap();
+    let run = |settings: &[(&str, &str)], expected: &str| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_tsz-rust"))
+            .current_dir(directory.path())
+            .env_clear()
+            .env("DATABASE_URL", "postgres://postgres@127.0.0.1:1/unused")
+            .env("REDIS_URL", "redis://127.0.0.1:1/0")
+            .env("JWT_SECRET", "preflight-web-0123456789abcdef0123456789")
+            .env(
+                "ADMIN_JWT_SECRET",
+                "preflight-admin-0123456789abcdef0123456789",
+            )
+            .envs(settings.iter().copied())
+            .arg("deploy-check-config")
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), expected);
+        assert_eq!(output.status.success(), expected == "ok");
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("private-fixture"));
+    };
+    let provider = "LEARNING_TRANSLATION_REVIEW_PROVIDER";
+    let key = ("DEEPSEEK_API_KEY", "private-fixture");
+    let deepseek = (provider, "deepseek");
+    let legacy = (provider, "opencode_go_decision");
+    run(&[legacy, key], "translation_review");
+    run(&[deepseek], "translation_review");
+    run(
+        &[deepseek, key, ("LEARNING_TRANSLATION_REVIEW_MODEL", "old")],
+        "translation_review",
+    );
+    run(&[deepseek, key], "ok");
+    run(&[], "ok");
+    run(&[("PORT", "private-fixture")], "config");
+    run(
+        &[("VOCABULARY_AGENT_TOKEN", "private-fixture")],
+        "vocabulary_agent",
+    );
+    run(
+        &[("HANDWRITING_PADDLEOCR_ADDR", "private-fixture")],
+        "handwriting",
+    );
+}

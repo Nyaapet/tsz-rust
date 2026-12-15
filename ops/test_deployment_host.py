@@ -396,6 +396,63 @@ class HostOperationTests(unittest.TestCase):
                 with self.assertRaisesRegex(host.HostError, "^artifact_pull_range_mismatch$"):
                     host.download_archive(archive, download)
 
+    def test_config_probe_verifies_upload_and_rejects_timeout_or_concurrent_edit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.environment(root):
+                plan = self.prepare(root)
+                self.acquire(plan)
+                host.write_incoming(plan, io.BytesIO(Path(plan["artifact_path"]).read_bytes()))
+                incoming = host.transaction(plan) / "incoming"
+
+                def edit(*args, **kwargs):
+                    with (host.ROOT / ".env").open("a") as env:
+                        env.write("LEARNING_TRANSLATION_REVIEW_PROVIDER=opencode_go_decision\n")
+                    return Mock(returncode=0, stdout=b"ok\n")
+
+                with patch.object(host.subprocess, "run", side_effect=edit):
+                    with self.assertRaisesRegex(host.HostError, "^deployment_configuration_changed$"):
+                        host.begin_mutation(plan)
+                with patch.object(host.subprocess, "run", side_effect=host.subprocess.TimeoutExpired("probe", 15)):
+                    with self.assertRaisesRegex(host.HostError, "^candidate_config_check_timeout$"):
+                        host.begin_mutation(plan)
+                incoming.write_bytes(b"untrusted")
+                with patch.object(host.subprocess, "run") as invoke:
+                    with self.assertRaisesRegex(host.HostError, "^uploaded_digest_mismatch$"):
+                        host.begin_mutation(plan)
+                    invoke.assert_not_called()
+                self.assertFalse(host.state(plan)["mutation_started"])
+
+    def test_checked_config_cannot_drift_before_candidate_or_formal_start(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.environment(root):
+                plan = self.prepare(root)
+                self.acquire(plan)
+                host.write_incoming(plan, io.BytesIO(Path(plan["artifact_path"]).read_bytes()))
+                host.begin_mutation(plan)
+                with (host.ROOT / ".env").open("a") as env:
+                    env.write("LEARNING_TRANSLATION_REVIEW_PROVIDER=opencode_go_decision\n")
+                with self.assertRaisesRegex(host.HostError, "^deployment_configuration_changed$"):
+                    host.process_environment(plan)
+                with patch.object(host, "start_formal") as start, patch.object(host, "wait_formal"), \
+                        patch.object(host, "stop_candidate"):
+                    with self.assertRaisesRegex(host.HostError, "^deployment_configuration_changed$"):
+                        host.action("formal_start", plan, None, None)
+                    start.assert_not_called()
+
+    def test_systemd_cannot_inject_an_unchecked_translation_provider(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.environment(root):
+                self.prepare(root)
+                settings = (f"EnvironmentFiles={host.ROOT}/.env (ignore_errors=no)\n"
+                            "Environment=LEARNING_TRANSLATION_REVIEW_PROVIDER=opencode_go_decision\n"
+                            f"WorkingDirectory={host.ROOT}\n")
+                with patch.object(host, "run", return_value=settings.encode()):
+                    with self.assertRaisesRegex(host.HostError, "^service_configuration_override$"):
+                        host.check_service_configuration()
+
     def test_backup_and_atomic_install_bind_original_and_ci_digest(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -626,6 +683,7 @@ class HostOperationTests(unittest.TestCase):
             with self.environment(root):
                 plan = self.prepare(root)
                 self.acquire(plan)
+                host.write_incoming(plan, io.BytesIO(Path(plan["artifact_path"]).read_bytes()))
                 commands = []
 
                 def run(command, *, timeout=30):

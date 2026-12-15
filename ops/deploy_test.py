@@ -431,7 +431,8 @@ class Controller:
                 state.update(status="accepted", phase="accepted", pending=None)
             elif observed.get("mutation_started") is False:
                 self.host.abort_unmutated(plan)
-                state.update(status="blocked", phase="blocked", pending=None)
+                # A cutover intent may have failed the candidate check before stop.
+                state.update(status="blocked", phase="blocked", pending=None, mutation_started=False)
             else:
                 state.update(phase="recovering", status="recovering")
                 self.save(state, "recovery_intent")
