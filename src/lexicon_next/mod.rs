@@ -138,6 +138,34 @@ pub fn router() -> Router<AppState> {
                 .layer(DefaultBodyLimit::max(40 * 1024 * 1024))
                 .layer(private_headers.clone()),
         )
+        .route(
+            "/studio/threads",
+            axum::routing::get(studio::parts::threads).layer(private_headers.clone()),
+        )
+        .route(
+            "/studio/threads/{id}",
+            axum::routing::get(studio::parts::thread).layer(private_headers.clone()),
+        )
+        .route(
+            "/studio/catalog",
+            axum::routing::get(studio::parts::catalog).layer(private_headers.clone()),
+        )
+        .route(
+            "/studio/changes",
+            axum::routing::post(studio::parts::changes)
+                .layer(DefaultBodyLimit::max(studio::MAX_BODY_BYTES))
+                .layer(private_headers.clone()),
+        )
+        .route(
+            "/studio/estimate",
+            axum::routing::post(studio::usage::estimate)
+                .layer(DefaultBodyLimit::max(40 * 1024 * 1024))
+                .layer(private_headers.clone()),
+        )
+        .route(
+            "/studio/receipt",
+            axum::routing::post(studio::usage::receipt).layer(private_headers.clone()),
+        )
         .route("/draft-schema", get(draft_schema))
         .route(
             "/test-fixtures/dialect-pair",

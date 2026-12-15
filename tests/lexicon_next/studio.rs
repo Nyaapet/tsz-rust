@@ -48,6 +48,12 @@ async fn studio_requires_edit_access_before_parsing_or_dispatching(pool: PgPool)
         ("GET", "/studio"),
         ("PUT", "/studio"),
         ("POST", "/studio/chat"),
+        ("GET", "/studio/threads"),
+        ("GET", "/studio/threads/id"),
+        ("GET", "/studio/catalog"),
+        ("POST", "/studio/changes"),
+        ("POST", "/studio/estimate"),
+        ("POST", "/studio/receipt"),
     ] {
         for (actor, status) in [
             (None, StatusCode::UNAUTHORIZED),
@@ -796,6 +802,561 @@ async fn context_report_is_optional_first_unique_bounded_and_opt_in(pool: PgPool
                     .any(|e| e["type"] == "done" || e.get("prompt").is_some())
             );
         }
+    }
+    server.abort();
+}
+
+fn thread_doc(id: &str, title: &str, revision: i64) -> Value {
+    json!({"revision":revision,"document":json!({
+        "id":id, "title":title,"rules":"rules","section":"all","name":"",
+        "references":[{"name":"ref","text":"excerpt"}],
+        "turns":[{"question":"question","answer":"answer","sources":["file"],"mode":"chat","status":"done"}]
+    }).to_string()})
+}
+
+#[sqlx::test]
+async fn studio_scale_legacy_search_and_account_boundaries(pool: PgPool) {
+    let owner = admin(&pool, EDIT).await;
+    let other = admin(&pool, EDIT).await;
+    let state = AppState::for_test(pool);
+    let get = |actor, path| call(&state, Some(actor), "GET", path, Value::Null);
+    let a = thread_doc("a/b", "A", 1);
+    let mut doc = json!({"format":1,"templates":[],"library":[],"threads":[
+        serde_json::from_str::<Value>(a["document"].as_str().unwrap()).unwrap()
+    ]});
+    let legacy = json!({"revision":0,"document":serde_json::to_string_pretty(&doc).unwrap()});
+    let saved = call(&state, Some(owner), "PUT", "/studio", legacy).await;
+    assert_eq!(saved.0, StatusCode::OK);
+    let path = "/studio/threads?page=1&page_size=1&q=ANSWER";
+    let response = send(&state, owner, "GET", path, &Value::Null).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "private, no-store");
+    let page = get(owner, path).await.1;
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["items"][0]["id"], "a/b");
+    assert_eq!(page["items"][0]["match_index"], 0);
+    assert_eq!(page["items"][0]["match_text"], "answer");
+    assert_eq!(get(owner, "/studio/threads/a%2Fb").await.1, a);
+    assert_eq!(get(other, path).await.1["total"], 0);
+    assert_eq!(
+        get(other, "/studio/threads/a%2Fb").await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get(other, "/studio/catalog").await.1,
+        json!({"revision":0,"document":""})
+    );
+    doc.as_object_mut().unwrap().remove("threads");
+    let catalog = get(owner, "/studio/catalog").await.1;
+    assert_eq!(catalog["revision"], 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(catalog["document"].as_str().unwrap()).unwrap(),
+        doc
+    );
+    assert_eq!(get(owner, "/studio").await, saved);
+    let opaque = json!({"revision":1,"document":"{\"unrecognized\":true}"});
+    let saved = call(&state, Some(owner), "PUT", "/studio", opaque).await;
+    assert_eq!(saved.0, StatusCode::OK);
+    let patch = json!({"upserts":[thread_doc("b","B",0)],"deletes":[]});
+    assert_eq!(
+        call(&state, Some(owner), "POST", "/studio/changes", patch)
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(get(owner, "/studio").await, saved);
+}
+
+#[sqlx::test]
+async fn studio_scale_resource_cas_and_global_rollback(pool: PgPool) {
+    let owner = admin(&pool, EDIT).await;
+    let state = AppState::for_test(pool);
+    let change = |body| call(&state, Some(owner), "POST", "/studio/changes", body);
+    let get = |path| call(&state, Some(owner), "GET", path, Value::Null);
+    let a = thread_doc("a", "A", 0);
+    let b = thread_doc("b", "B", 0);
+    let catalog = json!({"revision":0,"document":r#"{"format":2,"templates":[],"library":[]}"#});
+    let initial = change(json!({"upserts":[a,b],"deletes":[],"catalog":catalog})).await;
+    assert_eq!(
+        initial,
+        (
+            StatusCode::OK,
+            json!({"revision":1,"threads":[{"id":"a","revision":1},{"id":"b","revision":1}],"catalog_revision":1})
+        )
+    );
+    let backup = get("/studio").await.1;
+    let update = |id, title| change(json!({"upserts":[thread_doc(id,title,1)],"deletes":[]}));
+    let (first, second) = tokio::join!(update("a", "A2"), update("b", "B2"));
+    assert_eq!(first.0, StatusCode::OK);
+    assert_eq!(second.0, StatusCode::OK);
+    assert_eq!(update("a", "stale").await.0, StatusCode::CONFLICT);
+    let a = get("/studio/threads/a").await.1;
+    let stale =
+        json!({"upserts":[],"deletes":[{"id":"a","revision":a["revision"]}],"catalog":catalog});
+    assert_eq!(change(stale).await.0, StatusCode::CONFLICT);
+    assert_eq!(get("/studio/threads/a").await.1, a);
+    assert_eq!(get("/studio/catalog").await.1["revision"], 1);
+    let before = get("/studio").await.1;
+    assert_eq!(before["revision"], 3);
+    assert!(before["document"].as_str().unwrap().contains("A2"));
+    assert!(before["document"].as_str().unwrap().contains("B2"));
+    let restore = |revision| {
+        call(
+            &state,
+            Some(owner),
+            "PUT",
+            "/studio",
+            json!({"revision":revision,"document":backup["document"]}),
+        )
+    };
+    assert_eq!(restore(1).await.0, StatusCode::CONFLICT);
+    assert_eq!(
+        change(json!({"upserts":[],"deletes":[{"id":"a","revision":a["revision"]}]}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(get("/studio/threads/a").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(restore(4).await.0, StatusCode::OK);
+    assert_eq!(get("/studio/threads/a").await.1, thread_doc("a", "A", 5));
+}
+
+#[sqlx::test]
+async fn studio_scale_gateway_binds_actor_and_preserves_unknown_usage(pool: PgPool) {
+    let owner = admin(&pool, EDIT).await;
+    let other = admin(&pool, EDIT).await;
+    let body = question();
+    let request = body["request_id"].clone();
+    let receipt = json!({"request_id":request,"call_id":null,"input_tokens":null,"output_tokens":0,"cache_hit_tokens":0,"cache_miss_tokens":null,"duration_ms":null});
+    let expected = receipt.clone();
+    let estimate = json!({"input_tokens":120,"sent_tokens":120,"compressed":false,"window_tokens":1048576,"output_tokens":8192,"history_messages":2,"recent_messages":2,"excerpt_messages":0,"fixed_tokens":42,"image_tokens":0});
+    let planned = estimate.clone();
+    let routes = Router::new()
+        .route(
+            "/v2/lexicon/studio/receipt",
+            post(move |Json(input): Json<Value>| {
+                let found = expected.clone();
+                async move {
+                    if input != json!({"actor_id":owner,"request_id":found["request_id"]}) {
+                        return StatusCode::NOT_FOUND.into_response();
+                    }
+                    Json(found).into_response()
+                }
+            }),
+        )
+        .route(
+            "/v2/lexicon/studio/estimate",
+            post(move |Json(input): Json<Value>| {
+                let result = planned.clone();
+                async move {
+                    assert_eq!(input["actor_id"], json!(owner));
+                    if input["question"] == "limit" {
+                        return (
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            Json(json!({"code":"context_limit"})),
+                        )
+                            .into_response();
+                    }
+                    Json(result).into_response()
+                }
+            }),
+        );
+    let (state, server) = with_agent(pool, routes).await;
+    let post = |actor, path, body| call(&state, Some(actor), "POST", path, body);
+    let query = json!({"request_id":request});
+    assert_eq!(
+        post(owner, "/studio/receipt", query.clone()).await,
+        (StatusCode::OK, receipt)
+    );
+    assert_eq!(
+        post(other, "/studio/receipt", query).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        post(owner, "/studio/estimate", body).await,
+        (StatusCode::OK, estimate)
+    );
+    let mut over = question();
+    over["question"] = json!("limit");
+    let (status, problem) = post(owner, "/studio/estimate", over).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(problem["meta"]["code"], "context_limit");
+    server.abort();
+}
+
+#[sqlx::test]
+async fn studio_scale_pagination_fixed_sources_and_reversible_migration(pool: PgPool) {
+    let owner = admin(&pool, EDIT).await;
+    let state = AppState::for_test(pool.clone());
+    let change = |body| call(&state, Some(owner), "POST", "/studio/changes", body);
+    let get = |path| call(&state, Some(owner), "GET", path, Value::Null);
+    let mut a = thread_doc("a", "A", 0);
+    let mut pinned: Value = serde_json::from_str(a["document"].as_str().unwrap()).unwrap();
+    pinned["pinned"] = json!(true);
+    pinned["archived"] = json!(true);
+    pinned["turns"][0]["instruction"] = json!("fixed");
+    pinned["turns"][0]["scope"] = json!("fixed");
+    a["document"] = json!(pinned.to_string());
+    assert_eq!(
+        change(json!({"upserts":[a],"deletes":[]})).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        change(json!({"upserts":[thread_doc("b","B",0)],"deletes":[]}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let page = get("/studio/threads?page=1&page_size=1").await.1;
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["items"][0]["id"], "a");
+    assert_eq!(page["items"][0]["archived"], true);
+    assert_eq!(
+        get("/studio/threads?page=2&page_size=1").await.1["items"][0]["id"],
+        "b"
+    );
+    for (q, expected, index) in [
+        ("fixed", 1, json!(0)),
+        ("file", 2, json!(0)),
+        ("excerpt", 2, Value::Null),
+        ("rules", 2, Value::Null),
+        ("%25", 0, Value::Null),
+    ] {
+        let path = format!("/studio/threads?page=1&page_size=30&q={q}");
+        let page = call(&state, Some(owner), "GET", &path, Value::Null).await.1;
+        assert_eq!(page["total"], expected, "{q}");
+        assert_eq!(page["items"][0]["match_index"], index);
+    }
+    let backup = get("/studio").await.1;
+    assert_eq!(
+        serde_json::from_str::<Value>(backup["document"].as_str().unwrap()).unwrap()["format"],
+        2
+    );
+    sqlx::raw_sql(include_str!(
+        "../../migrations/20261215020000_studio_parts.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let restored: (i64, String) = sqlx::query_as(
+        "SELECT revision, document FROM lexicon_next.studio_documents WHERE actor_id=$1",
+    )
+    .bind(owner)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(json!({"revision":restored.0,"document":restored.1}), backup);
+    sqlx::raw_sql(include_str!(
+        "../../migrations/20261215020000_studio_parts.up.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(get("/studio").await.1, backup);
+    assert_eq!(get("/studio/threads/a").await.1["document"], a["document"]);
+}
+
+#[sqlx::test]
+async fn studio_scale_rejects_malformed_or_ambiguous_writes(pool: PgPool) {
+    let owner = admin(&pool, EDIT).await;
+    let state = AppState::for_test(pool);
+    let change = |body| call(&state, Some(owner), "POST", "/studio/changes", body);
+    let a = thread_doc("a", "A", 0);
+    for body in [
+        json!({"upserts":[],"deletes":[]}),
+        json!({"upserts":[a,a],"deletes":[]}),
+        json!({"upserts":[a],"deletes":[{"id":"a","revision":1}]}),
+        json!({"upserts":[{"revision":0,"document":"{}"}],"deletes":[]}),
+        json!({"upserts":[a],"deletes":[],"actor_id":owner}),
+        json!({"upserts":[a],"deletes":[],"catalog":null}),
+        json!({"upserts":[a],"deletes":[],"catalog":{"revision":0,"document":r#"{"format":2,"threads":[],"templates":[],"library":[]}"#}}),
+    ] {
+        assert_eq!(change(body).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let write = || change(json!({"upserts":[a],"deletes":[]}));
+    let (left, right) = tokio::join!(write(), write());
+    let mut statuses = [left.0, right.0];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+    for url in [
+        "/studio/threads?page=1&page_size=0",
+        "/studio/threads?page=0&page_size=1",
+        "/studio/threads?page=1&page_size=101",
+    ] {
+        assert_eq!(
+            call(&state, Some(owner), "GET", url, Value::Null).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+}
+
+#[sqlx::test]
+async fn studio_scale_enforces_aggregate_utf8_limit_without_losing_other_threads(pool: PgPool) {
+    let owner = admin(&pool, EDIT).await;
+    let state = AppState::for_test(pool);
+    let change = |body| call(&state, Some(owner), "POST", "/studio/changes", body);
+    let mut large = thread_doc("large", "A", 0);
+    let data = large["document"].as_str().unwrap();
+    let limit = 32 * 1024 * 1024;
+    let full = r#"{"format":2,"templates":[],"library":[],"threads":[]}"#;
+    let extra = limit - full.len() - data.len();
+    let mut row: Value = serde_json::from_str(data).unwrap();
+    row["turns"][0]["answer"] = json!("x".repeat(extra + "answer".len()));
+    large["document"] = json!(row.to_string());
+    assert_eq!(
+        large["document"].as_str().unwrap().len() + full.len(),
+        limit
+    );
+    assert_eq!(
+        change(json!({"upserts":[large],"deletes":[]})).await.0,
+        StatusCode::OK
+    );
+    let small = thread_doc("small", "B", 0);
+    assert_eq!(
+        change(json!({"upserts":[small],"deletes":[]})).await.0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    let page = call(
+        &state,
+        Some(owner),
+        "GET",
+        "/studio/threads?page=1&page_size=30",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(page.1["total"], 1);
+    assert_eq!(page.1["revision"], 1);
+    assert_eq!(
+        change(json!({"upserts":[small],"deletes":[{"id":"large","revision":1}]}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+}
+
+#[sqlx::test]
+async fn studio_scale_never_forwards_malformed_or_unrelated_receipts(pool: PgPool) {
+    let owner = admin(&pool, EDIT).await;
+    let missing = Uuid::now_v7();
+    let extra = Uuid::now_v7();
+    let negative = Uuid::now_v7();
+    let routes=Router::new().route("/v2/lexicon/studio/receipt",post(move |Json(input):Json<Value>|async move {
+        let mut result=json!({"request_id":input["request_id"],"call_id":null,"input_tokens":0,"output_tokens":0,"cache_hit_tokens":null,"cache_miss_tokens":null,"duration_ms":null});
+        if input["request_id"]==json!(missing){
+            result.as_object_mut().unwrap().remove("duration_ms");
+        }else if input["request_id"]==json!(extra){
+            result["prompt"]=json!("private-answer");
+        }else if input["request_id"]==json!(negative){
+            result["input_tokens"]=json!(-1);
+        }else{
+            result["request_id"]=json!(Uuid::now_v7());
+        }
+        Json(result)
+    }));
+    let (state, server) = with_agent(pool, routes).await;
+    for request_id in [missing, extra, negative, Uuid::now_v7()] {
+        let (status, problem) = call(
+            &state,
+            Some(owner),
+            "POST",
+            "/studio/receipt",
+            json!({"request_id":request_id}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!problem.to_string().contains("private-answer"));
+    }
+    server.abort();
+}
+
+// URL parsers resolve even percent-encoded "." and ".." before the router
+// sees them. An extra "~" keeps those legacy keys and literal "~" keys apart.
+#[sqlx::test]
+async fn studio_scale_detail_routes_escape_dot_segments_and_literal_tildes(pool: PgPool) {
+    let owner = admin(&pool, EDIT).await;
+    let state = AppState::for_test(pool);
+    let pairs = [
+        (".", "~."),
+        ("..", "~.."),
+        ("~.", "~~."),
+        ("~..", "~~.."),
+        ("~", "~~"),
+        ("~~abc", "~~~abc"),
+        ("~abc", "~~abc"),
+        ("a/b", "a%2Fb"),
+        ("~./", "~~.%2F"),
+    ];
+    let upserts: Vec<_> = pairs.iter().map(|(id, _)| thread_doc(id, id, 0)).collect();
+    let saved = call(
+        &state,
+        Some(owner),
+        "POST",
+        "/studio/changes",
+        json!({"upserts":upserts,"deletes":[]}),
+    )
+    .await;
+    assert_eq!(saved.0, StatusCode::OK);
+    for (id, encoded) in pairs {
+        let url = format!("/studio/threads/{encoded}");
+        assert_eq!(
+            call(&state, Some(owner), "GET", &url, Value::Null).await,
+            (StatusCode::OK, thread_doc(id, id, 1))
+        );
+    }
+}
+
+#[sqlx::test]
+async fn studio_scale_preserves_invalid_legacy_documents_and_rejects_invalid_parts(pool: PgPool) {
+    let actor = admin(&pool, EDIT).await;
+    let state = AppState::for_test(pool);
+    let save = |revision, doc: &Value| {
+        call(
+            &state,
+            Some(actor),
+            "PUT",
+            "/studio",
+            json!({"revision":revision,"document":serde_json::to_string_pretty(doc).unwrap()}),
+        )
+    };
+    let change = |body| call(&state, Some(actor), "POST", "/studio/changes", body);
+    let get = |url| call(&state, Some(actor), "GET", url, Value::Null);
+    let template = json!({"id":"v1","name":"N","version":1,"text":"T","section":"all"});
+    let row: Value =
+        serde_json::from_str(thread_doc("a", "A", 0)["document"].as_str().unwrap()).unwrap();
+    let valid = json!({"format":2,"threads":[row],"templates":[template],"library":[]});
+    let mut invalids = vec![];
+    for (key, value) in [
+        ("templates", json!([{"id":"x"}])),
+        ("templates", json!([template, template])),
+        (
+            "library",
+            json!([{"text":"bad","name":"name","unknown":true}]),
+        ),
+        ("library", json!([{"text":"  ","name":"name"}])),
+        ("threads", json!([row, row])),
+    ] {
+        let mut doc = valid.clone();
+        doc[key] = value;
+        invalids.push(doc);
+    }
+    for (key, value) in [
+        ("pinned", Value::Null),
+        ("section", json!("unknown")),
+        ("title", json!("𠮷".repeat(51))),
+        ("origin", json!({"id":"incomplete"})),
+        ("extra", json!(true)),
+        ("references", json!([{"text":"missing name"}])),
+    ] {
+        let mut doc = valid.clone();
+        doc["threads"][0][key] = value;
+        invalids.push(doc);
+    }
+    let mut no_status = valid.clone();
+    no_status["threads"][0]["turns"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("status");
+    invalids.push(no_status);
+    for (key, value) in [
+        ("mode", json!("unsupported")),
+        ("unknown", json!(true)),
+        ("images", json!([{"id":"x","name":"image"}])),
+        ("instruction", json!(" ")),
+    ] {
+        let mut doc = valid.clone();
+        doc["threads"][0]["turns"][0][key] = value;
+        invalids.push(doc);
+    }
+    let mut v1 = valid.clone();
+    v1["format"] = json!(1);
+    v1["threads"][0]["turns"][0]["scope"] = json!("fixed");
+    invalids.push(v1);
+    let patch = json!({"upserts":[thread_doc("new","",0)],"deletes":[]});
+    for (rev, doc) in invalids.iter().enumerate() {
+        let saved = save(rev, doc).await;
+        assert_eq!(saved.0, StatusCode::OK);
+        assert_eq!(
+            get("/studio/catalog").await.0,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{doc}"
+        );
+        assert_eq!(
+            change(patch.clone()).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(get("/studio").await, saved);
+    }
+    let saved = save(invalids.len(), &valid).await;
+    let revision = saved.1["revision"].clone();
+    for doc in &invalids[..4] {
+        let mut catalog = doc.clone();
+        catalog.as_object_mut().unwrap().remove("threads");
+        let input = json!({"catalog":{"revision":revision,"document":catalog.to_string()},"deletes":[],"upserts":[]});
+        assert_eq!(change(input).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    for doc in &invalids[5..invalids.len() - 1] {
+        let input = json!({"upserts":[{"revision":revision,"document":doc["threads"][0].to_string()}],"deletes":[]});
+        assert_eq!(change(input).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    assert_eq!(get("/studio").await, saved);
+}
+
+#[sqlx::test]
+async fn studio_scale_requires_current_catalog_after_legacy_restore(pool: PgPool) {
+    let actor = admin(&pool, EDIT).await;
+    let state = AppState::for_test(pool);
+    let change = |body| call(&state, Some(actor), "POST", "/studio/changes", body);
+    let mut patch = json!({"upserts":[thread_doc("new","",0)],"deletes":[]});
+    let v1 = json!({"format":1,"threads":[],"library":[],"templates":[]});
+    let legacy = |revision| {
+        call(
+            &state,
+            Some(actor),
+            "PUT",
+            "/studio",
+            json!({"revision":revision,"document":v1.to_string()}),
+        )
+    };
+    let saved = legacy(0).await;
+    assert_eq!(change(patch.clone()).await.0, StatusCode::CONFLICT);
+    assert_eq!(
+        call(&state, Some(actor), "GET", "/studio", Value::Null).await,
+        saved
+    );
+    let catalog = json!({"revision":1,"document":r#"{"format":2,"library":[],"templates":[]}"#});
+    patch["catalog"] = catalog;
+    assert_eq!(change(patch.clone()).await.0, StatusCode::OK);
+    let other = json!({"upserts":[thread_doc("other","",0)],"deletes":[]});
+    assert_eq!(change(other.clone()).await.0, StatusCode::OK);
+    let restored = legacy(3).await;
+    assert_eq!(restored.0, StatusCode::OK);
+    assert_eq!(change(other).await.0, StatusCode::CONFLICT);
+    assert_eq!(change(patch).await.0, StatusCode::CONFLICT);
+    assert_eq!(
+        call(&state, Some(actor), "GET", "/studio", Value::Null).await,
+        restored
+    );
+}
+
+#[sqlx::test]
+async fn studio_scale_rejects_inconsistent_agent_estimates(pool: PgPool) {
+    let owner = admin(&pool, EDIT).await;
+    let routes=Router::new().route("/v2/lexicon/studio/estimate",post(|Json(input):Json<Value>|async move {
+        let mut result=json!({"input_tokens":120,"sent_tokens":100,"compressed":true,"window_tokens":1048576,"output_tokens":8192,"history_messages":2,"recent_messages":1,"excerpt_messages":1,"fixed_tokens":42,"image_tokens":0});
+        if input["question"]=="fixed" {result["fixed_tokens"]=json!(110);} else {result["output_tokens"]=json!(0);}
+        Json(result)
+    }));
+    let (state, server) = with_agent(pool, routes).await;
+    for name in ["fixed", "output"] {
+        let mut input = question();
+        input["question"] = json!(name);
+        assert_eq!(
+            call(&state, Some(owner), "POST", "/studio/estimate", input)
+                .await
+                .0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
     server.abort();
 }
