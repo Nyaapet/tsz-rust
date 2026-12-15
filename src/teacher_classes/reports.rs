@@ -1,7 +1,10 @@
 //! All teacher projections start from a class membership episode and a task recipient.
 //! They deliberately do not read the student's personal learning totals.
 use super::{common::*, model::*, sources};
-use crate::{error::AppError, state::AppState};
+use crate::{
+    error::{AppError, ErrorCode},
+    state::AppState,
+};
 use chrono::{DateTime, NaiveDate, Utc};
 use sqlx::FromRow;
 use uuid::Uuid;
@@ -325,14 +328,34 @@ pub(super) async fn finish(tx: &mut Tx<'_>, task: Uuid, work: Uuid) -> Result<()
 pub(super) async fn tasks(state: &AppState, owner: Uuid, query: TaskQuery) -> Result<ClassTasks> {
     let mut tx = if query.history.is_some() {
         let mut tx = task_list_snapshot(&state.pool).await?;
-        super::service::verify(&mut tx, owner).await?;
+        // This request only reads; row locks in a repeatable-read transaction
+        // can fail if a class is edited after our snapshot has started.
+        let (verified, class_owned): (bool, bool) = sqlx::query_as(
+            "SELECT EXISTS(SELECT FROM teacher_profiles WHERE user_id=$1 AND verified),
+                   ($2::uuid IS NULL OR EXISTS(SELECT FROM teacher_classes WHERE id=$2 AND teacher_id=$1))",
+        )
+        .bind(owner)
+        .bind(query.class_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(AppError::internal)?;
+        if !verified {
+            return Err(AppError::forbidden(
+                ErrorCode::Forbidden,
+                "需要通过教师认证",
+            ));
+        }
+        if !class_owned {
+            return Err(missing());
+        }
         tx
     } else {
-        teacher(state, owner).await?
+        let mut tx = teacher(state, owner).await?;
+        if let Some(class) = query.class_id {
+            owned(&mut tx, owner, class, false).await?;
+        }
+        tx
     };
-    if let Some(class) = query.class_id {
-        owned(&mut tx, owner, class, false).await?;
-    }
     let search = ClassSearch {
         q: query.q,
         page: query.page,

@@ -26,7 +26,7 @@ pub(super) async fn teacher(state: &AppState, owner: Uuid) -> Result<Tx<'_>> {
 }
 
 pub(super) async fn task_list_snapshot(pool: &sqlx::PgPool) -> Result<Tx<'_>> {
-    pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
+    pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await
         .map_err(AppError::internal)
 }
@@ -83,6 +83,11 @@ mod tests {
             .await
             .unwrap();
         let mut tx = task_list_snapshot(&pool).await.unwrap();
+        let read_only: String = sqlx::query_scalar("SHOW transaction_read_only")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(read_only, "on");
         let status = || sqlx::query_scalar::<_, String>("SELECT status FROM task_snapshot_fixture");
         assert_eq!(status().fetch_one(&mut *tx).await.unwrap(), "ready");
         sqlx::query("UPDATE task_snapshot_fixture SET status='completed'")

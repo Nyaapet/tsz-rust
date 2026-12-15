@@ -835,6 +835,26 @@ async fn teaching_lifecycle(pool: PgPool) {
     assert_eq!(history["total"], 1, "{history}");
     assert_eq!(history["items"][0]["id"], task_id);
     assert_eq!(history["items"][0]["status"], "completed");
+    let scoped_history = format!("{tasks}?history=true&class_id={}", classes[1]);
+    let (status, scoped) = get(state.clone(), &scoped_history, Some(teacher.clone())).await;
+    assert_eq!(status, 200, "{scoped}");
+    assert_eq!(scoped["items"][0]["id"], task_id);
+    assert_eq!(
+        get(state.clone(), &scoped_history, Some(learner.clone()))
+            .await
+            .0,
+        403
+    );
+    assert_eq!(
+        get(
+            state.clone(),
+            &format!("{tasks}?history=true&class_id={}", Uuid::nil()),
+            Some(teacher.clone())
+        )
+        .await
+        .0,
+        404
+    );
     let current = get(
         state.clone(),
         &format!("{tasks}?history=false&page_size=1"),
