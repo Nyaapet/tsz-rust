@@ -2218,6 +2218,14 @@ async fn published_audio_survives_draft_removal_and_reclamation(pool: PgPool) {
 
 #[sqlx::test]
 async fn publication_migration_round_trip_preserves_existing_drafts(pool: PgPool) {
+    let mut receipt_rollback = pool.begin().await.unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../migrations/20261216090000_teaching_review_receipts.down.sql"
+    ))
+    .execute(&mut *receipt_rollback)
+    .await
+    .unwrap();
+    receipt_rollback.commit().await.unwrap();
     sqlx::raw_sql(concat!(
         include_str!("../../migrations/20261214060000_private_recommendations.down.sql"),
         "\n",
@@ -2289,6 +2297,21 @@ async fn publication_migration_round_trip_preserves_existing_drafts(pool: PgPool
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../migrations/20261216090000_teaching_review_receipts.up.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let receipt_table: Option<String> =
+        sqlx::query_scalar("SELECT to_regclass('lexicon_next.teaching_review_receipts')::text")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        receipt_table.as_deref(),
+        Some("lexicon_next.teaching_review_receipts")
+    );
     let (_, read) = call(
         &state,
         Some(actor),
