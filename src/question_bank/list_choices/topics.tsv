@@ -1,0 +1,197 @@
+adjective	accuracy	right close true correct accurate exact	正确的 恰当的 准确的 相符的 一致的
+adjective	adequacy	correct good normal proper adequate acceptable	正确的 正常的 合适的 恰当的 适当的
+adjective	amount	great further long large extra double several	更多的 大量的 唯一的 单一的 少量的 额外的 双倍的
+adjective	comparative degree	further close high near long far short	更远的 近的 高的 长的 远的 短的
+adjective	condition	natural normal usual common typical regular	正常的 自然的 常见的 通常的 典型的
+adjective	correctness	right close standard proper accurate precise wrong	正确的 对的 准确的 恰当的 错误的
+adjective	distance	further close long far near short distant	更远的 近的 长的 远的 短的 遥远的
+adjective	evaluation	great common right normal excellent typical	极好的 正常的 合理的 一般的 常见的 典型的
+adjective	extent	small short long tall tiny single	小的 短的 长的 高的 微小的
+adjective	health	well healthy good normal excellent great	健康的 强壮的 良好的 极好的
+adjective	magnitude	great long further wide far huge extra	巨大的 更多的 长的 远的 宽的
+adjective	measurement	great long large short small far close	巨大的 长的 大的 短的 小的 远的
+adjective	number	single individual separate unique double extra several	单一的 共同的 小的 更多的 单独的 个别的 额外的
+adjective	position	open close near distant far nearby	开放的 关闭的 附近的 接近的 远的
+adjective	quality	great common excellent average standard typical usual	极好的 常见的 普通的 优秀的 典型的
+adjective	quality and condition	good well usual standard ordinary	健康的 正常的 标准的 适当的 一般的
+adjective	similarity	close common similar like equal related	相似的 相同的 共同的 近的 相关的
+adjective	size	great small long large short tall tiny big	巨大的 小的 长的 大的 短的 高的 微小的 小型的
+adjective	sizes	single small tiny miniature individual	小的 少量的 微小的 个人的 单一的
+adjective	social traits	good open great gentle kind honest brave	善良的 正直的 坦率的 大方的 友善的 诚实的 勇敢的
+adjective	standards	good standard great excellent well normal	标准的 极好的 健康的 良好的
+adjective	status	open close closed available vacant occupied busy	开放的 营业的 关闭的 空闲的 忙碌的
+adverb	degree	very quite extremely deeply strongly rather hard	非常 很 极其 深深地 强烈地
+adverb	direction	left right down up further away forward backward	向左 向右 *向较低的 向下 向上 更远地 向前 向后
+adverb	distance and speed	early fast down away slowly far	更远地 *向较低的 慢慢地 远远地
+adverb	effort	hard further fast deeply strongly carefully	努力地 进一步地 用力地 深深地 强烈地 仔细地
+adverb	frequency and time	sometimes usually now early often seldom always later	*某些时候 通常 *大多数时候 现在 提早 经常 很少 总是 稍后
+adverb	pace and effort	early hard fast quickly slowly carefully	提早 努力地 快速地 慢慢地 仔细地
+noun	academic activities	study course term class lecture lesson school break	学习 课程 学期 课次 讲座 休息
+noun	academic facilities	room building space classroom library office	书房 *用于阅读或工作的房间 房间 教室 办公室 图书馆 空间
+noun	area and space	area space room place region zone	空间 房间 地方 *空余地方 *特定部分 *平面的大小
+noun	art form	act play drama scene novel performance theatre	行为 戏剧 剧本 场次 小说 表演 舞台
+noun	biochemistry	chloroplast germination fermentation photosynthesis respiration chlorophyll	*微生物或其酶 *种子或孢子 *藻类细胞 发芽 发酵 光合作用 呼吸作用
+noun	book format	book letter paper story novel play poem	剧本 书籍 小说 书信 故事 论文 诗歌
+noun	botanical processes	germination pollination chloroplast photosynthesis respiration growth	*种子或孢子 *藻类细胞 发芽 生长 光合作用 呼吸作用
+noun	botanical structures	pistil stamen anther sepal pollen petal ovule seed	*花中由 *花的雄性 *雄蕊上 *花萼的组成 *种子植物产生的细小 *果实里面的籽 花瓣 胚珠
+noun	business premises	building bank office shop school hospital	建筑物 楼房 办公室 学校 医院 银行 店铺
+noun	case and form	form case type shape pattern example instance	形式 形态 形状 类型 案例 例子 模式
+noun	cashier	change bill check receipt coin cash price	现金 纸币 票据 零钱 账单 餐馆账单 价格
+noun	cityscape	city town ground building urban street	城市 建筑物 地面 城镇 土地 市区 街道
+noun	classification	order class field form kind species type category family	类别 种类 科 分类 等级 *有共同特征
+noun	social structure	society family class association club clan group	社团 团体 家庭 氏族 *有共同兴趣
+noun	classroom	child pupil student class teacher school group	儿童 孩子 学生 班级 教师 学校 小组
+noun	communication media	call letter note message email telegram	电话 信函 便条 短信 邮件 电报
+noun	currency and payment	note change check cash coin bill price payment	纸币 零钱 餐馆账单 现金 硬币 账单 价格 付款
+noun	data entry	field form table column row digit record	字段 输入栏 列 行 字符 表格 单元格
+noun	industrial land	field plant site area factory zone park premises	工厂 生产设施 工业区 田地 园区 场地 地区
+noun	data records	field table column row cell form value	字段 数据表 列 行 单元格 表格 数值 条目
+noun	day and night	day night evening morning afternoon noon midnight	白天 一天 夜间 晚上 早晨 下午 中午 午夜
+noun	days and weeks	term week semester vacation day	学期 星期 假期 一天 学年
+noun	dining out	order dish food menu meal restaurant	订单 食物 一道菜 菜肴 菜单 餐食
+noun	distance and surfaces	air water ground sea land space earth	地面 土地 海洋 河流 空气 水 陆地
+noun	document formats	form paper certificate invoice receipt report	表格 纸 信函 文件 单据 证书 论文 收据
+noun	documents	form file paper report memo	纸质文件 纸 报告 论文 文件 档案
+noun	ecological components	habitat ecosystem community population environment	*生物群落 *生物或种群 群落 种群 环境
+noun	ecosystem elements	habitat ecosystem community population species	*生物或种群 *生物群落 *相互关联 物种 群落 种群
+noun	enclosures	box building room space volume container	箱 盒 房间 空间 容器 体积 隔间
+noun	examples of writing	story paper form article essay report	故事 文稿 纸 文章 论文 叙事作品
+noun	fruit	apple banana grape orange pear watermelon mango plum cherry	苹果 香蕉 葡萄 橙子 梨子 西瓜 芒果 李子 樱桃
+noun	geographical boundaries	area region kingdom territory country city	*城市的一个特定部分 *王国或国土 *统治的国家 城市 领地 国家
+noun	green tissue	plant leaf sapling tree root foliage	*幼小的树 叶片 *绿色色素 根 树木
+noun	group types	order group association society club	组织 团体 社团 *有共同兴趣 俱乐部
+noun	groups and ranks	society class order group club association union	*有共同兴趣 班级 团体 协会 联盟
+noun	habitat	habitat area ecosystem environment territory space	*生物或种群 *生物群落 *地理区域 环境 空间
+noun	habitat and environment	habitat ecosystem environment population community	*生物群落 *生物或种群 *相互关联 环境 栖息地
+noun	hours of study	study break semester period school holiday	学习 课次 课程 休息 假期 学期
+noun	human activity	act play action performance scene dialogue	行为 戏剧 行动 表演 场次 对话
+noun	inspection	check list note record ledger log	核对 检查 记录 清单 便条 笔记 *逐项写下
+noun	intervals	time break term period hour week semester interval	时间 休息 学期 小时 周 期间 间歇
+noun	kinship	friend child parent cousin brother sister son daughter classmate	朋友 孩子 子女 父母 兄弟 姐妹 儿子 女儿 同学
+noun	literature	story letter play novel book poem tale	信函 故事 戏剧 小说 书籍 诗歌
+noun	living conditions	plant habitat ecosystem area environment	植物 *生物或种群 *地理区域 生态环境
+noun	match result	match draw point score win loss tie	比赛 平局 得分单位 比分 胜利 失败
+noun	meal and menu	food course dish meal menu dessert	食物 一道菜 菜肴 餐食 菜单 甜点 所点物品
+noun	measurement and units	measure standard form rule check scale criterion	标准 准则 形式 形态 尺度 核对 样式
+noun	measurements	standard scale format gauge check criterion	形式 形态 标准 检查 核对 尺度 规格 基准
+noun	medium	paper form story article publication report	纸 表格 故事 文稿 信纸 文章 论文
+noun	meeting place	society club association town city community	城市 社区 城镇 团体 协会
+noun	memberships	society association club class order community	*有共同兴趣 团体 协会 社团 班级
+noun	musical instruments	violin piano horn drum flute organ guitar	小提琴 钢琴 小号 大鼓 长笛 风琴 吉他
+noun	narrative	play story letter tale novel drama poem	故事 信函 戏剧 剧本 小说 诗歌
+noun	occupational groups	society class association club organisation	社团 协会 俱乐部 组织 *有共同兴趣
+noun	order and payment	order check change cash bill receipt	餐馆账单 账单 零钱 现金 收据
+noun	ordering and purchase	order check invoice meal menu receipt ticket food	订单 所点物品 账单 餐馆账单 收据 票据
+noun	parts of the body	head back face hand arm leg foot nose shoulder elbow wrist neck knee ankle	头部 后背 脸 手 手臂 腿 脚 鼻子 肩膀 肘部 手腕 颈部 膝盖 脚踝
+noun	performance labels	standard test check match score level record	标准 准则 比分 水准 纪录
+noun	physical environment	ground water air space soil sea atmosphere	地面 水 空气 *大气层以外 *大气层之外 土壤 海洋 大气层
+noun	physical form	case form shape pattern volume container	形状 形式 形态 格式 外形 体积 箱子
+noun	places and premises	building plant school bank factory hospital store office hotel station	楼房 工厂 学校 银行 医院 商店 办公室 旅馆 车站
+noun	plant cells	chloroplast chlorophyll cell tissue germination root leaf	叶绿素 细胞 组织 *种子或孢子 *藻类细胞 根 叶
+noun	plant life cycle	germination pollination seed seedling stamen pistil	*种子或孢子 *花粉从 *花的雄性 *花中由 萌发 开花 生长
+noun	plant reproduction	pollination stamen pollen sepal pistil anther germination	*花粉从 *花的雄性 *花中由 *雄蕊上 *花萼的组成 *种子或孢子
+noun	plant tissue	stamen leaf flower seedling sapling stem plant	花粉 花药 叶片 花朵 幼苗 *幼小的树 *花粉从 茎
+noun	pollination and growth	pollination germination fermentation fertilization photosynthesis	*花粉从 *微生物或其酶 *种子或孢子 发芽 生长 开花
+noun	price and payment	check order change price receipt bill	账单 餐馆账单 零钱 费用 现金 收据 价款
+noun	printed reference	book paper form list register catalogue dictionary	书籍 表格 *逐项写下 *逐项排列 名册 词典 目录
+noun	printing and forms	form letter paper note report file	纸币 论文 信函 单据 便条 纸
+noun	punctuation	term letter point character word comma symbol	术语 字母 标点 字符 单词 逗号 符号
+noun	reading and writing	book letter paper play magazine article poem	书籍 信函 文章 论文 剧本 杂志 书信 诗歌
+noun	reading matter	story play novel letter newspaper tale magazine	故事 书籍 剧本 信函 小说 报纸 杂志
+noun	records	form list ledger certificate contract receipt file	表格 *逐项写 *逐项排列 账本 证书 合同 收据 文件
+noun	research documents	paper list report chart outline catalogue table	论文 *逐项排列 *逐项写 报告 图表 提纲 目录 统计表
+noun	schedules	order sequence start stop end break schedule	计划 次序 顺序 起始 结束 停止
+noun	school groups	class child pupil student society club team association	班级 儿童 孩子 学生 *有共同兴趣 社团 团队 协会
+noun	school year	study class term semester course year school	课 课次 学期 课程 学习 学年 年级
+noun	seed and seedling	seed sapling plant seedling tree shrub leaf	*果实里面的籽 *幼小的树 植物 幼苗 树木 灌木 叶片
+noun	sequence boundaries	start stop break end finish pause interval	开端 终点 顺序 结尾 暂停 间隔 休息
+noun	spatial extent	area room space place surface volume district	*平面的大小 *城市的一个特定部分 空间 房间 地方 表面 体积 地区
+noun	sports outcome	match draw win loss tie victory	比赛 平局 胜利 失败 决赛
+noun	sports score	draw point score goal tie result	平局 得分单位 得分 比分 进球 结果
+noun	structured data	field form table column attribute value	字段 数据表 输入栏 列 属性 数值
+noun	study schedule	study break class term lesson semester course vacation	学习 休息 间歇 课次 学期 课程 假期
+noun	study spaces	room building library space classroom office workshop	房间 *用于阅读或工作的房间 建筑物 图书馆 空间 教室
+noun	teaching and learning	term course study lesson semester class	学期 课程 学习 课次 学年
+noun	teaching materials	study course lesson class term notebook lecture	课本 学习 课程 课次 学期 笔记本 讲座
+noun	technical language	term concept ecosystem chlorophyll reforestation	术语 专业词汇 *绿色色素 *曾有森林 *多样性
+noun	term and classification	class term type field category system	分类 形式 类别 术语 *相互关联 *有共同特征
+noun	terminology	term word label chlorophyll germination ecosystem	术语 专业词汇 词语 *生物群落 *绿色色素
+noun	territories	country kingdom state province town city	国家 *统治的国家 *王国或国土 省份 城镇 城市
+noun	time intervals	time break hour pause term day	时间 休息 时段 周期 间歇 小时
+noun	timeline	start break finish pause end term period	起点 开端 休息 间歇 终点 结束 阶段
+noun	tools of comparison	standard match measure check test comparison criterion	标准 准则 尺度 标杆 检查
+noun	transit	stop road station point terminal airport port	停靠站 道路 车站 站点 终点站 机场 港口
+noun	transport	car bicycle train bus truck plane boat taxi	汽车 自行车 火车 公共汽车 卡车 飞机 船 出租车
+noun	travel network	road stop station route junction path	道路 公路 车站 线路 路线 交通线
+noun	turn taking	turn break pause interval chance opportunity	轮次 休息 间歇 暂停 机会 次序
+noun	urban features	city building ground district town park square	城市 建筑物 市区 地区 广场 公园
+noun	volume	box room building space container warehouse	盒 箱 房间 建筑物 空间 体积 容积
+noun	water and air	air water ground atmosphere earth sea land	空气 水 土地 大气层 地面 海洋 陆地
+noun	weekdays	monday tuesday wednesday thursday friday saturday sunday	星期一 星期二 星期三 星期四 星期五 星期六 星期日 星期天
+noun	work and rest	study work rest break vacation holiday shift	学习 工作 课程 课次 假期 休息 轮班
+noun	written communication	call letter note message email telephone text paper	电话 通话 信函 便条 笔记 短信 邮件
+noun	written form	paper form note receipt bill letter	纸币 论文 信函 单据 表格 收据 账单
+noun	written forms	form receipt paper note bill currency certificate	表格 纸币 信函 纸 票据 证书
+noun	written record	form note receipt invoice document	纸币 表单 纸张 信函 收据 发票 文件
+noun	written units	term letter point word symbol character	术语 字母 符号 单词 标点 字符
+verb	acting	act move play sing perform dance	移动 玩耍 参加游戏 演奏 表演 舞蹈
+verb	art and performance	act draw tell paint illustrate sing dance perform	表演 绘制 讲述 画 演奏 扮演
+verb	booking and ordering	book order buy sell reserve pay purchase	预订 点餐 订购 购买 出售 预约 付款
+verb	broadcast	air broadcast call play transmit watch	播出 观看 播放 打电话给 传播 传送
+verb	commands	make order ask require let request allow	使 命令 请求 让 要求 允许
+verb	communication channels	air call phone broadcast transmit publish	播出 播放 打电话给 传播 出版
+verb	communication of knowledge	tell show know teach explain learn inform	告诉 展示 认识 知道 教授 解释 学习 告知
+verb	creative expression	act draw paint illustrate picture tell	表演 绘制 扮演 描绘 画 讲述
+verb	creative thought	feel picture imagine think express describe	觉得 想象 认为 表达 描述 思考 措辞
+verb	cultivation	plant water germinate grow harvest sow	种植 *给……浇水 *种子或孢子 生长 收割 播种
+verb	dealing with difficulty	stand hold endure bear tolerate cope	忍受 承受 容忍 应对
+verb	delivery	bring carry deliver make take order serve	递送 携带 订购 点餐 提供 运送 取货
+verb	directed motion	turn head leave go approach return	转向 前往 离开 去 接近 返回
+verb	direction changes	move turn rotate face guide	指 向前 转动 转向 拐弯
+verb	direction of movement	turn move guide direct aim	指 转动 转向 朝向 向前 拐弯
+verb	employment	leave resign hire fire work manage	雇用 解雇 离职 工作 就职 辞职
+verb	exchange	give hand bring carry pass take receive deliver	给 递给 拿来 携带 搬运 递送 收到 拿走
+verb	expression	feel picture imagine think express describe	认为 觉得 想象 措辞 表达 描绘
+verb	gestures	point show draw illustrate mark indicate	指向 展示 绘制 画 标明 示意
+verb	initiating and stopping	start stop go run further prevent continue	开始 制止 去 跑 促进 继续
+verb	instructions	ask order make require direct instruct	命令 请求 允许 让 要求 指示
+verb	knowing and finding	know find check discover recognize learn notice	知道 认识 找到 核实 发现 识别 察觉
+verb	location change	give hand pass place put bring lift lower	给 递给 传给 安放 放 拿来 举起 放下
+verb	locations	hand hold put place set lay pass	拿着 握住 放 安置 放置 摆放 递给 传给
+verb	locomotion	head run move walk drive travel	行走 奔跑 移动 出发 走向 驾驶
+verb	motion and relocation	move hand carry go fall turn	移动 跌落 挪动 搬家 转动 迁居
+verb	motion and rest	run fall stand stop walk go jump	跑 跌落 站立 停止 行走 跳跃
+verb	movement and command	order drive lead make ask require compel	命令 使 让 要求 请求 迫使
+verb	causing motion	bring drive push pull carry lift move propel	驱动 推动 推 拉 举起 移动 搬运
+verb	movement on foot	run fall stand walk pass leave jump	跑 行走 跌落 起身 离开 跳跃
+verb	movement through space	go turn head stand leave walk arrive fall	去 转动 前往 站立 离开 行走 拐弯 跌落
+verb	narration	act tell narrate describe illustrate portray	表演 扮演 讲述 叙述 描述 描绘
+verb	observation	watch see hear know perceive look	观看 看见 听见 知道 察觉 看
+verb	operating	run work start drive move operate action	运行 运转 启动 驱动 移动 操作
+verb	operation and propulsion	drive run move stop start operate power	驱动 运转 移动 停止 启动 操作
+verb	ordering	order book reserve purchase buy arrange	订购 预约 预订 购买 安排
+verb	ordering goods	order carry bring buy book deliver	点餐 订购 预约 购买 运输
+verb	ordering service	book order reserve buy arrange	预订 订购 预约 购买 安排
+verb	orders and instructions	ask tell order require make allow command	请求 询问 命令 要求 使 让 下令 告诉
+verb	orientation	move turn face direct rotate	指 转动 转向 朝向 旋转
+verb	perception	see hear watch look listen sense smell observe	看见 听见 观看 看起来 聆听 闻到 观察
+verb	performance	act move play perform dance sing	移动 玩耍 参加游戏 演奏 演出 跳舞 唱歌
+verb	physical transfer	hand hold put place set give pass	递给 交给 携带 放置 安放 给 放
+verb	placing and removing	place set put hold cover remove drop lift	安放 摆放 放置 握住 覆盖 移开 落下
+verb	positioning	hand hold put place set give lay	递给 握住 安放 摆放 给 放下
+verb	possession	hold hand put place free release pass take	拿着 握住 递给 放 安置 放置 释放 传给
+verb	production and reception	show see watch display observe present	展示 看见 观看 显示 观察 呈现
+verb	reaching and placing	give hand pass place put lay hold	交给 递给 给 安放 放置 安置 放
+verb	recreation	play act watch participate compete join	玩耍 参加游戏 参与 比赛 加入
+verb	representation	point draw show explain illustrate mark	展示 画 绘制 标记 描绘 指出
+verb	requesting service	make order request purchase reserve commission	订购 要求 请求 委托 购买
+verb	retention and release	hold keep free give hand release retain	握住 保留 释放 给 递给 持有
+verb	routes	leave turn stop stand go walk depart arrive	离开 转向 停下 站立 去 行走 出发 到达
+verb	speaking and asking	tell ask order answer explain request command reply	告诉 询问 命令 回答 解释 请求 吩咐 答复
+verb	stating ideas	think picture feel put describe express	措辞 想象 认为 描绘 思考 感受
+verb	taking action	show call respond stop initiate intervene	反应 回应 行动 制止 采取行动 干预
+verb	transfer and placement	place hand give hold put pass	放置 安放 交给 拿着 握住 递给 放下
+verb	transport and motion	move run carry bring pass leave go travel	移动 跑 拿来 携带 经过 离开 去 旅行
+verb	travel and posture	stand turn go leave walk proceed	站立 转向 去 离开 前往 行走
+verb	visual media	draw point display present illustrate demonstrate	绘制 画 展示 演示 呈现 示范
+verb	work and employment	manage run hire fire recruit employ	管理 经营 雇用 解雇 聘请 招聘

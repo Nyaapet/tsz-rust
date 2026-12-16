@@ -296,9 +296,10 @@ async fn single_and_multi_recompute_content_but_reloading_does_not(pool: PgPool)
             let path = learning_tasks_support::answer_path(&run);
             let result = structured_request(&f, "POST", &path, input.clone()).await;
             assert_eq!(result["is_correct"], !(1..=3).contains(&attempt));
+            assert!(result["answer_id"].is_string());
             assert_eq!(
-                structured_request(&f, "POST", &path, input).await["id"],
-                result["id"]
+                structured_request(&f, "POST", &path, input).await["answer_id"],
+                result["answer_id"]
             );
             if attempt >= 3 && sets.len() > 1 {
                 break;
@@ -306,6 +307,157 @@ async fn single_and_multi_recompute_content_but_reloading_does_not(pool: PgPool)
         }
         assert!(sets.len() > 1, "only reshuffled the same choices: {sets:?}");
     }
+}
+
+#[sqlx::test]
+async fn same_draw_is_independent_of_previously_answered_choices(pool: PgPool) {
+    let (f, _, ids, mut body) = example(&pool).await;
+    body["items"][0]["meaning_selection"]["definition_ids"] = json!([ids[0]]);
+    body["items"].as_array_mut().unwrap().truncate(1);
+    let list = structured_request(&f, "POST", "/api/v1/me/wordlists", body).await;
+    // Fix only the private seed in this isolated database. Each public question
+    // ID is different and every draw after the first has prior answers.
+    sqlx::raw_sql(
+        "CREATE FUNCTION fixed_draw() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN NEW.seed := '16256ba3-c049-4106-bdf3-487957ab4193'; RETURN NEW; END $$;
+         CREATE TRIGGER fixed_draw BEFORE INSERT ON learning_runs
+         FOR EACH ROW EXECUTE FUNCTION fixed_draw()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut history = None;
+    let mut sets = std::collections::HashSet::new();
+    let mut questions = std::collections::HashSet::new();
+    for _ in 0..4 {
+        let (run, page) = practice(&f, &list["id"], "choice_en_to_zh").await;
+        let q = &page["items"][0];
+        assert!(questions.insert(q["id"].clone()));
+        assert!(run.get("seed").is_none() && q.get("run_seed").is_none());
+        let options = q["meaning_choice"]["options"].as_array().unwrap();
+        let mut labels: Vec<_> = options
+            .iter()
+            .map(|o| o["definition"].as_str().unwrap().to_owned())
+            .collect();
+        labels.sort();
+        sets.insert(labels);
+        let right = options.iter().find(|o| o["definition"] == "银行").unwrap();
+        let result = structured_request(
+            &f,
+            "POST",
+            &learning_tasks_support::answer_path(&run),
+            learning_tasks_support::answer_body(q, right["option_id"].as_str().unwrap()),
+        )
+        .await;
+        assert_eq!(result["is_correct"], true);
+        if history.is_none() {
+            let path = format!(
+                "/api/v1/me/learning-runs/{}/questions",
+                run["id"].as_str().unwrap()
+            );
+            let graded = structured_request(&f, "GET", &path, Value::Null).await;
+            history = Some((path, graded));
+        }
+    }
+    assert_eq!(
+        sets.len(),
+        1,
+        "public IDs or previous answers changed the draw: {sets:?}"
+    );
+    let (path, old) = history.unwrap();
+    assert_eq!(old, structured_request(&f, "GET", &path, Value::Null).await);
+}
+
+#[sqlx::test]
+async fn list_retry_freezes_one_new_question_and_keeps_the_graded_parent(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let mut items = Vec::new();
+    // The fruit fixture has duplicate dictionary readings under spelling
+    // aliases. A selected positive needs one uniquely aligned reading.
+    for (word, label, gloss) in [
+        ("desk", "书桌", "a table for writing"),
+        ("pencil", "铅笔", "an implement with graphite"),
+        ("chair", "椅子", "a seat with a back"),
+        ("book", "书籍", "a set of printed pages"),
+    ] {
+        let id = published_entry_in(&f.state, word, &[label], None, |_| {}).await;
+        sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator)
+            SELECT id,$1,$1,'noun',$2,'test' FROM dictionary.datasets WHERE status='active'")
+            .bind(word)
+            .bind(json!([{"glosses":[gloss],"translations":[{"code":"zh","word":label}]}]))
+            .execute(&pool).await.unwrap();
+        items.push(selected_item(&pool, id).await);
+    }
+    let list = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/wordlists",
+        json!({"name":"重练","idempotency_key":Uuid::now_v7(),"items":items}),
+    )
+    .await;
+    let plan = begin_configured_practice(
+        &f,
+        json!({
+            "task_type":"longterm","wordlist_ids":[list["id"]],"question_type":"choice_en_to_zh",
+            "choice_policy":"strict_tiered_v1","practice_mode":"mastery_v1",
+            "daily_question_count":null,"schedule":null
+        }),
+        STRUCTURED_CAPS,
+    )
+    .await;
+    let run = structured_request(
+        &f,
+        "POST",
+        &format!(
+            "/api/v1/me/learning-plans/{}/runs",
+            plan["task"]["id"].as_str().unwrap()
+        ),
+        learning_tasks_support::start_body(None),
+    )
+    .await;
+    let path = format!(
+        "/api/v1/me/learning-runs/{}/questions",
+        run["id"].as_str().unwrap()
+    );
+    let before = structured_request(&f, "GET", &path, Value::Null).await;
+    assert_eq!(before["items"].as_array().unwrap().len(), 4);
+    let parent = &before["items"][0];
+    let body =
+        json!({"idempotency_key":Uuid::now_v7(),"question_id":parent["id"],"answer":"不确定"});
+    let answer = learning_tasks_support::answer_path(&run);
+    let result = structured_request(&f, "POST", &answer, body.clone()).await;
+    assert_eq!(result["is_correct"], false);
+    assert!(result["answer_id"].is_string());
+    let after = structured_request(&f, "GET", &path, Value::Null).await;
+    assert_eq!(after["items"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        after["items"][0]["meaning_choice"],
+        parent["meaning_choice"]
+    );
+    assert_eq!(
+        after["items"][0]["feedback"]["answer_id"],
+        result["answer_id"]
+    );
+    let retry = &after["items"][4];
+    assert_eq!(retry["practice_kind"], "retry");
+    assert_ne!(retry["id"], parent["id"]);
+    assert_eq!(
+        retry["meaning_choice"]["spelling"],
+        parent["meaning_choice"]["spelling"]
+    );
+    assert_eq!(
+        retry["meaning_choice"]["options"].as_array().unwrap().len(),
+        4
+    );
+    assert!(retry["feedback"].is_null());
+    assert_eq!(
+        structured_request(&f, "POST", &answer, body).await["answer_id"],
+        result["answer_id"]
+    );
+    assert_eq!(
+        after,
+        structured_request(&f, "GET", &path, Value::Null).await
+    );
 }
 
 #[sqlx::test]
@@ -456,6 +608,54 @@ async fn verified_recall_can_reach_a_publication_past_the_first_page(pool: PgPoo
     wordlists_support::next::set_archived(&pool, melon, true).await;
     let after=structured_request(&f,"POST","/api/v1/me/learning-plans/preview",json!({"task_type":"longterm","wordlist_ids":[list["id"]],"question_type":"choice_en_to_zh","choice_policy":"strict_tiered_v1"})).await;
     assert_eq!(after["eligible_count"], 0);
+}
+
+#[sqlx::test]
+async fn later_choice_page_can_keep_more_compatible_wordlist_entries(pool: PgPool) {
+    let (f, _, ids, mut body) = example(&pool).await;
+    for &entry in &f.entries[2..] {
+        wordlists_support::next::set_archived(&pool, entry, true).await;
+    }
+    for (word, label, gloss) in [
+        ("pear", "梨", "a tapering orchard crop"),
+        ("lime", "酸橙", "a tart tropical citrus"),
+    ] {
+        published_entry_in(&f.state, word, &[label], None, |_| {}).await;
+        // These fixture readings each conflict with the local banana, but
+        // are compatible with one another and with the local apple.
+        sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator)
+            SELECT id,$1,$1,'noun',$2,'owned-fixture' FROM dictionary.datasets WHERE status='active'")
+            .bind(word)
+            .bind(json!([{"glosses":[gloss],"hypernyms":[{"word":"banana"}],"translations":[{"code":"zh","word":label}]}]))
+            .execute(&pool).await.unwrap();
+    }
+    for i in 0..62 {
+        published_entry_in(&f.state, &format!("sample{i}"), &["无证据"], None, |_| {}).await;
+    }
+    published_entry_in(&f.state, "plum", &["李子"], None, |_| {}).await;
+    sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator)
+        SELECT id,'plum','plum','noun',$1,'owned-fixture' FROM dictionary.datasets WHERE status='active'")
+        .bind(json!([{"glosses":["a small drupe"],"translations":[{"code":"zh","word":"李子"}]}]))
+        .execute(&pool).await.unwrap();
+    body["items"][0]["meaning_selection"]["definition_ids"] = json!([ids[0]]);
+    let list = structured_request(&f, "POST", "/api/v1/me/wordlists", body).await;
+    let (_, page) = practice(&f, &list["id"], "choice_zh_to_en").await;
+    let question = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["prompt"]["definition"] == "银行")
+        .expect("the selected reading must be issued");
+    let spellings: std::collections::HashSet<_> = question["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|option| option["spelling"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        spellings,
+        std::collections::HashSet::from(["bank", "apple", "banana", "plum"])
+    );
 }
 
 #[sqlx::test]

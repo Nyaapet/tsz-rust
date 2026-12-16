@@ -1,0 +1,268 @@
+# POS, field and Chinese alternatives. A bar separates complementary roles.
+# * identifies a diagnostic phrase within a longer definition. Other terms match whole alternatives.
+adjective	amount	少量的 更多的 巨大的 大量的 较少的 长的 唯一的 单一的
+adjective	availability	开放的 可用的 营业的 封闭的 关闭的 停业的
+adjective	closure	开放的 营业的 开着的 关闭的 封闭的 紧闭的 关门的
+adjective	dimension	大的 巨大的 小的 微小的 短的 长的 窄的 宽的 矮的 高的 庞大的
+adjective	distance	远的 遥远的 近的 接近的 长的 短的 邻近的
+adjective	evaluation	善良的 正直的 好的 健康的 | 优秀的 良好的 标准的 正常的 极好的
+adjective	extent	巨大的 很大的 强烈的 困难的 重要的 极大的
+adjective	familiarity	熟悉的 陌生的 近的 共同的 邻近的
+adjective	health	健康的 健壮的 强壮的 强健的 病弱的 虚弱的 良好的
+adjective	individuality	单一的 唯一的 单身的 未婚的 独自的 | 共同的 个别的 集体的 私人的
+adjective	magnitude	小的 巨大的 更多的 很大的 大的 宽的 长的 短的
+adjective	norm	正常的 反常的 常规的 普遍的 正确的 合理的 典型的 合适的
+adjective	number	唯一的 单一的 少量的 个别的 小的 更多的
+adjective	origin	天然的 自然的 人造的 人工的 非人造的 本地的 外来的
+adjective	personality	善良的 正直的 大方的 坦率的 开放的 诚实的 害羞的
+adjective	quality	原始的 常见的 典型的 优秀的 极好的 普通的
+adjective	quality grade	极好的 优秀的 | 典型的 普通的 常见的 善良的 正确的 合理的 困难的
+adjective	quantity	少量的 大量的 更多的 更少的 巨大的 小的 单一的
+adjective	standard of comparison	准确的 相似的 近的 接近的 相同的 不同的 遥远的
+adjective	state	健康的 虚弱的 病弱的 健壮的 | 好的 极好的 良好的 正常的 标准的
+adjective	structural quality	坚硬的 结实的 紧密的 紧凑的 坚固的 接近的
+adjective	suitability	适当的 合适的 正确的 准确的 正常的 恰当的
+adjective	time	长久的 长的 短暂的 初期的 早期的 晚期的 早的 迟的
+adverb	direction	向左 向右 向前 向后 向上 向下 更远地 更近地 *向较低的
+adverb	effort	努力地 用力地 进一步地 更远地 拼命地 快速地 快地
+adverb	extent	非常 很 极其 十分 稍微 | 努力地 用力地 更远地 进一步地 远远地 快速地 通常 有时 *某些时候
+adverb	frequency	经常 总是 通常 偶尔 很少 往往 有时 从不 *某些时候 *大多数时候 *偶尔，在某些场合
+adverb	intensity	非常 很 极其 远远地 稍微 | 用力地 努力地 更远地 进一步地 通常 大多数时候
+adverb	manner	快速地 快地 努力地 用力地 牢牢地 稳固地 慢慢地 轻轻地 仔细地 迅速地
+adverb	speed	早 提早 快速地 快地 慢慢地 立即 迅速地 马上 现在
+adverb	time	现在 早 提早 刚才 稍后 立即 今天 昨天 明天 通常 有时 *某些时候 *大多数时候
+noun	academic field	领域 专业范围 学科 专业 | 建筑物 工厂 农场 水 能源 经济
+noun	analytical record	表格 数据表 字段 输入栏 栏位 记录 条目 数值 笔记 账簿
+noun	area measure	*平面的大小 *城市的一个特定部分 空间 面积 体积 | 房间 区域 地区 领土 道路 田地 占地
+noun	article	书籍 论文 文章 书信 文稿 信件 信函 剧本
+noun	atmosphere	空气 大气层 | 水 真空 宇宙 太空 *地球大气层以外 *地球大气层之外
+noun	bill	收据 发票 餐馆账单 账单 | 订单 账簿 费用 付款 价格 所点物品
+noun	biochemistry	*绿色色素 *微生物或其酶 *藻类细胞 *种子或孢子 *光合作用
+noun	biological environment	*生物或种群 *生物群落 *栖息地 *生长的环境 | *城市的一个特定部分 *地理区域 场所 地区 植物 动物 种子
+noun	biological process	光合作用 呼吸作用 发酵 授粉 萌发 生长 *微生物或其酶 *花粉从 *种子或孢子 *曾有森林
+noun	body part	头部 头 手 手掌 脸 面部 脚 腿 手腕 肩 肩膀 脖子 后背 背部 身体 胸部 眼睛 鼻子 嘴巴 膝盖 耳朵 下巴 牙齿 手臂 额头 手指 脚趾
+noun	botany	叶绿素 叶绿体 树木 幼树 植物 *幼小的树 *绿色色素 *种子或孢子 *光合作用
+noun	boundaries	点 位置 地点 地址 边界 车站 停靠站 码头 港口 路口 坐标 河岸 堤岸
+noun	built environment	建筑物 建筑活动 楼房 空间 建筑 住宅 地面 土地 *用于阅读或工作
+noun	built space	房间 建筑物 楼房 公寓 房屋 住宅 卧室 客厅 教室 书房 车库 大楼 *用于阅读或工作的房间 *家庭居住的建筑
+noun	business site	工厂 生产设施 建筑物 建筑活动 厂房 建造业 工程
+noun	cash	零钱 找零 现金 硬币 纸币 钞票 支票 货币
+noun	categories	种类 分类 科 目 类别 顺序 类 群体 *有共同特征 | 领域 专业范围 次序 形态 形式 *有共同兴趣
+noun	means of payment	零钱 找零 现金 纸币 支票 货币 银行卡
+noun	chronology	时间 时刻 日间 一天 夜间 傍晚 凌晨 日期 学期 假期
+noun	clothing	上衣 裙子 衬衣 衬衫 裤子 夹克 外套 袜子 围巾 帽子 大衣
+noun	colour	红色 蓝色 白色 黑色 橙色 灰色 粉色 紫色 黄色 绿色
+noun	communication channel	通话 电话 电报 口信 短信 | 便条 信 书信 论文 文章 通讯 书面记录
+noun	competition	平局 战胜 败局 胜利 失败 冠军 | 比赛 竞赛 得分单位 得分 比分 决赛 进球
+noun	construction site	建筑活动 建筑业 建造业 工厂 厂房 建筑物 工地 地基 工程
+noun	correspondence	信 信函 邮件 便条 短信 通话 电话 电报 明信片
+noun	data	字段 输入栏 数据 表格 数据表 记录 条目
+noun	data organisation	表格 数据表 字段 列 行 输入栏 记录 论文 文章
+noun	day cycle	一天 日 白天 夜间 夜晚 晚上 早晨 深夜 早上 下午 中午
+noun	dining	食物 食品 菜肴 一道菜 主菜 甜点 早餐 午餐 晚饭 餐食 小吃 菜单
+noun	food types	食物 食品 一道菜 菜肴 甜品 小吃 饮品 主食 饮料 水果
+noun	dinner service	订单 所点物品 | 菜单 菜品 餐馆账单 一道菜 食品
+noun	discontinuity	断裂 裂缝 切口 割伤 缺口 空隙 间歇 中断 破损
+noun	district	区域 街区 *城市的一个特定部分 *地理区域 | 道路 街道 车站 河岸 房间 公园 街区 住宅区
+noun	document type	信函 表格 便条 论文 纸币 收据 合同 支票 文件
+noun	documentation	清单 目录 笔记 账目 *逐项写下 *逐项排列 *逐项记录 | 记录 核实 核对 检查 文章 论文
+noun	dwelling	住所 房间 屋子 住宅 建筑物 住处 楼房 房子 *用于阅读或工作 *家庭居住的建筑
+noun	ecological processes	*生物群落 *多样性 *地区或全球 *森林被清除 | *微生物或其酶 *花粉从 *种子或孢子 授粉 发芽 发酵
+noun	ecosystem	种群 群落 *生物或种群 *生物群落 *相互关联 生态环境 自然环境
+noun	ecosystem dynamics	*花粉从 *微生物或其酶 *曾有森林 *森林被清除 | *生命形式 *生物群落 *地区或全球 *生态系统
+noun	enclosed volume	箱 盒 瓶 箱子 空间 房间 容器 仓库 容积 体积 建筑物
+noun	extent	空间 余地 房间 区域 范围 场地 领土 *平面的大小 *地理区域 *城市的一个特定部分 *空余地方 *空余区域
+noun	flower	雄蕊 雌蕊 花瓣 花粉 花药 花萼 柱头 花丝 胚珠 花蕊 *花中由 *雄蕊上 *花的雄性 *花萼的组成 *种子植物产生的细小
+noun	flower anatomy	雄蕊 雌蕊 蕊 花药 子房 花柱 花萼 花瓣 *花中由 *雄蕊上 *花萼的组成 *花的雄性
+noun	form	形式 形态 格式 结构 | 形状 体积 样式 情况 实例 箱 盒 案件
+noun	fruit	水果 苹果 梨 梨子 葡萄 橘子 橙子 芒果 柠檬 香蕉 西瓜 桃子 草莓 樱桃 菠萝 猕猴桃
+noun	geography	土地 地面 水域 河流 建筑物 城市 市区 道路 区域
+noun	geometry	形状 大小 体积 形态 形式 外形 图形 箱 盒 圆柱体 球体 正方体
+noun	group	组织 群体 班级 社团 学会 社区 *有共同兴趣 *领域内相互关联
+noun	growth stages	植物 授粉 萌芽 萌发 花粉 幼苗 *花粉从 *种子或孢子 *雄蕊上 *种子植物产生的 *花萼的组成
+noun	habitable space	空间 区域 空地 *空余区域 *大气层以外 *大气层之外 | 地面 土地 房间 建筑物 工厂 仓库 道路
+noun	habitat	*生物或种群 栖息地 生态环境 | 植物 种子 水 树木 森林 *果实里面的籽 *种子植物产生的细小 *成长或变得 *成长或逐渐 *城市的一个特定部分
+noun	hierarchy	等级 分类 阶层 序列 顺序 团体 *有共同兴趣
+noun	individuals	演员 儿童 孩子 子女 成年人 父母 姐妹 亲戚 同事 学生 朋友 同学 *扮演角色的人 *表演的人
+noun	interpersonal roles	朋友 同学 伙伴 同事 亲属 | 家人 孩子 子女 兄弟 姐妹 后代 父母
+noun	industry	工厂 生产设施 车间 厂房 建筑活动 建造业 建筑物
+noun	interruptions	暂停 休息 间歇 课间 | 开端 起点 时间 学期 时刻 轮到某人的机会
+noun	interval	课间 假期 暂停 间歇 中断 休息 | 开端 起点 学期 时间 时刻 轮次
+noun	jobs	领域 专业范围 行业 | 工厂 建筑活动 建筑业 生产设施 制造业
+noun	land development	场地 工地 厂房 建筑物 工厂 田地 空间 生产设施 农场
+noun	language unit	术语 字母 字 文字 词语 标点 句子 词 单词 符号 音节
+noun	layout	字段 输入栏 记录 账簿 | 表格 数据表 列表 表单 栏目 单元格 数字 字母
+noun	lexical category	专业术语 术语 概念 词语 | *某一领域内 *相互作用形成 *叶绿素 *重新建立森林 *绿色色素
+noun	literature	小说 戏剧 剧本 故事 诗歌 散文 书籍 童话 文学 作品
+noun	location	点 地点 位置 路线 坐标 | 车站 停靠站 河岸 堤岸 路口 建筑物 入口 码头
+noun	manuscript	纸 纸张 稿纸 便笺 | 表格 信函 文稿 卡片 故事
+noun	material	信函 文稿 纸 表格 纸币 便条 证书 信纸
+noun	matter	植物 果实 树叶 树木 花朵 草本植物 *幼小的树
+noun	measurement	均值 平均值 标准 准则 规则 指标 分数 水准 检查 核对
+noun	method	标准 准则 方法 方式 模式 标准化 形式 形态
+noun	medium	纸 文稿 信纸 书面记录 书信 书籍 笔记
+noun	membership	学校 团体 社会 学会 班级 俱乐部 *有共同兴趣 *一群人
+noun	music	音乐 歌曲 歌剧 交响乐 演出 音乐会 舞蹈 表演
+noun	musical instrument	钢琴 小提琴 长笛 吉他 大提琴 大鼓 小号 风琴 乐器
+noun	narrative	故事 小说 戏剧 剧本 散文 叙事作品 书信 信函 诗歌 书籍
+noun	notation	点 字母 标点 符号 字符 字 术语
+noun	note	字条 便条 笔记 记录 纸币 信件 信函
+noun	order	订单 所点物品 菜单 商品 物品 产品
+noun	ordering	订单 所点物品 餐馆账单 餐食 外卖 菜单 收据
+noun	paper records	文件 单据 纸币 纸 证书 票据 卡片 表格
+noun	payment	账单 餐馆账单 付款 现金 费用 找零 零钱 订单 收据
+noun	place	场所 地点 位置 城市 车站 故乡 住处 地区 *城市的一个特定部分 *居住的建筑
+noun	plant structure	植物 树木 树叶 根 花瓣 果实 *幼小的树 *花的雄性
+noun	pollination	*花中由 *花萼的组成 *雄蕊上 *花的雄性 *花粉从 *种子植物产生的细小 雌蕊 花粉 花药 雄蕊 柱头
+noun	position	位置 地点 车站 地标 坐标 点 起点 终点 路口 交通枢纽
+noun	premises	建筑物 楼房 建筑活动 厂房 住宅 | 工厂 银行 商店 办公室 旅馆 学校 购物中心 市场 医院
+noun	propagation	*种子或孢子 *花粉从 *果实里面的籽 *曾有森林 *幼小的树 *雄蕊上 胚芽 幼苗 幼树 种子
+noun	publications	报刊 杂志 故事 剧本 书籍 书 文章 论文 出版物
+noun	punctuation	点 字母 标点 逗号 分号 符号 句号 字符 语素
+noun	reading medium	书籍 书 报纸 电子书 *屏幕用于观看 电视机 收音机 杂志
+noun	requirements	规则 标准 准则 尺度 衡量 判定 评定
+noun	research writing	论文 书籍 专著 文章 书刊 期刊 杂志 报告 | 目录 笔记 便条 表格 数据表 剧本 *逐项写下 *逐项排列
+noun	residential community	城市 村庄 乡镇 国家 王国 首都 *有共同兴趣 *统治的国家 *王国或国土
+noun	rupture	裂缝 断裂 裂口 切口 割伤 破损 缺口 间歇 中断 断层
+noun	scale	标准 水准 准则 规则 指标 评价 基准 测量 检查 核对
+noun	schedule	一天 学期 课时 课次 学年 假日 小时
+noun	school	儿童 孩子 学生 教师 同学 班级 学校 年级
+noun	school level	课程 学期 学年 课时 课次 班级 班 年级
+noun	school timetable	课 课次 课时 学期 学年 一天
+noun	sequence	顺序 次序 开始 开端 起点 终点 结尾 开头 步骤 停靠站
+noun	sequencing	顺序 次序 时间 起点 开端 终点 结尾 阶段 末尾
+noun	serial form	笔记 清单 列表 数据表 *逐项写 *逐项排列 | 表格 文章 论文 记录
+noun	social geography	城市 村庄 城镇 国家 社区 社会 王国 首都 *王国或国土 *统治的国家 *有共同兴趣
+noun	social unit	家庭 团体 班级 组织 社团 社会 俱乐部 *有共同兴趣 *一起生活并共享 *相互关联
+noun	sound	声音 响声 电话 通话 音乐 噪音 歌声 音符 音调
+noun	space	区域 陆地 地面 土地 大气层 太空 海洋 *大气层以外 *大气层之外
+noun	spatial marker	点 车站 停靠站 地点 位置 站点 码头 路口 地标 道路
+noun	sports evaluation	规则 准则 标准 纪录 | 竞赛 比赛 考试 评分 衡量 评定
+noun	study unit	学期 学年 课程 课时 课次 课 班级 年级 课堂 教室 学校
+noun	table structure	表格 数据表 字段 记录 单元格 行 列 输入栏
+noun	team	团体 社团 俱乐部 小组 班级 队伍 *有共同兴趣
+noun	technical term	术语 专门名词 技术用语 词汇 | *生物群落 *绿色色素 *藻类细胞 *曾有森林 *叶绿素 *相互关联
+noun	temporal unit	时间 时刻 时代 日子 夜间 学期 次 回 小时 分钟 休息 间歇
+noun	terrain	地面 土地 平原 岩石 海洋 山地 沙漠 河流 水 湖泊 田野 土壤 冰川 盆地
+noun	theatre	剧本 戏剧 幕 场次 节目 演出 台词 表演 行为 行动
+noun	time off	休息 间歇 空隙 课间 | 次 回 时间 学期 小时 周末
+noun	timepiece	手表 钟表 时钟 | 指针 表盘 手 手腕 秒针 表带
+noun	transit	车站 停靠站 站台 机场 道路 公路 地铁站 街道 线路 路口 铁路 桥梁 隧道
+noun	transmission	信函 电话 通话 便条 笔记 电报 邮件
+noun	urban layout	道路 公路 城区 住宅区 | 建筑物 地面 公园 土地 交通线 车站 *城市的一个特定部分
+noun	vehicle	火车 地铁 列车 公共汽车 大巴 汽车 自行车 飞机 轮船 小汽车
+noun	venue	班级 课程 课堂 课次 课 | 教室 房间 讲堂 书房 校园 实验室
+noun	volume	房间 建筑物 楼房 容器 箱 盒 体积 空间
+noun	water source	井 水井 水 泉水 水源 河流 水库 池塘
+noun	weekday	星期一 星期二 星期三 星期四 星期五 星期六 星期天 星期日 周一 周二 周三 周四 周五 周六 周日
+noun	writing	信函 信件 书籍 书 文章 论文 便条 信 通知 书信
+noun	written record	纸 纸币 信函 表格 清单 记录 单据 表单
+verb	acting	表演 扮演 讲述 告诉 演奏 描绘 画 绘制
+verb	action	行动 表现 举止 玩耍 运行 表演 参加游戏 执行
+verb	agency	使 让 请求 命令 要求 下令 吩咐 促进 迫使 允许
+verb	agency and suggestion	命令 下令 劝说 使 让 要求 | 请求 询问 建议 促进 鼓励 推动
+verb	appearance	看起来 显得 听起来 | 听见 看见 认识 知道 观看
+verb	appearance and motion	看起来 显得 面向 朝向 前往 显示
+verb	artistic expression	演奏 扮演 朗读 朗诵 表演 玩耍 跳舞 唱歌 画 绘制
+verb	attitude	听说 获悉 认为 觉得 相信 推测
+verb	audio	播出 播放 演奏 演唱 打电话给 | 听见 收听 聆听 接听 观看 看见
+verb	awareness	知道 了解 察觉 懂得 意识到 | 观看 听见 看见 看出 认出 找到 询问
+verb	body movement	跑 奔跑 站立 起身 跌落 摔倒 跳跃 行走 弯腰 坐下 移动
+verb	business	雇用 工作 管理 经营 雇佣 解雇 聘请 招聘
+verb	career transition	开除 解雇 离开 辞职 辞退 退休 就职 求职
+verb	causation	使 让 要求 命令 促进 迫使 引导 致使
+verb	change of location	移动 挪动 转移 迁移 搬家 站立 跌落 起身
+verb	command	请求 要求 命令 敦促 指示 允许 强迫 使 让
+verb	communication	询问 告知 告诉 展示 传达 | 看见 听见 明白 知道 认识
+verb	communication medium	打电话给 传达 播放 播出 听见 接收
+verb	contact	递给 提供 交给 给 送给 | 请求 要求 索取 接受 归还
+verb	control	拿着 握住 抓紧 保持 | 放 释放 递给 转动 交给 放下 跌落
+verb	coping	忍受 容忍 面对 应对 接受 经受 克服 承受
+verb	cultivation	种植 栽种 播种 施肥 收割 发芽 生长 开花 浇水 *种子或孢子 *给……浇水 *利用光能
+verb	delivery	拿来 带来 携带 搬运 给 交给 递给 送来 传递 递送 获得
+verb	departure	离开 出发 动身 启程 站立 起身 拐弯 转向
+verb	description	表达 措辞 描绘 描述 想象 说明 示范
+verb	imagination	想象 描绘 *在脑海中 回忆 考虑 相信 认为 觉得
+verb	directed motion	经过 前往 走向 动身 跑 奔跑 回来 行驶
+verb	directed movement	移动 挪动 前往 转向 方向 奔跑 跑 步行 迁移 搬家
+verb	directing	指挥 提议 命令 请求 要求 管理 建议
+verb	direction	转向 拐弯 前往 返回 转身 走向 经过 朝向
+verb	discovery	识别 辨认 认识 知道 了解 熟悉 | 找到 发现 观看 观察 听见 看见 告知 展示
+verb	displacement	移动 挪动 奔跑 运行 运转 运动 搬家 迁居
+verb	drop	拿着 放下 放 安置 握住 | 跌落 摔倒 坠落 滑落 掉下
+verb	employment	解雇 辞退 辞职 离职 离开 雇用 招聘
+verb	entertainment	玩耍 表演 参加游戏 演奏 演唱 观看 展示
+verb	entry and exit	离开 出发 进入 抵达 退出 参加 解雇 辞职
+verb	event and venue	举行 举办 开幕 闭幕 开放 关闭 结束 召开
+verb	evidence	检查 核实 核对 审查 | 观看 注视 观察 知道 了解 发现 看见 展示
+verb	exchange	询问 提问 回答 告诉 告知 说 发问 解释 报告 通知 传达
+verb	exert force	拉动 推动 移动 挪动 驱动 举起 转动 运行
+verb	gesture	指 用手指向 画 绘制 描绘 示意 移动 指向
+verb	grasp	放 安置 放下 放置 摆放 取下 拿着 握住 取出 交给
+verb	handling	放置 摆放 递给 交给 搬运 携带 覆盖
+verb	influence	推动 促进 鼓励 提倡 支持 | 反对 阻止 制止 限制
+verb	inform	告知 告诉 询问 解释 提问 展示 知道 认识
+verb	inquiry	提问 询问 请教 | 知道 了解 告诉 告知 回答 命令
+verb	inspection	检查 核实 观察 观看 了解 发现 验证 察看
+verb	instruction	命令 请求 提问 告诉 告知 建议 指示
+verb	job	雇佣 工作 离开 解雇 辞职 招聘 就职
+verb	locomotion	跑 奔跑 跌落 摔倒 跳跃 行走 移动 站立
+verb	management	管理 经营 主管 领导 | 解雇 雇用 招聘 命令 订购
+verb	motion	奔跑 跑 站立 起身 跌落 移动 行走 离开 出发
+verb	movement and activity	移动 挪动 奔跑 跑 跳跃 运行 运转 起身 站立
+verb	movement on stage	移动 挪动 跑 行动 表演 扮演 舞动 玩耍
+verb	observation	看起来 听起来 听见 看见 看到 注视 观看 观察
+verb	operating state	开始 开启 启动 运行 运转 | 关闭 结束 停止 停下 制止
+verb	operation	运转 运行 操作 加工 推动 驱动 奔跑 移动 启动
+verb	opposition	制止 阻止 | 行动 推动 驱动 促进 前往 去 离开 奔跑
+verb	ordering service	点餐 订购 买 购买 | 预订 预约 拿来 递送 携带 制作
+verb	orders	命令 指示 点餐 订购 要求 请求 询问 预订
+verb	orientation	转向 转动 转身 向前 | 站立 起身 面对 朝向 离开 出发 前往
+verb	orientation change	转动 转向 面对 转身 拐弯 站立 前往 朝向
+verb	perception	看见 听见 看到 听到 观看 注视 聆听 观察
+verb	perception of events	听见 看见 明白 看出 感知 看到 观看 注视
+verb	performance	扮演 玩耍 表演 行为 行动 演奏 参加游戏 排练
+verb	permission	让 允许 同意 使 答应 命令 请求
+verb	personal direction	前往 奔跑 跑 走向 起身 行进 转向
+verb	physical activity	跑 奔跑 站立 起身 跌落 移动 跳跃 玩耍 表演
+verb	placement	摆放 放置 安放 取下 | 递给 交给 搬运 携带 拿来 盖住 覆盖 遮住
+verb	pointing	指 用手指向 标明 指出 | 转向 绘制 画 移动 转动
+verb	positioning	摆放 放置 安置 拿着 握住 递给 转交
+verb	possession	拿着 握住 抓紧 获取 获得 | 给 交给 放 安置 释放 摆放 放置 递给
+verb	posture	站立 起身 转动 朝向 面对 蹲下 躺下 坐下
+verb	posture and balance	起身 摔倒 站立 跌落 弯腰 躺下 坐下 转动
+verb	presentation	展示 显示 播出 播放 | 看见 明白 观看 听见 听到 玩耍
+verb	progress	去 前往 离开 出发 站立 奔跑 继续 进行 | 阻止 制止 终止 中断 停止 停下
+verb	propulsion	驱动 推动 运行 运转 启动 开动 行驶 驾驶
+verb	questioning	询问 提问 问 请教 回答 告诉 告知
+verb	receiving information	听说 获悉 认为 觉得 相信 得知
+verb	reception	看见 看到 听见 观看 注视 观察 听到 聆听 闻到 感受 尝到 触摸
+verb	recognition	认识 熟悉 知道 了解 | 发现 找到 记住 忘记 辨认 识别 告知 证明 展示
+verb	recreation	演奏 观看 玩耍 参加游戏 表演 扮演 展示 排练
+verb	release	拿着 握住 放 放下 安置 支撑 托住 | 跌落 掉下 释放 摔倒
+verb	report	听说 获悉 觉得 认为 相信 得知
+verb	reporting	讲述 说明 询问 告知 告诉 描述 解释 叙述
+verb	request	下令 要求 命令 请求 建议 劝说 询问 敦促
+verb	reservations	预订 预约 订购 退订 购买 点餐
+verb	restraint	阻止 制止 停下 停止 遏制 | 允许 推动 促进 鼓励 开始 继续 释放
+verb	retention	保存 保留 留下 维持 | 送给 交给 给 转让 放弃
+verb	revelation	展示 教授 讲解 解释 通知 告知 告诉 询问 | 认识 熟悉 知道 了解 明白 领会
+verb	route	经过 路过 转向 到达 抵达 途经 通过 跑
+verb	senses	听见 看见 看到 听到 观看 注视 观察 识别 发现
+verb	serving	点餐 订购 购买 | 服务 经营 经销 取货 制作 拿来 搬运
+verb	signal	描绘 绘制 画 展示 说明 表明 指出
+verb	signalling	表明 呼叫 示意 打电话给 展示 | 行动 回应 反应 表现
+verb	speech	告诉 告知 讲话 交谈 发言 打电话给 听见 提问 询问
+verb	support	保持 维持 保存 保留 | 交给 给 离开 放弃 带来 移动
+verb	sustaining	拿着 握住 支撑 维持 承受 容忍 忍受 接受
+verb	thought	知道 了解 相信 记住 忘记 渴望 明白 思考
+verb	transaction	请求 询问 申请 接受 | 给 递给 提供 交给 允许
+verb	transfer	搬运 携带 递给 交给 带来 拿来 给 传递
+verb	transfer direction	送来 拿来 带来 放下 | 递给 携带 搬运 拿走 给 去 前往
+verb	transfer of possession	交给 递给 给 递送 归还 搬运 携带 接收
+verb	transition	离开 出发 去 走 跑 站立 起身 停下 动身 返回
+verb	transport	经过 路过 送来 送去 运送 运输 | 携带 传递 搬运 放置 到达
+verb	transport direction	拿来 带来 来 搬运 携带 送来 | 拿走 去 送去 带走 离开
+verb	understanding	知道 认识 了解 明白 看见 发现 听见
+verb	visual demonstration	画 绘制 展示 描绘 示范 指出 说明 表演 扮演
+verb	work in commerce	经营 管理 主管 雇用 聘请 解雇 经销
