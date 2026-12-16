@@ -360,6 +360,8 @@ use utoipa::{
         crate::lexicon_next::test_purge::purge,
         crate::lexicon_next::assessment::read,
         crate::lexicon_next::assessment::decide,
+        crate::lexicon_next::teaching_reviews::list,
+        crate::lexicon_next::teaching_reviews::record,
         crate::lexicon_next::publications::read,
         crate::lexicon_next::publications::preview,
         crate::lexicon_next::publications::publish,
