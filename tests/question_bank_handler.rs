@@ -2231,14 +2231,18 @@ async fn semantic_projection_roundtrip_and_dictionary_updates_are_consistent(poo
             .unwrap()
             > 0
     );
-    sqlx::raw_sql(include_str!(
-        "../migrations/20261030040000_choice_semantics.down.sql"
+    sqlx::raw_sql(concat!(
+        include_str!("../migrations/20261216110000_choice_preview_catalogue_version.down.sql"),
+        "\n",
+        include_str!("../migrations/20261030040000_choice_semantics.down.sql"),
     ))
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../migrations/20261030040000_choice_semantics.up.sql"
+    sqlx::raw_sql(concat!(
+        include_str!("../migrations/20261030040000_choice_semantics.up.sql"),
+        "\n",
+        include_str!("../migrations/20261216110000_choice_preview_catalogue_version.up.sql"),
     ))
     .execute(&pool)
     .await
