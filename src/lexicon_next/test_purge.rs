@@ -550,6 +550,11 @@ async fn delete_database(
         .execute(&mut *conn)
         .await
         .map_err(AppError::internal)?;
+    sqlx::query("DELETE FROM audit.admin_actions WHERE action='lexicon.teaching_review.record' AND resource_type='teaching_review_receipt' AND resource_id IN (SELECT id FROM lexicon_next.teaching_review_receipts WHERE publication_id=ANY($1))")
+        .bind(&plan.publication_ids)
+        .execute(&mut *conn)
+        .await
+        .map_err(AppError::internal)?;
     sqlx::query("DELETE FROM lexicon_next.publications WHERE id=ANY($1)")
         .bind(&plan.publication_ids)
         .execute(&mut *conn)

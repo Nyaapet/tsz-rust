@@ -383,6 +383,14 @@ async fn migration_can_be_reversed_and_reapplied_without_changing_parts(pool: Pg
             .fetch_one(&pool)
             .await
             .unwrap();
+    let mut receipt_rollback = pool.begin().await.unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261216090000_teaching_review_receipts.down.sql"
+    ))
+    .execute(&mut *receipt_rollback)
+    .await
+    .unwrap();
+    receipt_rollback.commit().await.unwrap();
     // Reverse newer consumers before reversing the catalog they reference.
     sqlx::raw_sql(concat!(
         include_str!("../migrations/20261214060000_private_recommendations.down.sql"),
@@ -519,6 +527,21 @@ async fn migration_can_be_reversed_and_reapplied_without_changing_parts(pool: Pg
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261216090000_teaching_review_receipts.up.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let receipt_table: Option<String> =
+        sqlx::query_scalar("SELECT to_regclass('lexicon_next.teaching_review_receipts')::text")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        receipt_table.as_deref(),
+        Some("lexicon_next.teaching_review_receipts")
+    );
     let after: i64 = sqlx::query_scalar("SELECT count(*) FROM catalog.parts_of_speech")
         .fetch_one(&pool)
         .await

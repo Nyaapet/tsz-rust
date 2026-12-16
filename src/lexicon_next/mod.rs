@@ -47,6 +47,7 @@ mod sentence_publication;
 pub mod sentence_referencing_entries;
 pub mod sentences;
 pub(crate) mod studio;
+pub mod teaching_reviews;
 pub mod test_fixtures;
 pub(crate) mod test_purge;
 mod workspace;
@@ -236,6 +237,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/entries/{id}/assessment",
             get(assessment::read).put(assessment::decide),
+        )
+        .route(
+            "/entries/{id}/teaching-review-receipts",
+            get(teaching_reviews::list).post(teaching_reviews::record),
         )
         .route(
             "/entries/{id}/assistant-tasks",

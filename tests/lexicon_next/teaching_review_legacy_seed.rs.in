@@ -1,0 +1,58 @@
+#[tokio::test]
+async fn seed_teaching_review_historical_approval() {
+    use crate::{
+        account_deletion_support::call as student_call, learning_tasks_support as learning,
+        wordlists_support as lists,
+    };
+    use std::{path::PathBuf, str::FromStr};
+
+    let root = PathBuf::from(std::env::var("TSZ_TEACHING_REVIEW_TEST_ROOT").unwrap());
+    let url = std::env::var("DATABASE_URL").unwrap();
+    let options = sqlx::postgres::PgConnectOptions::from_str(&url).unwrap();
+    assert_eq!(options.get_host(), "127.0.0.1");
+    assert_eq!(options.get_database(), Some("tsz_teaching_review_history"));
+    assert_eq!(options.get_port().to_string(), std::env::var("TSZ_TEACHING_REVIEW_PG_PORT").unwrap());
+    let pool = PgPool::connect(&url).await.unwrap();
+    let directory: String = sqlx::query_scalar("SHOW data_directory").fetch_one(&pool).await.unwrap();
+    assert_eq!(std::fs::canonicalize(directory).unwrap(), std::fs::canonicalize(root.join("pg")).unwrap());
+    assert_eq!(std::env::var("TEST_REDIS_URL").unwrap(), format!("redis://127.0.0.1:{}/0", std::env::var("TSZ_TEACHING_REVIEW_REDIS_PORT").unwrap()));
+    let (state, student) = crate::account_deletion_support::setup_bound(&pool).await;
+    assert!(state.vocabulary_agent.is_none() && state.speech_provider.is_none());
+    sqlx::query("INSERT INTO student_profiles(user_id,cefr_level,english_variant) VALUES($1,'A1','BrE')")
+        .bind(student.subject).execute(&pool).await.unwrap();
+    let author = admin(&pool, PUBLISH).await;
+    let reviewer = admin(&pool, &["words.access", "words.review_assessment"]).await;
+    let (entry_path, entry) = fixture(&state, &pool, author).await;
+    let preview = checked(&state, author, &entry_path, 2, 1).await;
+    let (status, publication) = full_call(&state, author, "POST", &format!("{entry_path}/publications"), command(&preview)).await;
+    assert_eq!(status, StatusCode::OK, "{publication}");
+    let assessment_path = format!("{entry_path}/assessment");
+    let (_, before) = full_call(&state, reviewer, "GET", &assessment_path, Value::Null).await;
+    assert_eq!(before["approved"], false);
+    let (status, approved) = full_call(&state, reviewer, "PUT", &assessment_path, json!({
+        "publication_id": publication["id"], "lifecycle_revision": publication["lifecycle_revision"],
+        "expected_version": before["version"], "approved": true
+    })).await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    assert!(approved["version"].as_i64().unwrap() > 0);
+    let entry_id: Uuid = serde_json::from_value(entry["id"].clone()).unwrap();
+    let generation: i64 = sqlx::query_scalar("SELECT wordlist_archive_generation FROM learning_source.next_entries WHERE id=$1")
+        .bind(entry_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(generation, approved["version"].as_i64().unwrap());
+    let (status, list) = student_call(&state, &student, "POST", "/api/v1/me/wordlists", lists::create_body(&[entry_id])).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let list_id: Uuid = serde_json::from_value(list["id"].clone()).unwrap();
+    let task = learning::create(&state, &student, list_id, "longterm").await;
+    let run = learning::start(&state, &student, &task).await;
+    let questions = learning::questions(&state, &student, &run).await;
+    let question = questions["items"].as_array().unwrap().iter()
+        .find(|question| question["prompt"]["definition"] == "某物的中心位置").unwrap();
+    let (status, answer) = student_call(&state, &student, "POST", &learning::answer_path(&run), learning::answer_body(question, "centre")).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["is_correct"], true);
+    let fixture = json!({"entry_path":entry_path,"entry":entry,"publication":publication,
+        "reviewer":reviewer,"student":student.subject,"list_id":list_id,"run":run,"approved":approved});
+    std::fs::write(root.join("historical-fixture.json"), serde_json::to_vec(&fixture).unwrap()).unwrap();
+    pool.close().await;
+    println!("historical approval, wordlist, question and answer created through legacy routes");
+}

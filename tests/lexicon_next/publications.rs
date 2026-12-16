@@ -140,6 +140,767 @@ const PUBLISH: &[&str] = &[
 ];
 
 #[sqlx::test]
+async fn teaching_review_receipt_is_persisted_without_changing_learning_source(pool: PgPool) {
+    let state = AppState::for_test(pool.clone());
+    let author = admin(&pool, PUBLISH).await;
+    let recorder = admin(&pool, &["words.access", "words.review_assessment"]).await;
+    let (entry_path, entry) = fixture(&state, &pool, author).await;
+    let preview = checked(&state, author, &entry_path, 2, 1).await;
+    let (status, publication) = full_call(
+        &state,
+        author,
+        "POST",
+        &format!("{entry_path}/publications"),
+        command(&preview),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{publication}");
+
+    let entry_id: Uuid = serde_json::from_value(entry["id"].clone()).unwrap();
+    let before: (i64, bool) = sqlx::query_as(
+        "SELECT wordlist_archive_generation,teaching_eligible FROM learning_source.next_entries WHERE id=$1",
+    )
+    .bind(entry_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let input = json!({
+        "request_id": Uuid::now_v7(),
+        "publication_id": publication["id"],
+        "publication_revision": publication["revision"],
+        "lifecycle_revision": publication["lifecycle_revision"],
+        "reviewer": "测试教研员",
+        "reviewed_at": "2026-12-01T10:00:00Z",
+        "decision": "同意",
+        "source_reference": "测试回执/第一行",
+        "batch_reference": "测试首批",
+        "note": "测试备注"
+    });
+    let path = format!("{entry_path}/teaching-review-receipts");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = tsz_rust::router(state.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("http://{address}{ROOT}{path}"))
+        .header("content-type", "application/json")
+        .bearer_auth(
+            state
+                .admin_token_manager
+                .generate(recorder, "admin")
+                .unwrap(),
+        )
+        .body(input.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let receipt: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    server.abort();
+    assert_eq!(receipt["reviewer"], "测试教研员");
+    assert_eq!(receipt["recorded_by_admin_id"], recorder.to_string());
+    assert_eq!(receipt["source_reference"], "测试回执/第一行");
+    let (status, reread) = full_call(&state, recorder, "GET", &path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{reread}");
+    assert_eq!(reread, json!([receipt]));
+    let after: (i64, bool) = sqlx::query_as(
+        "SELECT wordlist_archive_generation,teaching_eligible FROM learning_source.next_entries WHERE id=$1",
+    )
+    .bind(entry_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(after, before);
+    let old_reviews: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM learning_source.reviews WHERE entry_id=$1")
+            .bind(entry_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(old_reviews, 0);
+}
+
+async fn teaching_review_fixture(pool: &PgPool) -> (AppState, Uuid, Uuid, String, Value, Value) {
+    let state = AppState::for_test(pool.clone());
+    let author = admin(pool, PUBLISH).await;
+    let recorder = admin(pool, &["words.access", "words.review_assessment"]).await;
+    let (entry_path, entry) = fixture(&state, pool, author).await;
+    let preview = checked(&state, author, &entry_path, 2, 1).await;
+    let (status, publication) = full_call(
+        &state,
+        author,
+        "POST",
+        &format!("{entry_path}/publications"),
+        command(&preview),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{publication}");
+    (state, author, recorder, entry_path, entry, publication)
+}
+
+fn teaching_review_input(publication: &Value) -> Value {
+    json!({
+        "request_id":Uuid::now_v7(),
+        "publication_id":publication["id"],
+        "publication_revision":publication["revision"],
+        "lifecycle_revision":publication["lifecycle_revision"],
+        "reviewer":"测试教研员",
+        "reviewed_at":"2026-12-01T10:00:00Z",
+        "decision":"同意",
+        "source_reference":"测试回执/第一行",
+        "batch_reference":"测试首批"
+    })
+}
+
+#[tokio::test]
+#[ignore = "requires the isolated two-version rehearsal in ops/test_teaching_review_history.py"]
+async fn teaching_review_preserves_existing_positive_review_generation() {
+    use crate::{
+        account_deletion_support::call as student_call, learning_tasks_support as learning,
+    };
+    use std::{path::PathBuf, str::FromStr};
+    use tsz_rust::auth::extract::AuthUser;
+
+    let root = PathBuf::from(std::env::var("TSZ_TEACHING_REVIEW_TEST_ROOT").unwrap());
+    let url = std::env::var("DATABASE_URL").unwrap();
+    let options = sqlx::postgres::PgConnectOptions::from_str(&url).unwrap();
+    assert_eq!(options.get_host(), "127.0.0.1");
+    assert_eq!(options.get_database(), Some("tsz_teaching_review_history"));
+    assert_eq!(
+        options.get_port().to_string(),
+        std::env::var("TSZ_TEACHING_REVIEW_PG_PORT").unwrap()
+    );
+    let pool = PgPool::connect(&url).await.unwrap();
+    let directory: String = sqlx::query_scalar("SHOW data_directory")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::canonicalize(directory).unwrap(),
+        std::fs::canonicalize(root.join("pg")).unwrap()
+    );
+    assert_eq!(
+        std::env::var("TEST_REDIS_URL").unwrap(),
+        format!(
+            "redis://127.0.0.1:{}/0",
+            std::env::var("TSZ_TEACHING_REVIEW_REDIS_PORT").unwrap()
+        )
+    );
+    let fixture: Value =
+        serde_json::from_slice(&std::fs::read(root.join("historical-fixture.json")).unwrap())
+            .unwrap();
+    let entry_path = fixture["entry_path"].as_str().unwrap();
+    let entry: Uuid = serde_json::from_value(fixture["entry"]["id"].clone()).unwrap();
+    let reviewer: Uuid = serde_json::from_value(fixture["reviewer"].clone()).unwrap();
+    let list_id: Uuid = serde_json::from_value(fixture["list_id"].clone()).unwrap();
+    let run_id: Uuid = serde_json::from_value(fixture["run"]["id"].clone()).unwrap();
+    let student = AuthUser {
+        subject: serde_json::from_value(fixture["student"].clone()).unwrap(),
+        role: "student".into(),
+        security_version: 0,
+    };
+    let state = AppState::for_test(pool.clone());
+    assert!(state.vocabulary_agent.is_none() && state.speech_provider.is_none());
+    let generation = || {
+        sqlx::query_as::<_, (i64, bool, Option<Uuid>)>("SELECT wordlist_archive_generation,teaching_eligible,current_publication_id FROM learning_source.next_entries WHERE id=$1").bind(entry).fetch_one(&pool)
+    };
+    let before_generation = generation().await.unwrap();
+    assert!(before_generation.0 > 0);
+    assert_eq!(
+        before_generation.0,
+        fixture["approved"]["version"].as_i64().unwrap()
+    );
+    assert!(before_generation.1);
+    assert_eq!(
+        before_generation.2,
+        Some(serde_json::from_value(fixture["publication"]["id"].clone()).unwrap())
+    );
+    let assessment_path = format!("{entry_path}/assessment");
+    let (status, before_assessment) =
+        full_call(&state, reviewer, "GET", &assessment_path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{before_assessment}");
+    assert_eq!(before_assessment, fixture["approved"]);
+    let search_path = "/api/v1/wordlists/suggestions?q=centre";
+    let (status, before_search) =
+        student_call(&state, &student, "GET", search_path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{before_search}");
+    assert!(
+        before_search["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["entry_id"] == fixture["entry"]["id"])
+    );
+    let list_path = format!("/api/v1/me/wordlists/{list_id}/items?view=full");
+    let (status, before_list) =
+        student_call(&state, &student, "GET", &list_path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{before_list}");
+    let before_questions = learning::questions(&state, &student, &fixture["run"]).await;
+    let question_rows = || {
+        sqlx::query_scalar::<_, Value>(
+            "SELECT to_jsonb(q) FROM learning_questions q WHERE run_id=$1 ORDER BY id",
+        )
+        .bind(run_id)
+        .fetch_all(&pool)
+    };
+    let answer_rows = || {
+        sqlx::query_scalar::<_, Value>(
+            "SELECT to_jsonb(a) FROM learning_answers a WHERE run_id=$1 ORDER BY id",
+        )
+        .bind(run_id)
+        .fetch_all(&pool)
+    };
+    let before_question_rows = question_rows().await.unwrap();
+    let before_answer_rows = answer_rows().await.unwrap();
+    assert!(!before_question_rows.is_empty() && !before_answer_rows.is_empty());
+    let receipt_path = format!("{entry_path}/teaching-review-receipts");
+    let (status, receipt) = full_call(
+        &state,
+        reviewer,
+        "POST",
+        &receipt_path,
+        teaching_review_input(&fixture["publication"]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+    let (status, saved) = full_call(&state, reviewer, "GET", &receipt_path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved, json!([receipt]));
+    let (status, after_assessment) =
+        full_call(&state, reviewer, "GET", &assessment_path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{after_assessment}");
+    assert_eq!(after_assessment, before_assessment);
+    let (status, replay) = full_call(&state, reviewer, "PUT", &assessment_path, json!({
+        "publication_id":fixture["publication"]["id"], "lifecycle_revision":fixture["publication"]["lifecycle_revision"],
+        "expected_version":before_assessment["version"], "approved":true
+    })).await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(replay, before_assessment);
+    assert_eq!(generation().await.unwrap(), before_generation);
+    assert_eq!(
+        student_call(&state, &student, "GET", search_path, Value::Null).await,
+        (StatusCode::OK, before_search)
+    );
+    assert_eq!(
+        student_call(&state, &student, "GET", &list_path, Value::Null).await,
+        (StatusCode::OK, before_list)
+    );
+    assert_eq!(
+        learning::questions(&state, &student, &fixture["run"]).await,
+        before_questions
+    );
+    assert_eq!(question_rows().await.unwrap(), before_question_rows);
+    assert_eq!(answer_rows().await.unwrap(), before_answer_rows);
+    pool.close().await;
+    println!("positive historical generation, visibility, question and answer snapshots preserved");
+}
+
+#[sqlx::test]
+async fn teaching_review_accepts_long_unicode_source_reference(pool: PgPool) {
+    let (state, _, recorder, entry_path, _, publication) = teaching_review_fixture(&pool).await;
+    let path = format!("{entry_path}/teaching-review-receipts");
+    let reference: String = (0..1800)
+        .map(|index| char::from_u32(0x4e00 + (index * 7919) % 20000).unwrap())
+        .collect();
+    let mut input = teaching_review_input(&publication);
+    input["source_reference"] = json!(reference);
+    let (status, saved) = full_call(&state, recorder, "POST", &path, input.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["source_reference"], input["source_reference"]);
+}
+
+#[sqlx::test]
+async fn teaching_review_validation_rejects_nul_and_accepts_blank_optional_fields(pool: PgPool) {
+    let (state, _, recorder, entry_path, _, publication) = teaching_review_fixture(&pool).await;
+    let path = format!("{entry_path}/teaching-review-receipts");
+    let anonymous = Request::builder()
+        .method("GET")
+        .uri(format!("{ROOT}{path}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = tsz_rust::router(state.clone())
+        .oneshot(anonymous)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let mut invalid = teaching_review_input(&publication);
+    invalid["source_reference"] = json!("回执\u{0}位置");
+    let (invalid_status, _) = full_call(&state, recorder, "POST", &path, invalid).await;
+    let mut input = teaching_review_input(&publication);
+    input["reviewer"] = json!("  ");
+    input["batch_reference"] = json!("");
+    input["note"] = json!("  ");
+    let (blank_status, saved) = full_call(&state, recorder, "POST", &path, input).await;
+    assert_eq!(
+        (invalid_status, blank_status),
+        (StatusCode::UNPROCESSABLE_ENTITY, StatusCode::OK),
+        "{saved}"
+    );
+    assert!(saved["reviewer"].is_null());
+    assert!(saved["batch_reference"].is_null());
+    assert!(saved["note"].is_null());
+}
+
+#[sqlx::test]
+async fn teaching_review_can_record_a_verifiable_source_without_claiming_reviewer_identity(
+    pool: PgPool,
+) {
+    let (state, _, recorder, entry_path, _, publication) = teaching_review_fixture(&pool).await;
+    let path = format!("{entry_path}/teaching-review-receipts");
+    let mut input = teaching_review_input(&publication);
+    input.as_object_mut().unwrap().remove("reviewer");
+    input.as_object_mut().unwrap().remove("reviewed_at");
+    let (status, saved) = full_call(&state, recorder, "POST", &path, input).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert!(saved["reviewer"].is_null());
+    assert!(saved["reviewed_at"].is_null());
+    assert_eq!(saved["source_reference"], "测试回执/第一行");
+    assert_eq!(saved["recorded_by_admin_id"], recorder.to_string());
+}
+
+#[sqlx::test]
+async fn teaching_review_checks_permission_retries_sources_and_lifecycle(pool: PgPool) {
+    let (state, author, recorder, entry_path, entry, publication) =
+        teaching_review_fixture(&pool).await;
+    let reader = admin(&pool, &["words.access"]).await;
+    let path = format!("{entry_path}/teaching-review-receipts");
+    let input = teaching_review_input(&publication);
+    assert_eq!(
+        full_call(&state, reader, "POST", &path, input.clone())
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        full_call(&state, reader, "GET", &path, Value::Null).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let mut missing_source = input.clone();
+    missing_source["source_reference"] = json!("   ");
+    assert_eq!(
+        full_call(&state, recorder, "POST", &path, missing_source)
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let (status, first) = full_call(&state, recorder, "POST", &path, input.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(
+        full_call(&state, recorder, "POST", &path, input.clone()).await,
+        (StatusCode::OK, first.clone())
+    );
+    for (field, value) in [
+        ("decision", json!("退回")),
+        ("batch_reference", json!("其他批次")),
+    ] {
+        let mut reused = input.clone();
+        reused[field] = value;
+        assert_eq!(
+            full_call(&state, recorder, "POST", &path, reused).await.0,
+            StatusCode::CONFLICT
+        );
+    }
+    let other_path = format!("/entries/{}/teaching-review-receipts", Uuid::now_v7());
+    assert_eq!(
+        full_call(&state, recorder, "POST", &other_path, input.clone())
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    let mut duplicate = input.clone();
+    duplicate["request_id"] = json!(Uuid::now_v7());
+    assert_eq!(
+        full_call(&state, recorder, "POST", &path, duplicate.clone())
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    for (field, value) in [
+        ("publication_id", json!(Uuid::now_v7())),
+        ("publication_revision", json!(999)),
+        ("lifecycle_revision", json!(999)),
+    ] {
+        let mut stale = duplicate.clone();
+        stale["source_reference"] = json!("测试回执/其他行");
+        stale[field] = value;
+        assert_eq!(
+            full_call(&state, recorder, "POST", &path, stale).await.0,
+            StatusCode::CONFLICT
+        );
+    }
+    let (status, result) = full_call(&state, author, "POST", "/workspace/commands", json!({"request_id":Uuid::now_v7(),"action":"archive","items":[{"entry_id":entry["id"],"base_revision":2,"base_lifecycle_revision":2}]})).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    duplicate["source_reference"] = json!("测试回执/归档后");
+    assert_eq!(
+        full_call(&state, recorder, "POST", &path, duplicate.clone())
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        full_call(&state, recorder, "POST", &path, input.clone()).await,
+        (StatusCode::OK, first.clone())
+    );
+    let (status, result) = full_call(&state, author, "POST", "/workspace/commands", json!({"request_id":Uuid::now_v7(),"action":"restore","items":[{"entry_id":entry["id"],"base_revision":2,"base_lifecycle_revision":3}]})).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    duplicate["lifecycle_revision"] = json!(4);
+    duplicate["source_reference"] = input["source_reference"].clone();
+    let (status, restored) = full_call(&state, recorder, "POST", &path, duplicate).await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    assert_eq!(restored["lifecycle_revision"], 4);
+    let (_, all) = full_call(&state, recorder, "GET", &path, Value::Null).await;
+    assert_eq!(all.as_array().unwrap().len(), 2);
+    let audit_count: i64 = sqlx::query_scalar("SELECT count(*) FROM audit.admin_actions WHERE action='lexicon.teaching_review.record' AND actor_admin_id=$1")
+        .bind(recorder).fetch_one(&pool).await.unwrap();
+    assert_eq!(audit_count, 2);
+}
+
+#[sqlx::test]
+async fn teaching_review_concurrent_retries_and_duplicate_sources_are_serialized(pool: PgPool) {
+    let (state, _, recorder, entry_path, _, publication) = teaching_review_fixture(&pool).await;
+    let path = format!("{entry_path}/teaching-review-receipts");
+    let input = teaching_review_input(&publication);
+    let (left, right) = tokio::join!(
+        full_call(&state, recorder, "POST", &path, input.clone()),
+        full_call(&state, recorder, "POST", &path, input.clone()),
+    );
+    assert_eq!(left.0, StatusCode::OK, "{}", left.1);
+    assert_eq!(left, right);
+    let other = admin(&pool, &["words.access", "words.review_assessment"]).await;
+    let mut left_input = input.clone();
+    left_input["request_id"] = json!(Uuid::now_v7());
+    left_input["source_reference"] = json!("测试回执/第二行");
+    let mut right_input = left_input.clone();
+    right_input["request_id"] = json!(Uuid::now_v7());
+    let (left, right) = tokio::join!(
+        full_call(&state, recorder, "POST", &path, left_input),
+        full_call(&state, other, "POST", &path, right_input),
+    );
+    let mut statuses = [left.0.as_u16(), right.0.as_u16()];
+    statuses.sort();
+    assert_eq!(statuses, [200, 409]);
+    let count: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM lexicon_next.teaching_review_receipts),(SELECT count(*) FROM audit.admin_actions WHERE action='lexicon.teaching_review.record')")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(count, (2, 2));
+}
+
+async fn wait_for_teaching_review_lock(pool: &PgPool, query: &str) {
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND position($1 in query)>0)",
+            )
+            .bind(query)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if waiting {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("expected SQL statement to wait for a lock");
+}
+
+#[sqlx::test]
+async fn teaching_review_concurrent_publication_rejects_mixed_versions(pool: PgPool) {
+    let (state, author, recorder, entry_path, entry, publication) =
+        teaching_review_fixture(&pool).await;
+    let mut draft = entry["draft"].clone();
+    draft["senses"][0]["definitions"][0]["text"] = json!("the central part of a thing");
+    let (status, saved) = full_call(
+        &state,
+        author,
+        "PUT",
+        &entry_path,
+        json!({"expected_revision":2,"draft":draft}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["revision"], 3);
+    let preview = checked(&state, author, &entry_path, 3, 2).await;
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE learning_source.next_surfaces IN SHARE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let publish_state = state.clone();
+    let publish_path = format!("{entry_path}/publications");
+    let publish_command = command(&preview);
+    let publish = tokio::spawn(async move {
+        full_call(
+            &publish_state,
+            author,
+            "POST",
+            &publish_path,
+            publish_command,
+        )
+        .await
+    });
+    wait_for_teaching_review_lock(&pool, "INSERT INTO learning_source.next_surfaces").await;
+    let receipt_path = format!("{entry_path}/teaching-review-receipts");
+    let mut mixed = teaching_review_input(&publication);
+    mixed["lifecycle_revision"] = json!(3);
+    let review_state = state.clone();
+    let review_path = receipt_path.clone();
+    let review = tokio::spawn(async move {
+        full_call(&review_state, recorder, "POST", &review_path, mixed).await
+    });
+    wait_for_teaching_review_lock(&pool, "FOR UPDATE OF e").await;
+    blocker.commit().await.unwrap();
+    let (status, updated_publication) =
+        tokio::time::timeout(std::time::Duration::from_secs(15), publish)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(status, StatusCode::OK, "{updated_publication}");
+    assert_ne!(updated_publication["id"], publication["id"]);
+    assert_eq!(updated_publication["revision"], 3);
+    assert_eq!(updated_publication["lifecycle_revision"], 3);
+    let (status, rejected) = tokio::time::timeout(std::time::Duration::from_secs(15), review)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{rejected}");
+    let (_, receipts) = full_call(&state, recorder, "GET", &receipt_path, Value::Null).await;
+    assert_eq!(receipts, json!([]));
+}
+
+#[sqlx::test]
+async fn teaching_review_down_waits_for_inflight_receipt_before_checking(pool: PgPool) {
+    let (state, _, recorder, entry_path, _, publication) = teaching_review_fixture(&pool).await;
+    let receipt_path = format!("{entry_path}/teaching-review-receipts");
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE audit.admin_actions IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let review_state = state.clone();
+    let review_path = receipt_path.clone();
+    let input = teaching_review_input(&publication);
+    let review = tokio::spawn(async move {
+        full_call(&review_state, recorder, "POST", &review_path, input).await
+    });
+    wait_for_teaching_review_lock(&pool, "INSERT INTO audit.admin_actions").await;
+    let migration_pool = pool.clone();
+    let down = tokio::spawn(async move {
+        let mut transaction = migration_pool.begin().await.unwrap();
+        let result = sqlx::raw_sql(include_str!(
+            "../../migrations/20261216090000_teaching_review_receipts.down.sql"
+        ))
+        .execute(&mut *transaction)
+        .await;
+        match result {
+            Ok(_) => transaction.commit().await,
+            Err(error) => {
+                transaction.rollback().await.unwrap();
+                Err(error)
+            }
+        }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_locks WHERE relation='lexicon_next.teaching_review_receipts'::regclass AND mode='AccessExclusiveLock' AND NOT granted)")
+                .fetch_one(&pool).await.unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("expected down migration to wait for the in-flight receipt");
+    blocker.commit().await.unwrap();
+    let (status, receipt) = tokio::time::timeout(std::time::Duration::from_secs(15), review)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+    let migration = tokio::time::timeout(std::time::Duration::from_secs(15), down)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        migration.is_err(),
+        "down must reject a receipt committed while it waited"
+    );
+    let (status, receipts) = full_call(&state, recorder, "GET", &receipt_path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{receipts}");
+    let receipt_id: Uuid = serde_json::from_value(receipt["id"].clone()).unwrap();
+    assert_eq!(receipts, json!([receipt]));
+    let audit_count: i64 = sqlx::query_scalar("SELECT count(*) FROM audit.admin_actions WHERE action='lexicon.teaching_review.record' AND resource_id=$1")
+        .bind(receipt_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(audit_count, 1);
+}
+
+#[sqlx::test]
+async fn teaching_review_migration_refuses_to_drop_recorded_receipts(pool: PgPool) {
+    let down = include_str!("../../migrations/20261216090000_teaching_review_receipts.down.sql");
+    let up = include_str!("../../migrations/20261216090000_teaching_review_receipts.up.sql");
+    let mut empty = pool.begin().await.unwrap();
+    sqlx::raw_sql(down).execute(&mut *empty).await.unwrap();
+    sqlx::raw_sql(up).execute(&mut *empty).await.unwrap();
+    empty.rollback().await.unwrap();
+    let (state, _, recorder, entry_path, _, publication) = teaching_review_fixture(&pool).await;
+    let path = format!("{entry_path}/teaching-review-receipts");
+    let (status, recorded) = full_call(
+        &state,
+        recorder,
+        "POST",
+        &path,
+        teaching_review_input(&publication),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{recorded}");
+    let receipt_id: Uuid = serde_json::from_value(recorded["id"].clone()).unwrap();
+    let update = sqlx::query(
+        "UPDATE lexicon_next.teaching_review_receipts SET decision='changed' WHERE id=$1",
+    )
+    .bind(receipt_id)
+    .execute(&pool)
+    .await;
+    assert!(update.is_err(), "recorded receipt must not be overwritten");
+    let mut occupied = pool.begin().await.unwrap();
+    assert!(sqlx::raw_sql(down).execute(&mut *occupied).await.is_err());
+    occupied.rollback().await.unwrap();
+    let (status, receipts) = full_call(&state, recorder, "GET", &path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{receipts}");
+    assert_eq!(receipts.as_array().unwrap().len(), 1);
+    assert_eq!(receipts[0]["decision"], "同意");
+}
+
+#[sqlx::test]
+async fn teaching_review_test_purge_removes_only_its_own_receipt_audit(pool: PgPool) {
+    let (mut state, author, _, entry_path, entry, publication) =
+        teaching_review_fixture(&pool).await;
+    sqlx::query("INSERT INTO admin_permission_grants(admin_id,permission_key,granted_by) VALUES($1,'words.review_assessment',$1)")
+        .bind(author).execute(&pool).await.unwrap();
+    let storage = tsz_rust::platform::storage::ObjectStorageConfig::from_pairs(
+        [
+            ("OBJECT_STORAGE_SPACES", "speech"),
+            ("OBJECT_STORAGE_SPEECH_BACKEND", "oss"),
+            (
+                "OBJECT_STORAGE_SPEECH_OSS_ENDPOINT",
+                "https://example.invalid",
+            ),
+            ("OBJECT_STORAGE_SPEECH_OSS_REGION", "test"),
+            ("OBJECT_STORAGE_SPEECH_OSS_BUCKET", "fixture-bucket"),
+            ("OBJECT_STORAGE_SPEECH_OSS_ROOT", "/speech"),
+            ("OBJECT_STORAGE_SPEECH_OSS_ACCESS_KEY_ID", "fixture-id"),
+            (
+                "OBJECT_STORAGE_SPEECH_OSS_ACCESS_KEY_SECRET",
+                "fixture-secret",
+            ),
+            ("OBJECT_STORAGE_SPEECH_PRIVACY", "private"),
+            ("OBJECT_STORAGE_SPEECH_MAX_OBJECT_SIZE_BYTES", "1024"),
+            ("OBJECT_STORAGE_SPEECH_PRESIGN_TTL_SECONDS", "60"),
+            ("OBJECT_STORAGE_SPEECH_CACHE_CONTROL", "none"),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned())),
+    )
+    .unwrap();
+    let mut settings = [
+        ("TEST_RESOURCES_OSS_ENDPOINT", "https://example.invalid"),
+        ("TEST_RESOURCES_OSS_REGION", "test"),
+        ("TEST_RESOURCES_OSS_ACCESS_KEY_ID", "fixture-id"),
+        ("TEST_RESOURCES_OSS_ACCESS_KEY_SECRET", "fixture-secret"),
+    ]
+    .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    .to_vec();
+    settings.push(("TEST_RESOURCES_ADMIN_IDS".into(), author.to_string()));
+    state.test_resources = Some(std::sync::Arc::new(
+        tsz_rust::test_resources::TestResourcesConfig::from_pairs(&settings, &storage)
+            .unwrap()
+            .unwrap(),
+    ));
+    state.test_resource_purge_enabled = true;
+    let run = "teaching-review-fixture";
+    let entry_id: Uuid = serde_json::from_value(entry["id"].clone()).unwrap();
+    sqlx::query("INSERT INTO lexicon_next.test_resource_runs(run_id,actor_id) VALUES($1,$2)")
+        .bind(run)
+        .bind(author)
+        .execute(&pool)
+        .await
+        .unwrap();
+    tsz_rust::test_resources::register_entry(
+        &mut pool.acquire().await.unwrap(),
+        run,
+        author,
+        entry_id,
+    )
+    .await
+    .unwrap();
+    let assets: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM lexicon_next.publication_audio_references WHERE publication_id=$1",
+    )
+    .bind(serde_json::from_value::<Uuid>(publication["id"].clone()).unwrap())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(assets, 0);
+    let path = format!("{entry_path}/teaching-review-receipts");
+    let input = teaching_review_input(&publication);
+    assert_eq!(
+        request(&state, author, "POST", &path, &input, &[]).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, receipt) = request(
+        &state,
+        author,
+        "POST",
+        &path,
+        &input,
+        &[("x-tsz-test-run", run)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+    let receipt_id: Uuid = serde_json::from_value(receipt["id"].clone()).unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    tsz_rust::admin::permissions::service::audit(
+        &mut tx,
+        author,
+        Uuid::now_v7(),
+        "other.action",
+        "other_resource",
+        receipt_id,
+        json!({}),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let archive = json!({"request_id":Uuid::now_v7(),"action":"archive","items":[{"entry_id":entry_id,"base_revision":2,"base_lifecycle_revision":2}]});
+    let (status, result) = request(
+        &state,
+        author,
+        "POST",
+        "/workspace/commands",
+        &archive,
+        &[("x-tsz-test-run", run)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let purge = json!({"request_id":Uuid::now_v7(),"entry_ids":[entry_id]});
+    let (status, result) = request(
+        &state,
+        author,
+        "POST",
+        "/test-resources/purge",
+        &purge,
+        &[("x-tsz-test-run", run)],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let remaining: (i64,i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM lexicon_next.teaching_review_receipts WHERE id=$1), (SELECT count(*) FROM audit.admin_actions WHERE resource_id=$1 AND action='lexicon.teaching_review.record'), (SELECT count(*) FROM audit.admin_actions WHERE resource_id=$1 AND action='other.action')")
+        .bind(receipt_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(remaining, (0, 0, 1));
+}
+
+#[sqlx::test]
 async fn sense_group_subtitles_survive_legacy_writes_and_publication(pool: PgPool) {
     let actor = admin(&pool, PUBLISH).await;
     let state = AppState::for_test(pool.clone());
@@ -1457,6 +2218,14 @@ async fn published_audio_survives_draft_removal_and_reclamation(pool: PgPool) {
 
 #[sqlx::test]
 async fn publication_migration_round_trip_preserves_existing_drafts(pool: PgPool) {
+    let mut receipt_rollback = pool.begin().await.unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../migrations/20261216090000_teaching_review_receipts.down.sql"
+    ))
+    .execute(&mut *receipt_rollback)
+    .await
+    .unwrap();
+    receipt_rollback.commit().await.unwrap();
     sqlx::raw_sql(concat!(
         include_str!("../../migrations/20261214060000_private_recommendations.down.sql"),
         "\n",
@@ -1528,6 +2297,21 @@ async fn publication_migration_round_trip_preserves_existing_drafts(pool: PgPool
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../migrations/20261216090000_teaching_review_receipts.up.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let receipt_table: Option<String> =
+        sqlx::query_scalar("SELECT to_regclass('lexicon_next.teaching_review_receipts')::text")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        receipt_table.as_deref(),
+        Some("lexicon_next.teaching_review_receipts")
+    );
     let (_, read) = call(
         &state,
         Some(actor),
@@ -2790,6 +3574,40 @@ async fn published_entry_enters_student_wordlist_until_archived(pool: PgPool) {
         .iter()
         .find(|q| q["prompt"]["definition"] == "某物的中心位置")
         .expect("published source is included");
+    let (status, receipt) = full_call(
+        &state,
+        old_reviewer,
+        "POST",
+        &format!("{path}/teaching-review-receipts"),
+        teaching_review_input(&p),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+    let (_, after_review) = full_call(&state, author, "GET", &assessment, Value::Null).await;
+    assert_eq!(after_review, compatibility);
+    let (status, legacy_replay) = full_call(
+        &state,
+        old_reviewer,
+        "PUT",
+        &assessment,
+        json!({
+            "publication_id":p["id"],
+            "lifecycle_revision":p["lifecycle_revision"],
+            "expected_version":compatibility["version"],
+            "approved":true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{legacy_replay}");
+    assert_eq!(legacy_replay, compatibility);
+    let old_review_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM learning_source.reviews WHERE entry_id=$1")
+            .bind(entry)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(old_review_count, 0);
+    assert_eq!(learning::questions(&state, &auth, &run).await, questions);
     let (s, answer) = student_call(
         &state,
         &auth,
