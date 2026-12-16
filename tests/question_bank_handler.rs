@@ -596,6 +596,259 @@ async fn configured_mixed_practice_uses_tiered_choices_and_records_actual_skills
         2
     );
 }
+const DIRECT_CHOICE_CAPS: &str = "choice-v1,choice-en-to-zh-v1,mastery-v1,wordlist-spelling-v1,strict-choice-v1,practice-config-v1";
+
+async fn prepare_direct_choice(f: &Fixture) -> Value {
+    let mut input = json!({"question_type":"choice_en_to_zh","choice_policy":"strict_tiered_v1","practice_mode":"mastery_v1","task_type":"longterm","wordlist_ids":[f.list],"daily_question_count":null,"schedule":null});
+    let (status, preview) = call_with_capabilities(
+        f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        input.clone(),
+        DIRECT_CHOICE_CAPS,
+    )
+    .await;
+    assert_eq!(status, 200, "{preview}");
+    assert_eq!(preview["eligible_count"], 1);
+    input["reuse_active"] = json!(true);
+    input["name"] = json!("单选直练");
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    input["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    input
+}
+
+#[sqlx::test]
+async fn direct_choice_creation_reuses_preview_without_searching_distractors(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let mut input = prepare_direct_choice(&f).await;
+    // Cached creation can lock known sources without searching the candidate index.
+    let mut locked = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE learning_source.next_choice_candidates IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *locked)
+        .await
+        .unwrap();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        call_with_capabilities(
+            &f,
+            "POST",
+            "/api/v1/me/learning-plans",
+            input.clone(),
+            DIRECT_CHOICE_CAPS,
+        ),
+    )
+    .await;
+    locked.rollback().await.unwrap();
+    let (status, plan) = result.expect("create must not repeat the candidate search");
+    assert_eq!(status, 200, "{plan}");
+
+    // Revoking a distractor changes the preview even though the list itself is unchanged.
+    wordlists_support::next::set_archived(&pool, f.entries[1], true).await;
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    let (status, problem) = call_with_capabilities(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans",
+        input,
+        DIRECT_CHOICE_CAPS,
+    )
+    .await;
+    assert_eq!(status, 409, "{problem}");
+}
+
+#[sqlx::test]
+async fn direct_choice_creation_keeps_cached_distractors_locked_until_commit(pool: PgPool) {
+    use std::time::Duration;
+    let f = fixture(&pool).await;
+    let distractor = f.entries[1];
+    let input = prepare_direct_choice(&f).await;
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE learning_cycle_units IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let create = tokio::spawn(async move {
+        call_with_capabilities(
+            &f,
+            "POST",
+            "/api/v1/me/learning-plans",
+            input,
+            DIRECT_CHOICE_CAPS,
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let writing: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'INSERT INTO learning_cycle_units%')",
+            ).fetch_one(&pool).await.unwrap();
+            if writing { break; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("create reached cycle persistence");
+
+    let mut publisher = pool.begin().await.unwrap();
+    let lock = sqlx::query("SELECT id FROM lexicon_next.entries WHERE id=$1 FOR UPDATE NOWAIT")
+        .bind(distractor)
+        .fetch_one(&mut *publisher)
+        .await;
+    publisher.rollback().await.unwrap();
+    gate.rollback().await.unwrap();
+    let (status, plan) = create.await.unwrap();
+    assert_eq!(status, 200, "{plan}");
+    assert_eq!(
+        lock.err()
+            .and_then(|e| e
+                .as_database_error()
+                .and_then(|e| e.code().map(|c| c.into_owned())))
+            .as_deref(),
+        Some("55P03"),
+        "the distractor must not be writable before the create commits"
+    );
+}
+
+#[sqlx::test]
+async fn unrelated_dictionary_semantics_writers_do_not_wait_on_cache_invalidation(pool: PgPool) {
+    fixture(&pool).await;
+    let mut importer = pool.begin().await.unwrap();
+    sqlx::query("UPDATE dictionary.entry_contents SET senses=senses WHERE source_key='banana'")
+        .execute(&mut *importer)
+        .await
+        .unwrap();
+
+    let mut publisher = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL lock_timeout='250ms'")
+        .execute(&mut *publisher)
+        .await
+        .unwrap();
+    let result = sqlx::query(
+        "SELECT dictionary.refresh_choice_semantics(dataset_id,source_key) FROM dictionary.entry_contents WHERE source_key='apple'",
+    ).execute(&mut *publisher).await;
+    publisher.rollback().await.unwrap();
+    importer.rollback().await.unwrap();
+    result.expect("cache invalidation must not serialize unrelated writers");
+}
+
+#[sqlx::test]
+#[ignore = "manual latency comparison with 20 words against isolated Postgres"]
+async fn direct_choice_preview_reuse_latency(pool: PgPool) {
+    use std::time::Instant;
+    const CAPS: &str = "choice-v1,choice-en-to-zh-v1,mastery-v1,wordlist-spelling-v1,strict-choice-v1,practice-config-v1";
+    let mut f = fixture(&pool).await;
+    let dataset: i64 =
+        sqlx::query_scalar("SELECT id FROM dictionary.datasets WHERE status='active'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let mut entries = Vec::new();
+    for (word, meaning) in [
+        ("hand", "手"),
+        ("head", "头部"),
+        ("age", "年龄"),
+        ("work", "职业活动"),
+        ("face", "脸"),
+        ("desk", "书桌"),
+        ("number", "号码"),
+        ("food", "食物"),
+        ("road", "公路"),
+        ("sky", "天空"),
+        ("day", "一天"),
+        ("story", "故事"),
+        ("city", "城市"),
+        ("picture", "照片"),
+        ("friend", "朋友"),
+        ("book", "书籍"),
+        ("water", "水"),
+        ("room", "房间"),
+        ("time", "时刻"),
+        ("name", "名字"),
+    ] {
+        let sense = json!([{"id":format!("{word}-test"),"glosses":[format!("ordinary meaning of {word}")],"translations":[{"code":"zh","word":meaning}]}]);
+        sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator) VALUES($1,$2,$2,'noun',$3,'isolated-benchmark')")
+            .bind(dataset).bind(word).bind(sense).execute(&pool).await.unwrap();
+        entries.push(wordlists_support::next::published_entry(&pool, word, &[meaning]).await);
+    }
+    let mut samples = [Vec::new(), Vec::new()];
+    for round in 0..12 {
+        fixture_list(&mut f, &entries).await;
+        let mut input = json!({"question_type":"choice_en_to_zh","choice_policy":"strict_tiered_v1","practice_mode":"mastery_v1","task_type":"longterm","wordlist_ids":[f.list],"daily_question_count":null,"schedule":null});
+        let (status, p) = call_with_capabilities(
+            &f,
+            "POST",
+            "/api/v1/me/learning-plans/preview",
+            input.clone(),
+            CAPS,
+        )
+        .await;
+        assert_eq!(status, 200, "{p}");
+        assert_eq!(p["eligible_count"], 20, "{p}");
+        let hot = round % 2;
+        if hot == 0 {
+            // Separate process state forces the exact old recompute path on identical data.
+            f.state = AppState::for_test(pool.clone());
+        }
+        input["reuse_active"] = json!(true);
+        input["name"] = json!("计时样本");
+        input["idempotency_key"] = json!(Uuid::now_v7());
+        input["preview_fingerprint"] = p["preview_fingerprint"].clone();
+        let started = Instant::now();
+        let (status, plan) =
+            call_with_capabilities(&f, "POST", "/api/v1/me/learning-plans", input, CAPS).await;
+        let created = Instant::now();
+        assert_eq!(status, 200, "{plan}");
+        let task = plan["task"]["id"].as_str().unwrap();
+        let (status, run) = call_with_capabilities(
+            &f,
+            "POST",
+            &format!("/api/v1/me/learning-plans/{task}/runs"),
+            json!({"idempotency_key":Uuid::now_v7(),"expected_revision":1,"after_run_id":null}),
+            CAPS,
+        )
+        .await;
+        let opened = Instant::now();
+        assert_eq!(status, 200, "{run}");
+        let id = run["id"].as_str().unwrap();
+        let (status, questions) = call_with_capabilities(
+            &f,
+            "GET",
+            &format!("/api/v1/me/learning-runs/{id}/questions"),
+            Value::Null,
+            CAPS,
+        )
+        .await;
+        let finished = Instant::now();
+        assert_eq!(status, 200, "{questions}");
+        let items = questions["items"].as_array().unwrap();
+        assert_eq!(items.len(), 20);
+        assert!(items.iter().all(|q| {
+            q["meaning_choice"]["options"]
+                .as_array()
+                .is_some_and(|v| v.len() == 4)
+        }));
+        samples[hot].push(
+            [
+                created.duration_since(started),
+                opened.duration_since(created),
+                finished.duration_since(opened),
+                finished.duration_since(started),
+            ]
+            .map(|d| d.as_secs_f64() * 1000.0),
+        );
+    }
+    for (label, rows) in ["recompute", "reuse"].into_iter().zip(samples) {
+        let medians: Vec<_> = (0..4)
+            .map(|i| {
+                let mut times: Vec<_> = rows.iter().map(|r| r[i]).collect();
+                times.sort_by(f64::total_cmp);
+                (times[2] + times[3]) / 2.0
+            })
+            .collect();
+        println!(
+            "{label} median [create, start, questions, total] ms: {medians:.1?}; samples={rows:.1?}"
+        );
+    }
+}
+
 #[sqlx::test]
 async fn strict_choice_supplements_unrelated_safe_words_without_spelling(pool: PgPool) {
     let f = fixture(&pool).await;
@@ -1978,14 +2231,18 @@ async fn semantic_projection_roundtrip_and_dictionary_updates_are_consistent(poo
             .unwrap()
             > 0
     );
-    sqlx::raw_sql(include_str!(
-        "../migrations/20261030040000_choice_semantics.down.sql"
+    sqlx::raw_sql(concat!(
+        include_str!("../migrations/20261216110000_choice_preview_catalogue_version.down.sql"),
+        "\n",
+        include_str!("../migrations/20261030040000_choice_semantics.down.sql"),
     ))
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../migrations/20261030040000_choice_semantics.up.sql"
+    sqlx::raw_sql(concat!(
+        include_str!("../migrations/20261030040000_choice_semantics.up.sql"),
+        "\n",
+        include_str!("../migrations/20261216110000_choice_preview_catalogue_version.up.sql"),
     ))
     .execute(&pool)
     .await

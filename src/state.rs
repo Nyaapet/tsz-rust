@@ -18,6 +18,7 @@ use axum::extract::FromRef;
 pub struct AppState {
     pub interface_languages: crate::i18n::InterfaceLanguages,
     pub(crate) lexicon_probe: Arc<crate::lexicon_next::generation::CapabilityProbe>,
+    pub(crate) choice_preview_cache: Arc<crate::learning_tasks::plans::preview_cache::PreviewCache>,
     pub vocabulary_agent: Option<Arc<crate::question_bank::worker::AgentConfig>>,
     pub multiselect_review_enabled: bool,
     pub private_recommendations_enabled: bool,
@@ -140,6 +141,7 @@ impl AppState {
             follow_along_speech: None,
             smart_lexicon_v3_flags: SmartLexiconV3Flags::all_disabled(),
             lexicon_probe: Default::default(),
+            choice_preview_cache: Default::default(),
             vocabulary_agent: None,
             multiselect_review_enabled: false,
             private_recommendations_enabled: false,

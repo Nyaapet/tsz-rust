@@ -367,6 +367,7 @@ pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> a
         follow_along_speech: services.follow_along,
         smart_lexicon_v3_flags: config.smart_lexicon_v3_flags,
         lexicon_probe: Default::default(),
+        choice_preview_cache: Default::default(),
         vocabulary_agent: services.agent,
         multiselect_review_enabled: config.multiselect_review_enabled,
         private_recommendations_enabled: config.private_recommendations_enabled,

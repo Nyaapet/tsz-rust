@@ -207,7 +207,7 @@ pub enum PracticeReadinessReason {
     NotInFirstBatch,
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Clone, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PracticeTypeReadiness {
     pub question_type: PracticeQuestionType,
@@ -216,7 +216,7 @@ pub struct PracticeTypeReadiness {
     pub reasons: Vec<PracticeReadinessReason>,
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Clone, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LearningPlanPreview {
     #[serde(skip_serializing_if = "Option::is_none")]

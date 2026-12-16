@@ -384,8 +384,10 @@ async fn migration_can_be_reversed_and_reapplied_without_changing_parts(pool: Pg
             .await
             .unwrap();
     let mut receipt_rollback = pool.begin().await.unwrap();
-    sqlx::raw_sql(include_str!(
-        "../migrations/20261216090000_teaching_review_receipts.down.sql"
+    sqlx::raw_sql(concat!(
+        include_str!("../migrations/20261216110000_choice_preview_catalogue_version.down.sql"),
+        "\n",
+        include_str!("../migrations/20261216090000_teaching_review_receipts.down.sql"),
     ))
     .execute(&mut *receipt_rollback)
     .await
@@ -527,8 +529,10 @@ async fn migration_can_be_reversed_and_reapplied_without_changing_parts(pool: Pg
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../migrations/20261216090000_teaching_review_receipts.up.sql"
+    sqlx::raw_sql(concat!(
+        include_str!("../migrations/20261216090000_teaching_review_receipts.up.sql"),
+        "\n",
+        include_str!("../migrations/20261216110000_choice_preview_catalogue_version.up.sql"),
     ))
     .execute(&pool)
     .await

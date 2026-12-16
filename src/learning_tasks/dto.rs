@@ -167,7 +167,7 @@ pub struct LearningPageQuery {
     pub page_size: Option<u32>,
     pub state: Option<LearningTaskState>,
 }
-#[derive(Debug, Default, Serialize, ToSchema)]
+#[derive(Debug, Clone, Default, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LearningExclusions {
     pub unavailable_entries: i64,
