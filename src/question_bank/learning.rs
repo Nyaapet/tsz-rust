@@ -4,7 +4,7 @@ use crate::{
     error::AppError,
     learning_tasks::{
         dto::{LearningContext, LearningOption},
-        question::{AnswerSnapshot, CandidatePool, LearningSource},
+        question::{AnswerSnapshot, Candidate, CandidatePool, LearningSource},
         repository::Tx,
     },
     state::AppState,
@@ -115,6 +115,22 @@ pub struct ChoiceSnapshot {
     pub strategy_version: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub supplemental_entries: Vec<Uuid>,
+}
+impl ChoiceSnapshot {
+    // Public IDs are reissued when shuffling. Only the frozen spelling joins both lists.
+    pub(crate) fn definition_for(&self, option: &LearningOption) -> Result<&str, AppError> {
+        let mut matches = self
+            .content
+            .options
+            .iter()
+            .filter(|o| o.candidate.spelling == option.spelling);
+        match (matches.next(), matches.next()) {
+            (Some(row), None) => Ok(&row.candidate.definition),
+            _ => Err(AppError::internal(anyhow::anyhow!(
+                "choice option has no unique snapshot match"
+            ))),
+        }
+    }
 }
 pub fn capable(headers: &HeaderMap) -> bool {
     headers
@@ -465,11 +481,15 @@ pub async fn build_pool(
 pub async fn materialize(
     tx: &mut Tx<'_>,
     units: &[&crate::learning_tasks::repository::QuestionRow],
+    prepared: &[Candidate],
     settings: &LearningContext,
     spelling_fallback: bool,
     meaning_choice: bool,
     structured: bool,
 ) -> Result<(), AppError> {
+    if !prepared.is_empty() && materialize_prepared(tx, units, prepared, settings).await? {
+        return Ok(());
+    }
     let mut has_deferred = false;
     let mut target_publications = Vec::new();
     for unit in units {
@@ -535,18 +555,9 @@ pub async fn materialize(
             continue;
         };
         source::validate_question(tx, &content).await?;
-        c.options = content
-            .options
-            .iter()
-            .map(|o| LearningOption {
-                option_id: o.option_id.clone(),
-                spelling: o.candidate.spelling.clone(),
-            })
-            .collect();
-        c.correct_option_id = content.correct_option_id.clone();
         c.content = content;
         c.supplemental_entries = algorithm.supplemental_entries.clone();
-        c.deferred = false;
+        freeze_options(c);
         shuffle_answer(&mut answer, None);
         sqlx::query("UPDATE learning_cycle_units SET answer_snapshot=$2 WHERE id=$1")
             .bind(unit.id)
@@ -557,6 +568,78 @@ pub async fn materialize(
     }
     Ok(())
 }
+
+fn freeze_options(choice: &mut ChoiceSnapshot) {
+    choice.options = choice
+        .content
+        .options
+        .iter()
+        .map(|o| LearningOption {
+            option_id: o.option_id.clone(),
+            spelling: o.candidate.spelling.clone(),
+        })
+        .collect();
+    choice.correct_option_id = choice.content.correct_option_id.clone();
+    choice.deferred = false;
+}
+
+// Only the draw is reusable. Never copy an attempt's option IDs, order or progress.
+async fn materialize_prepared(
+    tx: &mut Tx<'_>,
+    units: &[&crate::learning_tasks::repository::QuestionRow],
+    prepared: &[Candidate],
+    settings: &LearningContext,
+) -> Result<bool, AppError> {
+    let mut contents = Vec::with_capacity(units.len());
+    let mut ids = Vec::with_capacity(units.len());
+    let mut answers = Vec::with_capacity(units.len());
+    for unit in units {
+        let mut answer: AnswerSnapshot =
+            serde_json::from_value(unit.answer_snapshot.clone()).map_err(AppError::internal)?;
+        let Some(choice) = answer
+            .choice
+            .as_mut()
+            .filter(|c| c.deferred && c.strategy_version.as_deref() == Some(STRATEGY_VERSION))
+        else {
+            return Ok(false);
+        };
+        let Some(draw) = prepared
+            .iter()
+            .filter(|c| c.source_membership_id == unit.source_membership_id)
+            .filter_map(|c| c.answer.choice.as_ref())
+            .find(|c| {
+                c.content.target == choice.content.target
+                    && c.content.question_level == settings.cefr_level
+            })
+        else {
+            return Ok(false);
+        };
+        contents.push(&draw.content);
+        choice.content = draw.content.clone();
+        choice
+            .supplemental_entries
+            .clone_from(&draw.supplemental_entries);
+        freeze_options(choice);
+        shuffle_answer(&mut answer, None);
+        ids.push(unit.id);
+        answers.push(serde_json::to_value(answer).map_err(AppError::internal)?);
+    }
+    source::validate_batch(tx, &contents, &settings.english_variant).await?;
+    let changed = sqlx::query(
+        "UPDATE learning_cycle_units u SET answer_snapshot=b.answer
+         FROM unnest($1::uuid[], $2::jsonb[]) AS b(id,answer) WHERE u.id=b.id",
+    )
+    .bind(&ids)
+    .bind(&answers)
+    .execute(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
+    if changed.rows_affected() != units.len() as u64 {
+        return Err(super::source_changed());
+    }
+    Ok(true)
+}
+
 pub fn shuffle_answer(value: &mut AnswerSnapshot, previous_correct_position: Option<usize>) {
     if let Some(choice) = &mut value.choice {
         use rand::{RngExt, seq::SliceRandom};

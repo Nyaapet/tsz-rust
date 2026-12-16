@@ -4,7 +4,7 @@ mod source;
 pub(crate) mod steps;
 
 pub(crate) use review::Reviewer;
-pub(super) use source::{candidates, rotate_review_examples};
+pub(super) use source::{candidates, choice_example, rotate_review_examples};
 pub use steps::submit;
 
 use crate::lexicon_next::sentence_model::NextSentenceTranslationStyle;

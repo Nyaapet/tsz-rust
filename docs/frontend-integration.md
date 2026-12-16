@@ -115,6 +115,10 @@ Agent 按 1048576 token 的上下文窗口估算输入，在达到 90% 时自动
 
 发布顺序为后端 → Web，Admin 无功能变更。已有接口响应保持不变；旧 API 对学习路由返回 404，新 Web 明确提示尚未就绪。迁移 `20261007010000` 新增六张学习表，有学习事实时 down 拒绝执行；旧二进制的严格 SQLx 校验也会拒绝新 schema。回退时保留数据和当前后端，或另制兼容回退构建，不能直接删表换旧二进制。配套需求与隔离验收证据集中在前端 `docs/features/coins-system/learning-task-foundation-design.md` 第 10 节。
 
+### 单选题答后解析
+
+跨仓主记录见 `tsz` 的 `docs/features/algorithmic-choice/single-choice-ui.md`。`GET /me/learning-capabilities` 的 `practice_features` 含 `choice_explanation_v1` 时，已答单选题展开解析才调用 `GET /me/learning-runs/{id}/questions/{question_id}/choice-explanation`。按当前题的 `option_id` 对齐 `options` 中的 `spelling` 和 `definition`。可选的 `example` 提供 `text`、`translation`，`highlight_start` 和 `highlight_end` 是英文原文的 Unicode 码点左闭右开区间。未答返回 403，其他用户、来源不可用或非单选题返回 404。旧服务按 `feedback.explanation` 原文展示。提交、回执和题目列表契约不变。
+
 ### 看英文选释义
 
 在 `X-TSZ-Learning-Capabilities` 中追加 `choice-en-to-zh-v1`（保留原有单选和拼写回退能力）。仅当 `/me/learning-capabilities` 公布 `choice_en_to_zh` 时，才将该题型用于新建单选任务。旧任务、答题记录和中选英快照保留原题型；不支持新能力的客户端不会列出新任务，不能打开新题型轮次。

@@ -392,6 +392,35 @@ pub struct LearningMeaningOption {
 
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+pub struct LearningChoiceExplanation {
+    pub question_id: Uuid,
+    #[schema(min_items = 4, max_items = 4)]
+    pub options: Vec<LearningChoicePair>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub example: Option<LearningChoiceExample>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LearningChoicePair {
+    pub option_id: String,
+    pub spelling: String,
+    pub definition: String,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LearningChoiceExample {
+    pub text: String,
+    pub translation: String,
+    /// Half-open Unicode scalar range in `text`.
+    pub highlight_start: usize,
+    pub highlight_end: usize,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct LearningMultiSelect {
     pub text: String,
     /// True for questions covering the meanings selected by the wordlist author.

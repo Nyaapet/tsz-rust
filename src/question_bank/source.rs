@@ -338,6 +338,42 @@ pub async fn validate_question(
     tx: &mut Tx<'_>,
     content: &BankQuestionContent,
 ) -> Result<(), AppError> {
+    validate_content(content)?;
+    for option in &content.options {
+        recheck(tx, &option.candidate).await?;
+    }
+    Ok(())
+}
+
+/// Validate the same four options per question, projecting each current entry
+/// only once for this batch. The publication locks are held until commit.
+pub(super) async fn validate_batch(
+    tx: &mut Tx<'_>,
+    contents: &[&BankQuestionContent],
+    profile: &str,
+) -> Result<(), AppError> {
+    let mut ids = Vec::new();
+    for content in contents {
+        validate_content(content)?;
+        if content.answer_profile != profile {
+            return Err(source_changed());
+        }
+        ids.extend(content.options.iter().map(|o| o.candidate.source.entry_id));
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    let current = candidates(tx, &ids, "C2", profile).await?;
+    for content in contents {
+        for option in &content.options {
+            if !current.contains(&option.candidate) {
+                return Err(source_changed());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_content(content: &BankQuestionContent) -> Result<(), AppError> {
     validate_context(&content.question_level, &content.answer_profile)?;
     if content.prompt.trim().is_empty()
         || content.prompt.chars().count() > 2000
@@ -385,7 +421,6 @@ pub async fn validate_question(
         {
             return Err(invalid("干扰项也具有目标释义"));
         }
-        recheck(tx, &option.candidate).await?;
     }
     let correct = content
         .options

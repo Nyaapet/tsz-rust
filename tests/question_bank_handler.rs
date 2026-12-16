@@ -201,12 +201,20 @@ async fn publish_form_recording(pool: &PgPool, f: &mut Fixture) -> (Uuid, Uuid) 
     let mut current = command(&f.state, actor, "GET", &path, Value::Null).await;
     current["draft"]["form_editor"]["contents"][0]["regional_variants"]["uk"]["pronunciations"]
         [0]["audio_assets"] = json!([metadata]);
+    let sentence_id = Uuid::now_v7();
+    current["draft"]["senses"][0]["sentence_ids"] = json!([sentence_id]);
     let saved = command(
         &f.state,
         actor,
         "PUT",
         &path,
-        json!({"expected_revision":current["revision"],"draft":current["draft"]}),
+        json!({"expected_revision":current["revision"],"draft":current["draft"],"sentence_changes":[{
+            "id":sentence_id,"target_locale":"en-GB","medium_locale":"zh-Hans",
+            "variant":{"id":Uuid::now_v7(),"locale":"en-GB","level":"A1",
+                "content":{"version":2,"text":"I have an apple.","annotations":[]},
+                "translations":[{"id":Uuid::now_v7(),"locale":"zh-Hans","style":"balanced_fluency",
+                    "content":{"version":2,"text":"我有一个苹果。","annotations":[]}}]}
+        }]}),
     )
     .await;
     let base = json!({"base_revision":saved["revision"],"base_lifecycle_revision":status["lifecycle_revision"]});
@@ -227,7 +235,7 @@ async fn publish_form_recording(pool: &PgPool, f: &mut Fixture) -> (Uuid, Uuid) 
 }
 
 #[sqlx::test]
-async fn meaning_choice_hides_answers_until_grading_and_restores_options(pool: PgPool) {
+async fn choice_explanation_and_meaning_options_are_revealed_only_after_grading(pool: PgPool) {
     const LEGACY: &str = "choice-v1,mastery-v1,wordlist-spelling-v1,strict-choice-v1,practice-config-v1,handwriting-v1";
     const REVERSE: &str = "choice-v1,mastery-v1,wordlist-spelling-v1,strict-choice-v1,practice-config-v1,handwriting-v1,choice-en-to-zh-v1";
     let mut f = fixture(&pool).await;
@@ -321,6 +329,8 @@ async fn meaning_choice_hides_answers_until_grading_and_restores_options(pool: P
     );
 
     let question_id = question["id"].as_str().unwrap();
+    let explanation_path = format!("{path}/{question_id}/choice-explanation");
+    let before = call_with_capabilities(&f, "GET", &explanation_path, Value::Null, REVERSE).await;
     let audio_path = format!("{path}/{question_id}/audio?accent=uk");
     let audio = call_with_capabilities(&f, "GET", &audio_path, Value::Null, REVERSE).await;
     assert_eq!(audio.0, 200, "{}", audio.1);
@@ -356,6 +366,100 @@ async fn meaning_choice_hides_answers_until_grading_and_restores_options(pool: P
         receipt.1["question"]["feedback"]["accepted_answers"],
         json!(["苹果"])
     );
+    let (status, details) =
+        call_with_capabilities(&f, "GET", &explanation_path, Value::Null, REVERSE).await;
+    assert_eq!(status, 200, "{details}");
+    assert_eq!(before.0, 403);
+    assert!(
+        modern.1["practice_features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("choice_explanation_v1"))
+    );
+    assert_eq!(details["question_id"], question_id);
+    assert_eq!(
+        details["example"],
+        json!({"text":"I have an apple.","translation":"我有一个苹果。","highlight_start":10,"highlight_end":15})
+    );
+    let rows = details["options"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    for (row, option) in rows.iter().zip(options) {
+        let word = match option["definition"].as_str().unwrap() {
+            "苹果" => "apple",
+            "香蕉" => "banana",
+            "橙子" => "orange",
+            "番茄" => "tomato",
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            *row,
+            json!({"option_id":option["option_id"],"spelling":word,"definition":option["definition"]})
+        );
+    }
+    assert_eq!(
+        call_with_capabilities(&f, "GET", &explanation_path, Value::Null, REVERSE)
+            .await
+            .1,
+        details
+    );
+    wordlists_support::next::set_archived(&pool, f.entries[0], true).await;
+    assert_eq!(
+        call_with_capabilities(&f, "GET", &explanation_path, Value::Null, REVERSE)
+            .await
+            .0,
+        404
+    );
+}
+
+#[sqlx::test]
+async fn choice_explanation_is_scoped_to_the_attempt_and_the_learner(pool: PgPool) {
+    let mut f = fixture(&pool).await;
+    let entries = f.entries.clone();
+    fixture_list(&mut f, &entries).await;
+    let run = open(&f, &mastery_plan(&f, "longterm", true, 20).await).await;
+    let base = format!("/api/v1/me/learning-runs/{}", run["id"].as_str().unwrap());
+    let mut first: Option<(String, Value)> = None;
+    for i in 0..5 {
+        let page = questions(&f, &run).await;
+        let q = &page["items"][i];
+        let path = format!(
+            "{base}/questions/{}/choice-explanation",
+            q["id"].as_str().unwrap()
+        );
+        let result = call(
+            &f,
+            "POST",
+            &format!("{base}/answers"),
+            learning_tasks_support::answer_body(q, "不确定"),
+        )
+        .await;
+        assert_eq!(result.0, 200, "{}", result.1);
+        if i != 0 && i != 4 {
+            continue;
+        }
+        let (status, details) = call(&f, "GET", &path, Value::Null).await;
+        assert_eq!(status, 200, "{details}");
+        assert!(details.get("example").is_none());
+        for (opt, row) in q["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(details["options"].as_array().unwrap())
+        {
+            assert_eq!(opt["option_id"], row["option_id"]);
+            assert_eq!(opt["spelling"], row["spelling"]);
+        }
+        if let Some((old_path, old)) = &first {
+            assert_eq!(q["practice_kind"], "retry");
+            assert_ne!(old, &details);
+            assert_eq!(call(&f, "GET", old_path, Value::Null).await.1, *old);
+        } else {
+            first = Some((path, details));
+        }
+    }
+    let (_, another) = account_deletion_support::setup_bound(&pool).await;
+    f.auth = another;
+    assert_eq!(call(&f, "GET", &first.unwrap().0, Value::Null).await.0, 404);
 }
 
 async fn assert_spelling_fallback(f: &Fixture) {
@@ -697,6 +801,129 @@ async fn direct_choice_creation_reuses_preview_without_searching_distractors(poo
         "POST",
         "/api/v1/me/learning-plans",
         input,
+        DIRECT_CHOICE_CAPS,
+    )
+    .await;
+    assert_eq!(status, 409, "{problem}");
+}
+
+#[sqlx::test]
+async fn direct_choice_first_batch_reuses_the_draw_and_freezes_four_options(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let input = prepare_direct_choice(&f).await;
+    let (status, plan) = call_with_capabilities(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans",
+        input,
+        DIRECT_CHOICE_CAPS,
+    )
+    .await;
+    assert_eq!(status, 200, "{plan}");
+    // A repeat preview between creation and start must preserve the cycle's draw.
+    prepare_direct_choice(&f).await;
+    let path = format!(
+        "/api/v1/me/learning-plans/{}/runs",
+        plan["task"]["id"].as_str().unwrap()
+    );
+    let request = learning_tasks_support::start_body(None);
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE learning_source.next_choice_candidates IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let opened = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        call_with_capabilities(&f, "POST", &path, request.clone(), DIRECT_CHOICE_CAPS),
+    )
+    .await;
+    gate.rollback().await.unwrap();
+    let (status, run) = opened.expect("first batch must not search the catalogue again");
+    assert_eq!(status, 200, "{run}");
+    let run_id = run["id"].as_str().unwrap();
+    let query = format!("{}/{run_id}/questions", "/api/v1/me/learning-runs");
+    let (status, page) =
+        call_with_capabilities(&f, "GET", &query, Value::Null, DIRECT_CHOICE_CAPS).await;
+    assert_eq!(status, 200, "{page}");
+    let options = page["items"][0]["meaning_choice"]["options"]
+        .as_array()
+        .unwrap();
+    assert_eq!(options.len(), 4);
+    assert!(options.iter().all(|o| {
+        o["option_id"]
+            .as_str()
+            .is_some_and(|id| Uuid::parse_str(id).is_ok())
+    }));
+    let replay = call_with_capabilities(&f, "POST", &path, request, DIRECT_CHOICE_CAPS).await;
+    assert_eq!(replay.1["id"], run["id"]);
+    assert_eq!(
+        call_with_capabilities(&f, "GET", &query, Value::Null, DIRECT_CHOICE_CAPS)
+            .await
+            .1,
+        page
+    );
+}
+
+#[sqlx::test]
+async fn direct_choice_first_batch_rechecks_withdrawals_before_opening(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let input = prepare_direct_choice(&f).await;
+    let (status, plan) = call_with_capabilities(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans",
+        input,
+        DIRECT_CHOICE_CAPS,
+    )
+    .await;
+    assert_eq!(status, 200, "{plan}");
+    let id: Uuid = plan["task"]["id"].as_str().unwrap().parse().unwrap();
+    wordlists_support::next::set_archived(&pool, f.entries[1], true).await;
+    let (status, problem) = call_with_capabilities(
+        &f,
+        "POST",
+        &format!("/api/v1/me/learning-plans/{id}/runs"),
+        learning_tasks_support::start_body(None),
+        DIRECT_CHOICE_CAPS,
+    )
+    .await;
+    assert_eq!(status, 409, "{problem}");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM learning_runs WHERE task_id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[sqlx::test]
+async fn direct_choice_first_batch_discards_the_draw_when_dictionary_evidence_changes(
+    pool: PgPool,
+) {
+    let f = fixture(&pool).await;
+    let input = prepare_direct_choice(&f).await;
+    let (status, plan) = call_with_capabilities(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans",
+        input,
+        DIRECT_CHOICE_CAPS,
+    )
+    .await;
+    assert_eq!(status, 200, "{plan}");
+    let id = plan["task"]["id"].as_str().unwrap();
+    // The publication is unchanged, so a publication-only check would miss this.
+    sqlx::query("UPDATE dictionary.entry_contents SET senses='[]' WHERE normalized_term='tomato'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, problem) = call_with_capabilities(
+        &f,
+        "POST",
+        &format!("/api/v1/me/learning-plans/{id}/runs"),
+        learning_tasks_support::start_body(None),
         DIRECT_CHOICE_CAPS,
     )
     .await;
@@ -3691,6 +3918,16 @@ async fn meaning_choice_run_only_accepts_handwriting_on_its_spelling_fallback(po
     let spelling = &items[1];
     assert_eq!(choice["meaning_choice"]["spelling"], "apple");
     assert_eq!(spelling["prompt"]["definition"], "教；教授");
+    let explanation = format!(
+        "{path}/{}/choice-explanation",
+        spelling["id"].as_str().unwrap()
+    );
+    assert_eq!(
+        call_with_capabilities(&f, "GET", &explanation, Value::Null, ACTIVE_CHOICE_CAPS)
+            .await
+            .0,
+        404
+    );
     let ink = json!({"strokes":[[{"x":10,"y":10,"t":0},{"x":15,"y":25,"t":42}]]});
     let caps = format!("{ACTIVE_CHOICE_CAPS},handwriting-v1,unified-spelling-v1");
     let choice_ink = format!("{path}/{}/handwriting", choice["id"].as_str().unwrap());
