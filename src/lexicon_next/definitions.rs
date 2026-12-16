@@ -54,8 +54,7 @@ pub(super) fn preserve_associations(
     negotiated: bool,
     access: &crate::admin::permissions::AdminAuthorization,
     owner: Uuid,
-) -> Result<HashSet<Uuid>, AppError> {
-    let mut preserved = HashSet::new();
+) -> Result<HashSet<(Uuid, Uuid)>, AppError> {
     let mut linked: HashMap<_, _> = previous
         .senses
         .iter()
@@ -82,24 +81,20 @@ pub(super) fn preserve_associations(
                 return Err(conflict());
             }
             d.associations = saved.associations.clone();
-            preserved.insert(d.id);
         }
     }
     if !negotiated && !linked.is_empty() {
         return Err(conflict());
     }
-    if links(draft) != links(previous) {
+    let current_links = links(draft);
+    let previous_links = links(previous);
+    if current_links != previous_links {
         access.require_owned_action("words.associate", owner)?;
-    } else if !access.has("words.associate") {
-        preserved.extend(
-            draft
-                .senses
-                .iter()
-                .flat_map(|s| &s.definitions)
-                .map(|d| d.id),
-        );
     }
-    Ok(preserved)
+    Ok(current_links
+        .into_iter()
+        .filter_map(|(key, link)| (previous_links.get(&key) == Some(&link)).then_some(key))
+        .collect())
 }
 
 pub(super) fn preserve(draft: &mut NextDraft, previous: &NextDraft) {
