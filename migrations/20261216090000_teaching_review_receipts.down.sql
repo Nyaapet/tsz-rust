@@ -1,3 +1,4 @@
+LOCK TABLE lexicon_next.teaching_review_receipts IN ACCESS EXCLUSIVE MODE;
 DO $$
 BEGIN
     IF EXISTS (SELECT FROM lexicon_next.teaching_review_receipts) THEN

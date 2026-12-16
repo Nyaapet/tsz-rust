@@ -587,6 +587,157 @@ async fn teaching_review_concurrent_retries_and_duplicate_sources_are_serialized
     assert_eq!(count, (2, 2));
 }
 
+async fn wait_for_teaching_review_lock(pool: &PgPool, query: &str) {
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND position($1 in query)>0)",
+            )
+            .bind(query)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if waiting {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("expected SQL statement to wait for a lock");
+}
+
+#[sqlx::test]
+async fn teaching_review_concurrent_publication_rejects_mixed_versions(pool: PgPool) {
+    let (state, author, recorder, entry_path, entry, publication) =
+        teaching_review_fixture(&pool).await;
+    let mut draft = entry["draft"].clone();
+    draft["senses"][0]["definitions"][0]["text"] = json!("the central part of a thing");
+    let (status, saved) = full_call(
+        &state,
+        author,
+        "PUT",
+        &entry_path,
+        json!({"expected_revision":2,"draft":draft}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["revision"], 3);
+    let preview = checked(&state, author, &entry_path, 3, 2).await;
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE learning_source.next_surfaces IN SHARE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let publish_state = state.clone();
+    let publish_path = format!("{entry_path}/publications");
+    let publish_command = command(&preview);
+    let publish = tokio::spawn(async move {
+        full_call(
+            &publish_state,
+            author,
+            "POST",
+            &publish_path,
+            publish_command,
+        )
+        .await
+    });
+    wait_for_teaching_review_lock(&pool, "INSERT INTO learning_source.next_surfaces").await;
+    let receipt_path = format!("{entry_path}/teaching-review-receipts");
+    let mut mixed = teaching_review_input(&publication);
+    mixed["lifecycle_revision"] = json!(3);
+    let review_state = state.clone();
+    let review_path = receipt_path.clone();
+    let review = tokio::spawn(async move {
+        full_call(&review_state, recorder, "POST", &review_path, mixed).await
+    });
+    wait_for_teaching_review_lock(&pool, "FOR UPDATE OF e").await;
+    blocker.commit().await.unwrap();
+    let (status, updated_publication) =
+        tokio::time::timeout(std::time::Duration::from_secs(15), publish)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(status, StatusCode::OK, "{updated_publication}");
+    assert_ne!(updated_publication["id"], publication["id"]);
+    assert_eq!(updated_publication["revision"], 3);
+    assert_eq!(updated_publication["lifecycle_revision"], 3);
+    let (status, rejected) = tokio::time::timeout(std::time::Duration::from_secs(15), review)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{rejected}");
+    let (_, receipts) = full_call(&state, recorder, "GET", &receipt_path, Value::Null).await;
+    assert_eq!(receipts, json!([]));
+}
+
+#[sqlx::test]
+async fn teaching_review_down_waits_for_inflight_receipt_before_checking(pool: PgPool) {
+    let (state, _, recorder, entry_path, _, publication) = teaching_review_fixture(&pool).await;
+    let receipt_path = format!("{entry_path}/teaching-review-receipts");
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE audit.admin_actions IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let review_state = state.clone();
+    let review_path = receipt_path.clone();
+    let input = teaching_review_input(&publication);
+    let review = tokio::spawn(async move {
+        full_call(&review_state, recorder, "POST", &review_path, input).await
+    });
+    wait_for_teaching_review_lock(&pool, "INSERT INTO audit.admin_actions").await;
+    let migration_pool = pool.clone();
+    let down = tokio::spawn(async move {
+        let mut transaction = migration_pool.begin().await.unwrap();
+        let result = sqlx::raw_sql(include_str!(
+            "../../migrations/20261216090000_teaching_review_receipts.down.sql"
+        ))
+        .execute(&mut *transaction)
+        .await;
+        match result {
+            Ok(_) => transaction.commit().await,
+            Err(error) => {
+                transaction.rollback().await.unwrap();
+                Err(error)
+            }
+        }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_locks WHERE relation='lexicon_next.teaching_review_receipts'::regclass AND mode='AccessExclusiveLock' AND NOT granted)")
+                .fetch_one(&pool).await.unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("expected down migration to wait for the in-flight receipt");
+    blocker.commit().await.unwrap();
+    let (status, receipt) = tokio::time::timeout(std::time::Duration::from_secs(15), review)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+    let migration = tokio::time::timeout(std::time::Duration::from_secs(15), down)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        migration.is_err(),
+        "down must reject a receipt committed while it waited"
+    );
+    let (status, receipts) = full_call(&state, recorder, "GET", &receipt_path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{receipts}");
+    let receipt_id: Uuid = serde_json::from_value(receipt["id"].clone()).unwrap();
+    assert_eq!(receipts, json!([receipt]));
+    let audit_count: i64 = sqlx::query_scalar("SELECT count(*) FROM audit.admin_actions WHERE action='lexicon.teaching_review.record' AND resource_id=$1")
+        .bind(receipt_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(audit_count, 1);
+}
+
 #[sqlx::test]
 async fn teaching_review_migration_refuses_to_drop_recorded_receipts(pool: PgPool) {
     let down = include_str!("../../migrations/20261216090000_teaching_review_receipts.down.sql");

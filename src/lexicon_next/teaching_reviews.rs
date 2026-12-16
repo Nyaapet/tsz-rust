@@ -176,7 +176,15 @@ pub async fn record(
         tx.commit().await.map_err(AppError::internal)?;
         return Ok(Json(saved));
     }
-    let current: Option<(String,i64,Option<Uuid>,Option<i64>)> = sqlx::query_as("SELECT e.status,e.lifecycle_revision,p.id,p.revision FROM lexicon_next.entries e LEFT JOIN LATERAL (SELECT id,revision FROM lexicon_next.publications WHERE entry_id=e.id ORDER BY lifecycle_revision DESC LIMIT 1) p ON true WHERE e.id=$1 AND NOT EXISTS(SELECT 1 FROM private_practice.copies c WHERE c.entry_id=e.id) FOR UPDATE OF e")
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT e.id FROM lexicon_next.entries e WHERE e.id=$1 FOR UPDATE OF e",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(AppError::internal)?
+    .ok_or_else(|| AppError::not_found("词条不存在"))?;
+    let current: Option<(String,i64,Option<Uuid>,Option<i64>)> = sqlx::query_as("SELECT e.status,e.lifecycle_revision,p.id,p.revision FROM lexicon_next.entries e LEFT JOIN LATERAL (SELECT id,revision FROM lexicon_next.publications WHERE entry_id=e.id ORDER BY lifecycle_revision DESC LIMIT 1) p ON true WHERE e.id=$1 AND NOT EXISTS(SELECT 1 FROM private_practice.copies c WHERE c.entry_id=e.id)")
         .bind(id).fetch_optional(&mut *tx).await.map_err(AppError::internal)?;
     let (status, lifecycle, publication, revision) =
         current.ok_or_else(|| AppError::not_found("词条不存在"))?;
