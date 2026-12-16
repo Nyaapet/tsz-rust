@@ -676,19 +676,9 @@ pub fn question_view(
                     .options
                     .iter()
                     .map(|option| {
-                        let candidate = choice
-                            .content
-                            .options
-                            .iter()
-                            .find(|source| source.candidate.spelling == option.spelling)
-                            .ok_or_else(|| {
-                                AppError::internal(anyhow::anyhow!(
-                                    "meaning choice option is missing from its snapshot"
-                                ))
-                            })?;
                         Ok(LearningMeaningOption {
                             option_id: option.option_id.clone(),
-                            definition: candidate.candidate.definition.clone(),
+                            definition: choice.definition_for(option)?.to_owned(),
                         })
                     })
                     .collect::<Result<_, AppError>>()?;

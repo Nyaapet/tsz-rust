@@ -37,7 +37,11 @@ pub async fn capabilities(
     }
     Json(LearningCapabilities {
         practice_features: super::learning::practice_config_capable(&headers).then(|| {
-            let mut features = vec!["mixed_types_v1".into(), "resume_wordlist_v1".into()];
+            let mut features = vec![
+                "mixed_types_v1".into(),
+                "resume_wordlist_v1".into(),
+                "choice_explanation_v1".into(),
+            ];
             if handwriting_supported {
                 features.push("spelling_handwriting_v1".into());
             }
