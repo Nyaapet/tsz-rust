@@ -87,6 +87,20 @@ async fn latest(tx: &mut Tx<'_>, id: Uuid) -> Result<CycleRow, AppError> {
 async fn units(tx: &mut Tx<'_>, id: Uuid) -> Result<Vec<Unit>, AppError> {
     sqlx::query_as("SELECT *,id AS cycle_unit_id,'new' AS practice_kind FROM learning_cycle_units WHERE cycle_id=$1 ORDER BY position").bind(id).fetch_all(&mut **tx).await.map_err(AppError::internal)
 }
+enum ReplacementUse {
+    Availability,
+    Materialize,
+}
+
+fn replacement_key(candidate: &Candidate) -> Option<(Uuid, Uuid, Uuid, Uuid)> {
+    Some((
+        candidate.entry_id?,
+        candidate.pos_id?,
+        candidate.sense_id?,
+        candidate.source_membership_id,
+    ))
+}
+
 /// A withdrawn distractor invalidates the issued exercise. A later batch may
 /// use a new exercise over the exact same, still-authorized learning target.
 async fn replacement_options(
@@ -96,6 +110,7 @@ async fn replacement_options(
     plan: &PlanMeta,
     rows: &[Unit],
     access: &SourceAccess,
+    purpose: ReplacementUse,
 ) -> Result<std::collections::HashMap<Uuid, Candidate>, AppError> {
     use crate::question_bank::learning::MULTI_SELECT;
     let mut result = std::collections::HashMap::new();
@@ -136,21 +151,27 @@ async fn replacement_options(
     }
     let settings =
         serde_json::from_value(cycle.settings_snapshot.clone()).map_err(AppError::internal)?;
-    let pool = service::candidates_for_sources(
+    let pool = service::structured_candidates(
         tx,
         access,
         &settings,
-        Some(MULTI_SELECT),
         true,
         plan.choice_policy.as_deref(),
         plan.extra_questions(),
+        |candidates| {
+            // A card only needs to know that each stale target is playable.
+            // Starting a run still draws the configured single-choice alternatives.
+            if matches!(purpose, ReplacementUse::Materialize) {
+                return true;
+            }
+            let playable: std::collections::HashSet<_> =
+                candidates.iter().filter_map(replacement_key).collect();
+            stale.keys().any(|key| !playable.contains(key))
+        },
     )
     .await?;
     for candidate in pool.candidates {
-        if let (Some(entry), Some(pos), Some(sense)) =
-            (candidate.entry_id, candidate.pos_id, candidate.sense_id)
-            && let Some(id) = stale.get(&(entry, pos, sense, candidate.source_membership_id))
-        {
+        if let Some(id) = replacement_key(&candidate).and_then(|key| stale.get(&key)) {
             result.insert(*id, candidate);
         }
     }
@@ -492,7 +513,9 @@ async fn preview_with_handwriting(
     cache: Option<&preview_cache::PreviewCache>,
 ) -> Result<LearningPlanPreview, AppError> {
     validate(&input)?;
-    let mut tx = begin(pool, auth, &input.wordlist_ids).await?;
+    let start = std::time::Instant::now();
+    let mut tx = begin_plan_read(pool, auth, &input.wordlist_ids).await?;
+    let begin_ms = start.elapsed().as_millis() as u64;
     let (p, prepared) = if let Some((prior, _)) =
         spelling_resume::preview(&mut tx, auth, &input, allow_handwriting).await?
     {
@@ -503,6 +526,24 @@ async fn preview_with_handwriting(
         } else {
             None
         };
+        if let (Some(cache), Some(key)) = (cache, &stamp)
+            && let Some((mut preview, _)) = cache.reuse(&mut tx, auth, &input, key, None).await?
+            && (!include_readiness || input.reuse_active || preview.practice_readiness.is_some())
+        {
+            if !include_readiness {
+                preview.practice_readiness = None;
+            }
+            learner(&mut tx, auth).await?;
+            tx.commit().await.map_err(AppError::internal)?;
+            tracing::info!(
+                event = "plan_preview",
+                begin_ms,
+                cache_hit = true,
+                elapsed_ms = start.elapsed().as_millis() as u64
+            );
+            return Ok(preview);
+        }
+        let generation = std::time::Instant::now();
         let (p, candidates) = preview_in(
             &mut tx,
             auth,
@@ -512,6 +553,13 @@ async fn preview_with_handwriting(
             prepare_multiselect_review,
         )
         .await?;
+        tracing::info!(
+            event = "plan_preview",
+            begin_ms,
+            cache_hit = false,
+            generation_ms = generation.elapsed().as_millis() as u64,
+            candidates = candidates.len()
+        );
         let prepared = if let Some(stamp) = stamp
             && preview_cache::unchanged(&mut tx, &stamp).await?
         {
@@ -641,9 +689,17 @@ async fn create_with_cache(
         tx.commit().await.map_err(AppError::internal)?;
         return detail(pool, auth, id).await;
     }
-    let cached = if let Some(cache) = cache.filter(|_| input.reuse_active) {
+    let cached = if let Some(cache) = cache.filter(|_| input.reuse_active)
+        && let Some(stamp) = preview_cache::stamp(&mut tx, auth, &configuration).await?
+    {
         cache
-            .reuse(&mut tx, auth, &configuration, &input.preview_fingerprint)
+            .reuse(
+                &mut tx,
+                auth,
+                &configuration,
+                &stamp,
+                Some(&input.preview_fingerprint),
+            )
             .await?
     } else {
         None

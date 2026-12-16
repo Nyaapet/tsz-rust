@@ -4,6 +4,150 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 #[sqlx::test]
+async fn plan_reads_can_overlap_a_wordlist_library_reader(pool: PgPool) {
+    let (mut state, auth, list) = fixture(&pool, 2).await;
+    let (plan, _) = create_plan(&state, &auth, list, None).await;
+    let id = plan["task"]["id"].as_str().unwrap();
+    let options = (*pool.connect_options())
+        .clone()
+        .options([("lock_timeout", "250ms")]);
+    state.pool = sqlx::PgPool::connect_with(options).await.unwrap();
+
+    // The library holds this lock while reading the student's folders.
+    let mut reader = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM users WHERE id=$1 FOR SHARE")
+        .bind(auth.subject)
+        .fetch_one(&mut *reader)
+        .await
+        .unwrap();
+    let path = "/api/v1/me/learning-plans";
+    let preview = request(
+        &state,
+        &auth,
+        "POST",
+        &format!("{path}/preview"),
+        preview_body(list, None),
+    )
+    .await;
+    let page = request(
+        &state,
+        &auth,
+        "GET",
+        &format!("{path}?page=1&page_size=20&state=active"),
+        Value::Null,
+    )
+    .await;
+    let detail = request(&state, &auth, "GET", &format!("{path}/{id}"), Value::Null).await;
+    reader.rollback().await.unwrap();
+    state.pool.close().await;
+
+    assert_eq!(
+        [preview.0.as_u16(), page.0.as_u16(), detail.0.as_u16()],
+        [200; 3]
+    );
+    assert_eq!(preview.1["eligible_count"], 2);
+    assert_eq!(page.1["items"][0]["task"]["id"], id);
+    assert_eq!(detail.1["current_cycle"]["available_remaining_count"], 2);
+}
+
+#[sqlx::test]
+async fn batch_reads_do_not_invert_spelling_resume_task_locks(pool: PgPool) {
+    use std::time::Duration;
+    let (state, auth, list) = fixture(&pool, 2).await;
+    let (older, _) = create_plan(&state, &auth, list, None).await;
+    let (newer, _) = create_plan(&state, &auth, list, None).await;
+    let older: Uuid = serde_json::from_value(older["task"]["id"].clone()).unwrap();
+    let newer: Uuid = serde_json::from_value(newer["task"]["id"].clone()).unwrap();
+
+    // Pause a newest-first resume after it acquires its first task lock.
+    let mut resume = pool.begin().await.unwrap();
+    let pid: i32 =
+        sqlx::query_scalar("SELECT pg_backend_pid() FROM learning_tasks WHERE id=$1 FOR UPDATE")
+            .bind(newer)
+            .fetch_one(&mut *resume)
+            .await
+            .unwrap();
+    let page = tokio::spawn(async move {
+        request(
+            &state,
+            &auth,
+            "GET",
+            "/api/v1/me/learning-plans",
+            Value::Null,
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
+                 AND $1=ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(pid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("list must wait on the newer task");
+    let second_lock = sqlx::query("SELECT id FROM learning_tasks WHERE id=$1 FOR UPDATE NOWAIT")
+        .bind(older)
+        .fetch_one(&mut *resume)
+        .await;
+    resume.rollback().await.unwrap();
+    let (status, result) = page.await.unwrap();
+    second_lock.expect("resume must be free to lock the older task while the list waits");
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["items"].as_array().unwrap().len(), 2);
+}
+
+#[sqlx::test]
+async fn interleaved_plan_sources_keep_each_runs_progress_and_page_order(pool: PgPool) {
+    let (state, auth, first) = fixture(&pool, 3).await;
+    let entry = list_entry(&pool, first).await;
+    let (status, other) = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/me/wordlists",
+        crate::wordlists_support::create_body(&[entry]),
+    )
+    .await;
+    assert_eq!(status, 200, "{other}");
+    let second = serde_json::from_value(other["id"].clone()).unwrap();
+    let (oldest, _) = create_plan(&state, &auth, first, Some(2)).await;
+    let run = open(&state, &auth, &oldest).await;
+    answer_n(&state, &auth, &run, 1).await;
+    let (middle, _) = create_plan(&state, &auth, second, None).await;
+    let (newest, _) = create_plan(&state, &auth, first, None).await;
+    let (status, page) = request(
+        &state,
+        &auth,
+        "GET",
+        "/api/v1/me/learning-plans?page=1&page_size=3&state=active",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["pagination"]["total"], 3);
+    for (index, plan) in [newest, middle, oldest].iter().enumerate() {
+        let card = &page["items"][index];
+        assert_eq!(card["task"]["id"], plan["task"]["id"]);
+        assert_eq!(card["sources"][0]["id"], plan["task"]["wordlist_ids"][0]);
+    }
+    assert!(page["items"][0]["current_run"].is_null());
+    assert_eq!(page["items"][0]["today_available_count"], 3);
+    assert_eq!(page["items"][2]["current_run"]["id"], run["id"]);
+    assert_eq!(page["items"][2]["current_cycle"]["covered_count"], 1);
+    assert_eq!(page["items"][2]["today_available_count"], 1);
+}
+
+#[sqlx::test]
 async fn completed_historical_answers_remain_visible_and_immutable(pool: PgPool) {
     let (state, auth, list) = fixture(&pool, 1).await;
     let (plan, _) = create_plan(&state, &auth, list, None).await;

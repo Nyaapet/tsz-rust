@@ -77,6 +77,33 @@ pub async fn learner(tx: &mut Tx<'_>, auth: &AuthUser) -> Result<LearningContext
         english_variant,
     })
 }
+/// Plan views and previews don't change accounts or settle rewards. Share the
+/// library reader's lock while still serializing with account and learning writes.
+pub(super) async fn begin_plan_read(
+    pool: &PgPool,
+    auth: &AuthUser,
+    lists: &[Uuid],
+) -> Result<Tx<'static>, AppError> {
+    let mut tx = pool.begin().await.map_err(AppError::internal)?;
+    let lock_start = std::time::Instant::now();
+    sqlx::query(
+        "SELECT id FROM users WHERE id=$1 OR id IN (
+            SELECT owner_user_id FROM wordlists WHERE id=ANY($2)
+         ) ORDER BY id FOR SHARE",
+    )
+    .bind(auth.subject)
+    .bind(lists)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(AppError::internal)?;
+    let lock_ms = lock_start.elapsed().as_millis() as u64;
+    if lock_ms >= 100 {
+        tracing::info!(event = "plan_account_lock", lock_ms);
+    }
+    learner(&mut tx, auth).await?;
+    Ok(tx)
+}
+
 /// All account locks precede task/run/source locks. Owners are immutable on wordlists;
 /// missing owners/lists are handled by source availability, never retried indefinitely.
 pub async fn begin<'a>(
@@ -359,7 +386,7 @@ async fn add_choice_sources(
     ids.dedup();
     if !ids.is_empty() {
         access.choice_fingerprints =
-            crate::question_bank::learning::fingerprints(tx, &ids, usage).await?;
+            crate::question_bank::learning::fingerprints(tx, &ids, usage, &access.entries).await?;
     }
     if matches!(usage, LearningSourceUse::ExistingQuestion) && !access.denied_multiselect.is_empty()
     {

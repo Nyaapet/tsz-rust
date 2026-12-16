@@ -61,20 +61,18 @@ impl PreviewCache {
         tx: &mut Tx<'_>,
         auth: &AuthUser,
         input: &PreviewLearningPlan,
-        fingerprint: &str,
+        stamp: &Stamp,
+        fingerprint: Option<&str>,
     ) -> Result<Option<Prepared>, AppError> {
-        let Some(stamp) = stamp(tx, auth, input).await? else {
-            return Ok(None);
-        };
         let hit = self
             .0
             .lock()
             .expect("choice preview cache")
             .iter()
             .find(|(key, expires, (preview, _))| {
-                *key == stamp
+                key == stamp
                     && *expires > Instant::now()
-                    && preview.preview_fingerprint == fingerprint
+                    && fingerprint.is_none_or(|value| preview.preview_fingerprint == value)
             })
             .map(|(_, _, prepared)| prepared.clone());
         let Some((mut preview, candidates)) = hit else {
@@ -88,7 +86,7 @@ impl PreviewCache {
             return Ok(None);
         }
         lock_choice_dependencies(tx, &candidates).await?;
-        if !unchanged(tx, &stamp).await? {
+        if !unchanged(tx, stamp).await? {
             return Ok(None);
         }
         preview.server_time = now(tx).await?;

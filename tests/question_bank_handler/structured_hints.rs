@@ -138,6 +138,50 @@ async fn structured_direct_spelling_resumes_a_matching_legacy_run(pool: PgPool) 
 }
 
 #[sqlx::test]
+async fn mastery_cards_skip_single_choice_search_when_spelling_covers_withdrawn_options(
+    pool: PgPool,
+) {
+    let f = fixture(&pool).await;
+    let list = structured_cricket_list(&pool, &f).await;
+    let mut input = json!({
+        "task_type":"longterm","wordlist_ids":[list],"practice_mode":"mastery_v1",
+        "daily_question_count":null,"schedule":null,"question_type":"multi_select_en_to_zh",
+        "choice_policy":"multi_single_spelling_v1"
+    });
+    let path = "/api/v1/me/learning-plans";
+    let preview = structured_request(&f, "POST", &format!("{path}/preview"), input.clone()).await;
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    input["name"] = json!("多选替代");
+    input["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    let plan = structured_request(&f, "POST", path, input).await;
+    let polo: Uuid =
+        sqlx::query_scalar("SELECT id FROM lexicon_next.entries WHERE headword='polo'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    wordlists_support::next::set_archived(&pool, polo, true).await;
+    let mut gate = pool.begin().await.unwrap();
+    // Only single-choice recall needs this index. Both targets still have
+    // independently usable spelling clues after the distractor is withdrawn.
+    sqlx::query("LOCK TABLE lexicon.question_candidate_index IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        structured_request(&f, "GET", path, Value::Null),
+    )
+    .await;
+    gate.rollback().await.unwrap();
+    let page = result.expect("checking availability must not redraw unrelated options");
+    let card = &page["items"][0];
+    assert_eq!(card["task"]["id"], plan["task"]["id"]);
+    assert_eq!(card["current_cycle"]["available_remaining_count"], 2);
+    assert_eq!(card["today_available_count"], 2);
+    assert_eq!(card["can_start"], true);
+}
+
+#[sqlx::test]
 async fn structured_coverage_replaces_the_active_batch_after_a_distractor_is_withdrawn(
     pool: PgPool,
 ) {
