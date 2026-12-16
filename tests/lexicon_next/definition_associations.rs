@@ -476,15 +476,38 @@ async fn definition_association_phrase_rechecks_the_selected_form_and_sense(pool
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{changed}");
+    let mut changed_link = draft.clone();
+    changed_link["senses"][0]["definitions"][0]["associations"][0]["target"]["target_sense_id"] =
+        json!(Uuid::now_v7());
     let (status, error) = full_call(
         &state,
         actor,
         "PUT",
         &path,
-        json!({"expected_revision":3,"draft":draft}),
+        json!({"expected_revision":3,"draft":changed_link}),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{error}");
+
+    let mut modern_draft = draft.clone();
+    modern_draft["senses"][0]["definitions"][2]["text"] = json!("新版保存中文说明");
+    let (status, updated) = full_call(
+        &state,
+        actor,
+        "PUT",
+        &path,
+        json!({"expected_revision":3,"draft":modern_draft}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(
+        updated["draft"]["senses"][0]["definitions"][2]["text"],
+        "新版保存中文说明"
+    );
+    assert_eq!(
+        updated["draft"]["senses"][0]["definitions"][0]["associations"],
+        draft["senses"][0]["definitions"][0]["associations"]
+    );
 
     let (_, legacy) = full_call(&state, actor, "GET", &legacy_path, Value::Null).await;
     let mut legacy_draft = legacy["draft"].clone();
@@ -494,7 +517,7 @@ async fn definition_association_phrase_rechecks_the_selected_form_and_sense(pool
         actor,
         "PUT",
         &legacy_path,
-        json!({"expected_revision":3,"draft":legacy_draft}),
+        json!({"expected_revision":4,"draft":legacy_draft}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{updated}");
@@ -503,8 +526,15 @@ async fn definition_association_phrase_rechecks_the_selected_form_and_sense(pool
         fresh["draft"]["senses"][0]["definitions"][0]["associations"],
         draft["senses"][0]["definitions"][0]["associations"]
     );
-    let blocked = checked(&state, actor, &legacy_path, 4, 1).await;
+    let blocked = checked(&state, actor, &legacy_path, 5, 1).await;
     assert_eq!(blocked["can_publish"], false, "{blocked}");
+    assert!(
+        blocked["issues"].as_array().unwrap().iter().any(|issue| {
+            issue["field"] == "associations"
+                && issue["node_id"] == draft["senses"][0]["definitions"][0]["id"]
+        }),
+        "{blocked}"
+    );
 }
 
 #[sqlx::test]
