@@ -28,22 +28,40 @@ pub async fn search(pool: &PgPool, query: DictionaryQuery) -> Result<DictionaryP
         .execute(&mut *tx)
         .await
         .map_err(AppError::internal)?;
-    let from = r#"FROM lexicon_next.dictionary_publications p
-        WHERE strpos(lexicon_next.headword_key(p.snapshot#>>'{draft,headword}'),$1)>0
-           OR EXISTS (SELECT FROM jsonb_array_elements(p.snapshot#>'{draft,forms}') f
-                      WHERE strpos(lexicon_next.headword_key(f->>'text'),$1)>0)
-           OR EXISTS (SELECT FROM jsonb_path_query(p.snapshot,
-                  '$.draft.form_editor.contents[*].regional_variants.*.spelling') f
-                      WHERE strpos(lexicon_next.headword_key(f #>> '{}'),$1)>0)"#;
-    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {from}")))
-        .bind(&normalized.key)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(AppError::internal)?;
-    let selected: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"SELECT p.entry_id {from} ORDER BY lower(p.snapshot#>>'{{draft,headword}}') COLLATE "C", p.entry_id LIMIT $2 OFFSET $3"#)))
-        .bind(&normalized.key).bind(i64::from(size)).bind(i64::from(page-1)*i64::from(size))
-        .fetch_all(&mut *tx).await.map_err(AppError::internal)?;
+    // Materialize only the sort keys and IDs so the count and page share one scan.
+    let (total, selected): (i64, Vec<Uuid>) = sqlx::query_as(
+        r#"WITH matches AS MATERIALIZED (
+            SELECT p.entry_id,
+                   lower(p.snapshot#>>'{draft,headword}') COLLATE "C" AS sort_headword,
+                   CASE
+                       WHEN lexicon_next.headword_key(p.snapshot#>>'{draft,headword}') = $1 THEN 0
+                       WHEN EXISTS (SELECT FROM jsonb_array_elements(p.snapshot#>'{draft,forms}') f
+                                    WHERE lexicon_next.headword_key(f->>'text') = $1)
+                         OR EXISTS (SELECT FROM jsonb_path_query(p.snapshot,
+                                    '$.draft.form_editor.contents[*].regional_variants.*.spelling') f
+                                    WHERE lexicon_next.headword_key(f #>> '{}') = $1) THEN 1
+                       ELSE 2
+                   END AS match_rank
+            FROM lexicon_next.dictionary_publications p
+            WHERE strpos(lexicon_next.headword_key(p.snapshot#>>'{draft,headword}'), $1) > 0
+               OR EXISTS (SELECT FROM jsonb_array_elements(p.snapshot#>'{draft,forms}') f
+                          WHERE strpos(lexicon_next.headword_key(f->>'text'), $1) > 0)
+               OR EXISTS (SELECT FROM jsonb_path_query(p.snapshot,
+                          '$.draft.form_editor.contents[*].regional_variants.*.spelling') f
+                          WHERE strpos(lexicon_next.headword_key(f #>> '{}'), $1) > 0)
+        )
+        SELECT (SELECT count(*) FROM matches), ARRAY(
+            SELECT entry_id FROM matches
+            ORDER BY match_rank, sort_headword, entry_id
+            LIMIT $2 OFFSET $3
+        )"#,
+    )
+    .bind(&normalized.key)
+    .bind(i64::from(size))
+    .bind(i64::from(page - 1) * i64::from(size))
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(AppError::internal)?;
     let items = entries(&mut tx, &selected).await?;
     tx.commit().await.map_err(AppError::internal)?;
     Ok(DictionaryPage {
