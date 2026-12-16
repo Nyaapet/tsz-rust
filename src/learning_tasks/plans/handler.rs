@@ -284,12 +284,13 @@ pub async fn start(
     ApiJson(input): ApiJson<StartLearningRun>,
 ) -> Result<Json<LearningRun>, AppError> {
     Ok(Json(
-        super::start(
+        super::runs::start_with_cache(
             &state.pool,
             &auth,
             id,
             input,
             state.multiselect_review_enabled && state.vocabulary_agent.is_some(),
+            Some(&state.choice_preview_cache),
         )
         .await?,
     ))
