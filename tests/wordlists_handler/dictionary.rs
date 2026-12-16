@@ -128,6 +128,101 @@ async fn dictionary_requires_login_and_reads_only_current_publications(pool: PgP
 }
 
 #[sqlx::test]
+async fn dictionary_ranks_exact_headword_before_paginating(pool: PgPool) {
+    let (state, auth) = setup_bound(&pool).await;
+    let advantage = entry(&pool, "advantage").await;
+    let agency = entry(&pool, "agency").await;
+    let age = entry(&pool, "age").await;
+
+    for (page, expected) in [(1, age), (2, advantage), (3, agency)] {
+        let (status, body) = call(
+            &state,
+            &auth,
+            "GET",
+            &format!("/api/v1/dictionary?q=AGE&page_size=1&page={page}"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["pagination"]["total"], 3);
+        assert_eq!(
+            body["items"][0]["content"]["entry_id"],
+            json!(expected),
+            "page {page}"
+        );
+    }
+}
+
+#[sqlx::test]
+async fn dictionary_ranks_exact_alternate_spelling_before_partial_matches(pool: PgPool) {
+    let (state, auth) = setup_bound(&pool).await;
+    let partial = entry(&pool, "apocenter").await;
+    let alternate = wordlists_support::next::published_entry_with_alias(
+        &pool,
+        "centre",
+        &["中心"],
+        Some("center"),
+    )
+    .await;
+    let exact = entry(&pool, "center").await;
+
+    for (page, expected) in [vec![exact], vec![alternate], vec![partial], vec![]]
+        .into_iter()
+        .enumerate()
+    {
+        let page = page + 1;
+        let (status, body) = call(
+            &state,
+            &auth,
+            "GET",
+            &format!("/api/v1/dictionary?q=CENTER&page_size=1&page={page}"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["pagination"]["total"], 3);
+        let ids: Vec<_> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| &item["content"]["entry_id"])
+            .collect();
+        assert_eq!(json!(ids), json!(expected), "page {page}");
+    }
+}
+
+#[sqlx::test]
+async fn dictionary_matches_partial_spellings_and_returns_empty_when_missing(pool: PgPool) {
+    let (state, auth) = setup_bound(&pool).await;
+    let advantage = entry(&pool, "advantage").await;
+    let agency = entry(&pool, "agency").await;
+
+    for (query, expected) in [
+        ("%20AGEN%20", vec![agency]),
+        ("vant", vec![advantage]),
+        ("zzzxzz", vec![]),
+    ] {
+        let (status, body) = call(
+            &state,
+            &auth,
+            "GET",
+            &format!("/api/v1/dictionary?q={query}"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["pagination"]["total"], expected.len());
+        let ids: Vec<_> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| &item["content"]["entry_id"])
+            .collect();
+        assert_eq!(json!(ids), json!(expected), "q={query}");
+    }
+}
+
+#[sqlx::test]
 async fn dictionary_matches_published_surface_but_not_draft_or_old_publication(pool: PgPool) {
     let (state, auth) = setup_bound(&pool).await;
     let id = wordlists_support::next::published_entry_with_alias(
