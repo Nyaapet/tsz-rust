@@ -116,6 +116,22 @@ pub struct ChoiceSnapshot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub supplemental_entries: Vec<Uuid>,
 }
+impl ChoiceSnapshot {
+    // Public IDs are reissued when shuffling. Only the frozen spelling joins both lists.
+    pub(crate) fn definition_for(&self, option: &LearningOption) -> Result<&str, AppError> {
+        let mut matches = self
+            .content
+            .options
+            .iter()
+            .filter(|o| o.candidate.spelling == option.spelling);
+        match (matches.next(), matches.next()) {
+            (Some(row), None) => Ok(&row.candidate.definition),
+            _ => Err(AppError::internal(anyhow::anyhow!(
+                "choice option has no unique snapshot match"
+            ))),
+        }
+    }
+}
 pub fn capable(headers: &HeaderMap) -> bool {
     headers
         .get("x-tsz-learning-capabilities")

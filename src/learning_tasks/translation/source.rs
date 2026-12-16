@@ -284,14 +284,136 @@ impl TargetOwner {
         if annotated {
             return Some(true);
         }
-        (single_owner && unique_occurrence(variant.content.text(), forms)).then_some(false)
+        (single_owner && unique_occurrence(variant.content.text(), forms).is_some())
+            .then_some(false)
     }
 }
 
-fn unique_occurrence(text: &str, forms: &[(Uuid, Dialect, bool, String)]) -> bool {
+pub(in crate::learning_tasks) fn choice_example(
+    published: &NextPublicationSnapshot,
+    target: &crate::question_bank::dto::QuestionCandidate,
+    context: &LearningContext,
+) -> Option<LearningChoiceExample> {
+    let source = &target.source;
+    let senses = &published.draft.senses;
+    let ids = senses
+        .iter()
+        .find(|s| s.id == source.sense_id)?
+        .sentence_ids
+        .as_ref()?;
+    let locale = if context.english_variant == "BrE" {
+        "en-GB"
+    } else {
+        "en-US"
+    };
+    let forms = [(
+        source.form_id,
+        Dialect::Common,
+        true,
+        target.spelling.clone(),
+    )];
+    let sentences: HashMap<_, _> = published
+        .sentence_resources
+        .iter()
+        .map(|s| (s.id, s))
+        .collect();
+    ids.iter().find_map(|id| {
+        let variants = &sentences.get(id)?.draft.variants;
+        let single_owner = senses
+            .iter()
+            .filter(|s| s.sentence_ids.as_ref().is_some_and(|ids| ids.contains(id)))
+            .count()
+            == 1;
+        [locale, "en"].into_iter().find_map(|lang| {
+            let variant = variants.iter().find(|v| v.locale == lang)?;
+            let text = variant.content.text();
+            if !structured::within_level(&variant.level, &context.cefr_level)
+                || text.chars().count() > 500
+                || !english_spelling(text)
+            {
+                return None;
+            }
+            let span = unique_occurrence(text, &forms)?;
+            // A unique spelling is not evidence against an explicit link to another sense.
+            let mut linked = false;
+            for annotation in variant.associations.iter().flatten() {
+                if !annotation
+                    .source_segments
+                    .iter()
+                    .any(|s| s.start < span.end && span.start < s.end)
+                {
+                    continue;
+                }
+                match &annotation.target {
+                    NextSentenceTarget::Linked {
+                        target_source,
+                        target_entry_id,
+                        target_pos_id,
+                        target_sense_id,
+                        target_form_id,
+                        ..
+                    } if *target_source != Some(AssociationTargetSource::V3)
+                        && *target_entry_id == source.entry_id
+                        && *target_pos_id == source.pos_id
+                        && *target_sense_id == source.sense_id
+                        && *target_form_id == source.form_id =>
+                    {
+                        linked = true
+                    }
+                    _ => return None,
+                }
+            }
+            if !linked && !single_owner {
+                return None;
+            }
+            Some(LearningChoiceExample {
+                text: text.to_owned(),
+                translation: chinese_clue(variant, &forms)?.text,
+                highlight_start: span.start,
+                highlight_end: span.end,
+            })
+        })
+    })
+}
+
+#[test]
+fn choice_example_rejects_the_same_spelling_linked_to_another_entry() {
+    use serde_json::json;
+    let id = Uuid::now_v7();
+    let target = serde_json::from_value(json!({
+        "candidate_ref":"bat", "content_fingerprint":"bat", "spelling":"bat",
+        "part_of_speech":"noun","level":"A1","definition":"蝙蝠","other_definitions":[],
+        "accepted_spellings":["bat"],"answer_profile":"BrE","form_type":"base","teaching_eligible":true,
+        "source":{"entry_id":id,"publication_id":id,"pos_id":id,"sense_id":id,"definition_id":id,"form_id":id}
+    })).unwrap();
+    let publication = serde_json::from_value(json!({
+        "draft":{"schema_version":1,"headword":"bat","forms":[],"senses":[{
+            "id":id,"part_of_speech":"noun","definitions":[],"equivalents":[],"sentence_ids":[id]
+        }]},"relation_targets":[],"sentence_resources":[{
+            "id":id,"target_language":"en","owner_id":id,"revision":1,"updated_at":chrono::Utc::now(),"reference_count":1,
+            "draft":{"schema_version":1,"variants":[{
+                "id":id,"locale":"en","level":"A1","content":{"version":2,"text":"He swung the bat.","annotations":[]},
+                "translations":[{"id":id,"locale":"zh-Hans","style":"balanced_fluency","content":{"version":2,"text":"他挥动了球棒。","annotations":[]}}],
+                "associations":[{"id":id,"source_dialect":"common","source_segments":[{"start":13,"end":16,"surface":"bat"}],
+                    "target":{"state":"linked","target_source":"lexicon_next","target_entry_id":Uuid::now_v7(),
+                    "target_pos_id":id,"target_form_id":id,"target_base_form_id":id,"target_variant_id":id,"target_sense_id":id}}]
+            }]}
+        }]
+    })).unwrap();
+    let ctx = LearningContext {
+        cefr_level: "A1".into(),
+        english_variant: "BrE".into(),
+    };
+    assert!(choice_example(&publication, &target, &ctx).is_none());
+}
+
+fn unique_occurrence(
+    text: &str,
+    forms: &[(Uuid, Dialect, bool, String)],
+) -> Option<std::ops::Range<usize>> {
     let chars: Vec<_> = text.chars().collect();
     let tokens = tokenize(text);
-    let mut starts = HashSet::new();
+    let mut found: Option<std::ops::Range<usize>> = None;
     for (_, _, _, form) in forms {
         let width = tokenize(form).len();
         if width == 0 || width > tokens.len() {
@@ -303,11 +425,14 @@ fn unique_occurrence(text: &str, forms: &[(Uuid, Dialect, bool, String)]) -> boo
             let end = window[width - 1].range.end;
             let word: String = chars[start..end].iter().collect();
             if key_v1(&word) == key {
-                starts.insert(start);
+                if found.as_ref().is_some_and(|range| range.start != start) {
+                    return None;
+                }
+                found = Some(start..end);
             }
         }
     }
-    starts.len() == 1
+    found
 }
 
 fn chinese_clue(

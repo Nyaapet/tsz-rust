@@ -93,6 +93,7 @@ use utoipa::{
         crate::learning_tasks::handler::get_run,
         crate::learning_tasks::handler::get_questions,
         crate::learning_tasks::handler::answer,
+        crate::learning_tasks::choice_explanation::read,
         crate::learning_tasks::translation::steps::submit,
         crate::learning_tasks::audio::read,
         crate::learning_tasks::audio::practice_audio,

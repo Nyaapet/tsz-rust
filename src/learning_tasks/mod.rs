@@ -1,3 +1,4 @@
+pub(crate) mod choice_explanation;
 pub mod dto;
 pub(crate) mod follow_along;
 pub mod handler;
