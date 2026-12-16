@@ -761,6 +761,127 @@ async fn direct_choice_creation_reuses_preview_without_searching_distractors(poo
 }
 
 #[sqlx::test]
+async fn direct_choice_first_batch_reuses_the_draw_and_freezes_four_options(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let input = prepare_direct_choice(&f).await;
+    let (status, plan) = call_with_capabilities(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans",
+        input,
+        DIRECT_CHOICE_CAPS,
+    )
+    .await;
+    assert_eq!(status, 200, "{plan}");
+    let path = format!(
+        "/api/v1/me/learning-plans/{}/runs",
+        plan["task"]["id"].as_str().unwrap()
+    );
+    let request = learning_tasks_support::start_body(None);
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE learning_source.next_choice_candidates IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let opened = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        call_with_capabilities(&f, "POST", &path, request.clone(), DIRECT_CHOICE_CAPS),
+    )
+    .await;
+    gate.rollback().await.unwrap();
+    let (status, run) = opened.expect("first batch must not search the catalogue again");
+    assert_eq!(status, 200, "{run}");
+    let run_id = run["id"].as_str().unwrap();
+    let query = format!("{}/{run_id}/questions", "/api/v1/me/learning-runs");
+    let (status, page) =
+        call_with_capabilities(&f, "GET", &query, Value::Null, DIRECT_CHOICE_CAPS).await;
+    assert_eq!(status, 200, "{page}");
+    let options = page["items"][0]["meaning_choice"]["options"]
+        .as_array()
+        .unwrap();
+    assert_eq!(options.len(), 4);
+    assert!(options.iter().all(|o| {
+        o["option_id"]
+            .as_str()
+            .is_some_and(|id| Uuid::parse_str(id).is_ok())
+    }));
+    let replay = call_with_capabilities(&f, "POST", &path, request, DIRECT_CHOICE_CAPS).await;
+    assert_eq!(replay.1["id"], run["id"]);
+    assert_eq!(
+        call_with_capabilities(&f, "GET", &query, Value::Null, DIRECT_CHOICE_CAPS)
+            .await
+            .1,
+        page
+    );
+}
+
+#[sqlx::test]
+async fn direct_choice_first_batch_rechecks_withdrawals_before_opening(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let input = prepare_direct_choice(&f).await;
+    let (status, plan) = call_with_capabilities(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans",
+        input,
+        DIRECT_CHOICE_CAPS,
+    )
+    .await;
+    assert_eq!(status, 200, "{plan}");
+    let id: Uuid = plan["task"]["id"].as_str().unwrap().parse().unwrap();
+    wordlists_support::next::set_archived(&pool, f.entries[1], true).await;
+    let (status, problem) = call_with_capabilities(
+        &f,
+        "POST",
+        &format!("/api/v1/me/learning-plans/{id}/runs"),
+        learning_tasks_support::start_body(None),
+        DIRECT_CHOICE_CAPS,
+    )
+    .await;
+    assert_eq!(status, 409, "{problem}");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM learning_runs WHERE task_id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[sqlx::test]
+async fn direct_choice_first_batch_discards_the_draw_when_dictionary_evidence_changes(
+    pool: PgPool,
+) {
+    let f = fixture(&pool).await;
+    let input = prepare_direct_choice(&f).await;
+    let (status, plan) = call_with_capabilities(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans",
+        input,
+        DIRECT_CHOICE_CAPS,
+    )
+    .await;
+    assert_eq!(status, 200, "{plan}");
+    let id = plan["task"]["id"].as_str().unwrap();
+    // The publication is unchanged, so a publication-only check would miss this.
+    sqlx::query("UPDATE dictionary.entry_contents SET senses='[]' WHERE normalized_term='tomato'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, problem) = call_with_capabilities(
+        &f,
+        "POST",
+        &format!("/api/v1/me/learning-plans/{id}/runs"),
+        learning_tasks_support::start_body(None),
+        DIRECT_CHOICE_CAPS,
+    )
+    .await;
+    assert_eq!(status, 409, "{problem}");
+}
+
+#[sqlx::test]
 async fn direct_choice_creation_keeps_cached_distractors_locked_until_commit(pool: PgPool) {
     use std::time::Duration;
     let f = fixture(&pool).await;

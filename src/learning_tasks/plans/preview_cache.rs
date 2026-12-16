@@ -5,10 +5,10 @@ use crate::{
     auth::extract::AuthUser,
     error::AppError,
     learning_tasks::{
-        dto::LearningTaskType,
+        dto::{LearningContext, LearningTaskType},
         mastery,
         question::{Candidate, business_window},
-        repository::{Tx, learner, now, sources},
+        repository::{SourceAccess, Tx, learner, now, sources},
     },
 };
 use std::{
@@ -30,8 +30,15 @@ pub(super) struct Stamp {
 
 type Prepared = (LearningPlanPreview, Vec<Candidate>);
 
+struct Entry {
+    stamp: Stamp,
+    expires: Instant,
+    prepared: Prepared,
+    cycle: Option<Uuid>,
+}
+
 #[derive(Default)]
-pub(crate) struct PreviewCache(Mutex<VecDeque<(Stamp, Instant, Prepared)>>);
+pub(crate) struct PreviewCache(Mutex<VecDeque<Entry>>);
 
 impl PreviewCache {
     pub(super) fn store(
@@ -39,21 +46,23 @@ impl PreviewCache {
         stamp: Stamp,
         preview: &LearningPlanPreview,
         candidates: Vec<Candidate>,
+        cycle: Option<Uuid>,
     ) {
         // Bound memory by count and by size of each eligible list.
         if !preview.can_create || preview.entry_count > 50 || candidates.len() > 100 {
             return;
         }
         let mut entries = self.0.lock().expect("choice preview cache");
-        entries.retain(|(key, expires, _)| *key != stamp && *expires > Instant::now());
+        entries.retain(|entry| entry.stamp != stamp && entry.expires > Instant::now());
         if entries.len() >= 32 {
             entries.pop_front();
         }
-        entries.push_back((
+        entries.push_back(Entry {
             stamp,
-            Instant::now() + Duration::from_secs(60),
-            (preview.clone(), candidates),
-        ));
+            expires: Instant::now() + Duration::from_secs(60),
+            prepared: (preview.clone(), candidates),
+            cycle,
+        });
     }
 
     pub(super) async fn reuse(
@@ -62,21 +71,19 @@ impl PreviewCache {
         auth: &AuthUser,
         input: &PreviewLearningPlan,
         fingerprint: &str,
+        stamp: &Stamp,
     ) -> Result<Option<Prepared>, AppError> {
-        let Some(stamp) = stamp(tx, auth, input).await? else {
-            return Ok(None);
-        };
         let hit = self
             .0
             .lock()
             .expect("choice preview cache")
             .iter()
-            .find(|(key, expires, (preview, _))| {
-                *key == stamp
-                    && *expires > Instant::now()
-                    && preview.preview_fingerprint == fingerprint
+            .find(|entry| {
+                &entry.stamp == stamp
+                    && entry.expires > Instant::now()
+                    && entry.prepared.0.preview_fingerprint == fingerprint
             })
-            .map(|(_, _, prepared)| prepared.clone());
+            .map(|entry| entry.prepared.clone());
         let Some((mut preview, candidates)) = hit else {
             return Ok(None);
         };
@@ -88,12 +95,52 @@ impl PreviewCache {
             return Ok(None);
         }
         lock_choice_dependencies(tx, &candidates).await?;
-        if !unchanged(tx, &stamp).await? {
+        if !unchanged(tx, stamp).await? {
             return Ok(None);
         }
         preview.server_time = now(tx).await?;
         preview.business_day = business_window(preview.server_time).0;
         Ok(Some((preview, candidates)))
+    }
+
+    // A committed cycle, not a client-provided list ID, identifies the draw.
+    // The run transaction already holds the account, task, list and target locks.
+    pub(super) async fn first_batch(
+        &self,
+        tx: &mut Tx<'_>,
+        user: Uuid,
+        cycle: Uuid,
+        settings: &LearningContext,
+        access: &SourceAccess,
+    ) -> Result<Vec<Candidate>, AppError> {
+        if access.practice_run.is_some() || access.lists.len() != 1 {
+            return Ok(Vec::new());
+        }
+        let hit = self
+            .0
+            .lock()
+            .expect("choice preview cache")
+            .iter()
+            .find(|entry| {
+                entry.cycle == Some(cycle)
+                    && entry.stamp.user == user
+                    && entry.expires > Instant::now()
+                    && entry.stamp.level == settings.cefr_level
+                    && entry.stamp.accent == settings.english_variant
+                    && entry.prepared.1.iter().all(|c| {
+                        access.lists.get(&c.source_wordlist_id)
+                            == Some(&(entry.stamp.list_revision, None))
+                    })
+            })
+            .map(|entry| (entry.stamp.clone(), entry.prepared.1.clone()));
+        let Some((stamp, candidates)) = hit else {
+            return Ok(Vec::new());
+        };
+        lock_choice_dependencies(tx, &candidates).await?;
+        if !unchanged(tx, &stamp).await? {
+            return Ok(Vec::new());
+        }
+        Ok(candidates)
     }
 }
 

@@ -523,7 +523,7 @@ async fn preview_with_handwriting(
     };
     tx.commit().await.map_err(AppError::internal)?;
     if let (Some(cache), Some((stamp, candidates))) = (cache, prepared) {
-        cache.store(stamp, &p, candidates);
+        cache.store(stamp, &p, candidates, None);
     }
     Ok(p)
 }
@@ -641,9 +641,21 @@ async fn create_with_cache(
         tx.commit().await.map_err(AppError::internal)?;
         return detail(pool, auth, id).await;
     }
-    let cached = if let Some(cache) = cache.filter(|_| input.reuse_active) {
+    let cache = cache.filter(|_| input.reuse_active);
+    let stamp = if cache.is_some() {
+        preview_cache::stamp(&mut tx, auth, &configuration).await?
+    } else {
+        None
+    };
+    let cached = if let (Some(cache), Some(stamp)) = (cache, &stamp) {
         cache
-            .reuse(&mut tx, auth, &configuration, &input.preview_fingerprint)
+            .reuse(
+                &mut tx,
+                auth,
+                &configuration,
+                &input.preview_fingerprint,
+                stamp,
+            )
             .await?
     } else {
         None
@@ -747,7 +759,17 @@ async fn create_with_cache(
     if s.is_some_and(|s| s.start_date < end) {
         return Err(conflict("学习日已变化，请核对日期后重试"));
     }
+    let prepared = if let (Some(cache), Some(stamp)) = (cache, stamp)
+        && preview_cache::unchanged(&mut tx, &stamp).await?
+    {
+        Some((cache, stamp))
+    } else {
+        None
+    };
     tx.commit().await.map_err(AppError::internal)?;
+    if let Some((cache, stamp)) = prepared {
+        cache.store(stamp, &p, candidates, Some(cycle_id));
+    }
     detail(pool, auth, id).await
 }
 async fn ensure_cycle_sources(
