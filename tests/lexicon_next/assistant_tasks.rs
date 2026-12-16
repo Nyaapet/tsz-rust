@@ -623,42 +623,46 @@ async fn assistant_lost_response_cannot_switch_run_after_resave(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn assistant_unknown_run_cannot_be_replaced_even_if_draft_changes_and_returns(pool: PgPool) {
+async fn assistant_unknown_run_cannot_be_restarted_with_same_or_changed_draft(pool: PgPool) {
     let actor = admin(&pool, GRANTS).await;
     let mut state = AppState::for_test(pool);
     let (calls, server) = fake_agent(&mut state, FakeOutcome::UnknownGeneration).await;
     let entry = create(&state, actor).await;
     let id = start_job(&state, actor, &entry).await;
     assert!(run_once(&state).await.unwrap());
+    let retry_path = format!("/assistant-tasks/{id}/retry");
+    let (status, error) = task_request(
+        &state,
+        actor,
+        &entry,
+        &retry_path,
+        "POST",
+        json!({"request_id":Uuid::now_v7(),"base_revision":entry["revision"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "original draft: {error}");
+
     let original = entry["draft"].clone();
     let mut different = original.clone();
     different["headword"] = json!("color");
-    let changed = save_draft_for_retry(&state, actor, &entry, different).await;
-    let (status, error) = task_request(
-        &state,
-        actor,
-        &changed,
-        &format!("/assistant-tasks/{id}/retry"),
-        "POST",
-        json!({"request_id":Uuid::now_v7(),"base_revision":changed["revision"]}),
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::CONFLICT,
-        "unknown A must not be erased by B: {error}"
-    );
-    let restored = save_draft_for_retry(&state, actor, &changed, original).await;
-    let (status, error) = task_request(
-        &state,
-        actor,
-        &restored,
-        &format!("/assistant-tasks/{id}/retry"),
-        "POST",
-        json!({"request_id":Uuid::now_v7(),"base_revision":restored["revision"]}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    let mut current = entry;
+    for (scenario, draft) in [
+        ("resaved", original.clone()),
+        ("changed", different),
+        ("restored", original),
+    ] {
+        current = save_draft_for_retry(&state, actor, &current, draft).await;
+        let (status, error) = task_request(
+            &state,
+            actor,
+            &current,
+            &retry_path,
+            "POST",
+            json!({"request_id":Uuid::now_v7(),"base_revision":current["revision"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{scenario} draft: {error}");
+    }
     assert!(!run_once(&state).await.unwrap());
     assert_eq!(calls.lock().unwrap().len(), 1);
     server.abort();
@@ -741,49 +745,6 @@ async fn assistant_budget_exhaustion_preserves_run_and_refuses_retry(pool: PgPoo
     assert_eq!(requests.len(), 1);
     assert_eq!(json!(stored.0), requests[0]["scope"]["run_id"]);
     assert!(stored.1);
-    server.abort();
-}
-
-#[sqlx::test]
-async fn assistant_unknown_result_cannot_restart_same_paid_input(pool: PgPool) {
-    let actor = admin(&pool, GRANTS).await;
-    let mut state = AppState::for_test(pool);
-    let (calls, server) = fake_agent(&mut state, FakeOutcome::UnknownGeneration).await;
-    let entry = create(&state, actor).await;
-    let id = start_job(&state, actor, &entry).await;
-    assert!(run_once(&state).await.unwrap());
-    let (status, _) = task_request(
-        &state,
-        actor,
-        &entry,
-        &format!("/assistant-tasks/{id}/retry"),
-        "POST",
-        json!({"request_id":Uuid::now_v7(),"base_revision":entry["revision"]}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    let path = format!("/entries/{}", entry["id"].as_str().unwrap());
-    let (status, saved) = super::publications::full_call(
-        &state,
-        actor,
-        "PUT",
-        &path,
-        json!({"expected_revision":entry["revision"], "draft":entry["draft"]}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{saved}");
-    assert_ne!(entry["revision"], saved["revision"]);
-    let (status, error) = task_request(
-        &state,
-        actor,
-        &saved,
-        &format!("/assistant-tasks/{id}/retry"),
-        "POST",
-        json!({"request_id":Uuid::now_v7(),"base_revision":saved["revision"]}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{error}");
-    assert_eq!(calls.lock().unwrap().len(), 1);
     server.abort();
 }
 
