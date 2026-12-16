@@ -154,6 +154,7 @@ pub async fn preview(
             reuse_handwriting(&headers),
             has_capability(&headers, "practice-readiness-v1"),
             state.multiselect_review_enabled && state.vocabulary_agent.is_some(),
+            Some(&state.choice_preview_cache),
         )
         .await?,
         &headers,
@@ -182,7 +183,14 @@ pub async fn create(
     super::super::mastery::require(&headers, input.practice_mode.as_deref())?;
     super::super::handwriting::require_service(&state, input.question_type.as_deref())?;
     Ok(Json(present(
-        super::create(&state.pool, &auth, input, reuse_handwriting(&headers)).await?,
+        super::create_with_cache(
+            &state.pool,
+            &auth,
+            input,
+            reuse_handwriting(&headers),
+            Some(&state.choice_preview_cache),
+        )
+        .await?,
         &headers,
     )))
 }

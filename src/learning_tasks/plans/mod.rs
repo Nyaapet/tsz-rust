@@ -4,6 +4,7 @@
 pub mod dto;
 pub mod handler;
 pub(super) mod mixed_questions;
+pub(crate) mod preview_cache;
 mod queries;
 pub(crate) mod readiness;
 mod runs;
@@ -478,7 +479,7 @@ pub async fn preview(
     auth: &AuthUser,
     input: PreviewLearningPlan,
 ) -> Result<LearningPlanPreview, AppError> {
-    preview_with_handwriting(pool, auth, input, false, false, false).await
+    preview_with_handwriting(pool, auth, input, false, false, false, None).await
 }
 
 async fn preview_with_handwriting(
@@ -488,15 +489,21 @@ async fn preview_with_handwriting(
     allow_handwriting: bool,
     include_readiness: bool,
     prepare_multiselect_review: bool,
+    cache: Option<&preview_cache::PreviewCache>,
 ) -> Result<LearningPlanPreview, AppError> {
     validate(&input)?;
     let mut tx = begin(pool, auth, &input.wordlist_ids).await?;
-    let p = if let Some((prior, _)) =
+    let (p, prepared) = if let Some((prior, _)) =
         spelling_resume::preview(&mut tx, auth, &input, allow_handwriting).await?
     {
-        prior
+        (prior, None)
     } else {
-        preview_in(
+        let stamp = if cache.is_some() {
+            preview_cache::stamp(&mut tx, auth, &input).await?
+        } else {
+            None
+        };
+        let (p, candidates) = preview_in(
             &mut tx,
             auth,
             &input,
@@ -504,10 +511,20 @@ async fn preview_with_handwriting(
             include_readiness,
             prepare_multiselect_review,
         )
-        .await?
-        .0
+        .await?;
+        let prepared = if let Some(stamp) = stamp
+            && preview_cache::unchanged(&mut tx, &stamp).await?
+        {
+            Some((stamp, candidates))
+        } else {
+            None
+        };
+        (p, prepared)
     };
     tx.commit().await.map_err(AppError::internal)?;
+    if let (Some(cache), Some((stamp, candidates))) = (cache, prepared) {
+        cache.store(stamp, &p, candidates);
+    }
     Ok(p)
 }
 async fn write_cycle(
@@ -581,6 +598,16 @@ pub async fn create(
     input: CreateLearningPlan,
     reuse_handwriting: bool,
 ) -> Result<LearningPlan, AppError> {
+    create_with_cache(pool, auth, input, reuse_handwriting, None).await
+}
+
+async fn create_with_cache(
+    pool: &PgPool,
+    auth: &AuthUser,
+    input: CreateLearningPlan,
+    reuse_handwriting: bool,
+    cache: Option<&preview_cache::PreviewCache>,
+) -> Result<LearningPlan, AppError> {
     let h = hash(&input)?;
     let mut receipt = begin(pool, auth, &[]).await?;
     let prior = service::create_receipt(&mut receipt, auth, input.idempotency_key, &h).await?;
@@ -614,7 +641,17 @@ pub async fn create(
         tx.commit().await.map_err(AppError::internal)?;
         return detail(pool, auth, id).await;
     }
-    let (p, candidates) = preview_in(&mut tx, auth, &configuration, None, false, false).await?;
+    let cached = if let Some(cache) = cache.filter(|_| input.reuse_active) {
+        cache
+            .reuse(&mut tx, auth, &configuration, &input.preview_fingerprint)
+            .await?
+    } else {
+        None
+    };
+    let (p, candidates) = match cached {
+        Some(prepared) => prepared,
+        None => preview_in(&mut tx, auth, &configuration, None, false, false).await?,
+    };
     if p.preview_fingerprint != input.preview_fingerprint {
         return Err(conflict("题量、来源或学习设置已变化，请重新核对预览后创建"));
     }
