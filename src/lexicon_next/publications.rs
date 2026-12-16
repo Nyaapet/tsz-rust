@@ -77,6 +77,9 @@ fn for_reader(
     can_read_resources: bool,
     headers: &axum::http::HeaderMap,
 ) -> NextPublication {
+    if !super::supports_definition_associations(headers) {
+        super::definitions::hide_associations(&mut publication.snapshot.draft);
+    }
     if !super::supports_sense_group_subtitles(headers) {
         super::sense_groups::strip_subtitles(&mut publication.snapshot.draft);
     }
@@ -138,7 +141,7 @@ fn for_reader(
     publication
 }
 
-#[utoipa::path(get, path="/api/v1/admin/lexicon-next/entries/{id}/publication", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-sense-group-subtitles"=Option<String>,Header,description="v1 negotiates optional bilingual sense group subtitles. Omission hides them and preserves them by group ID on draft saves."),("x-tsz-next-dedicated-forms"=Option<String>,Header,description="v1 exposes bindings between dedicated form groups and senses."),("X-TSZ-Reading-Spelling-Speech"=Option<String>,Header,description="v1 exposes per-reading spelling audio settings"),("x-tsz-next-published-sentence-texts"=Option<String>,Header,description="v1 returns frozen plain text and translations for word readers without sentences.access. Full sentence resources always require sentences.access."),("x-tsz-next-component-usages"=Option<String>,Header,description="v1 includes phrase component word links by sense."),("x-tsz-next-form-questions"=Option<String>,Header,description="v1 exposes concrete form question eligibility"),("id"=Uuid, Path),("x-tsz-next-dialect-pairs"=Option<String>, Header, description="v1: only reciprocal currently published peers are navigable")), responses((status=200, body=NextPublicationState), (status=401), (status=403), (status=404)))]
+#[utoipa::path(get, path="/api/v1/admin/lexicon-next/entries/{id}/publication", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-definition-associations"=Option<String>,Header,description="v1 includes associations on English definitions. Requires x-tsz-next-definitions: v1. Omit associations to preserve links for an unchanged definition, or send [] to remove links."),("x-tsz-next-definitions"=Option<String>,Header,description="v1 enables negotiation of additional definition fields."),("x-tsz-next-sense-group-subtitles"=Option<String>,Header,description="v1 negotiates optional bilingual sense group subtitles. Omission hides them and preserves them by group ID on draft saves."),("x-tsz-next-dedicated-forms"=Option<String>,Header,description="v1 exposes bindings between dedicated form groups and senses."),("X-TSZ-Reading-Spelling-Speech"=Option<String>,Header,description="v1 exposes per-reading spelling audio settings"),("x-tsz-next-published-sentence-texts"=Option<String>,Header,description="v1 returns frozen plain text and translations for word readers without sentences.access. Full sentence resources always require sentences.access."),("x-tsz-next-component-usages"=Option<String>,Header,description="v1 includes phrase component word links by sense."),("x-tsz-next-form-questions"=Option<String>,Header,description="v1 exposes concrete form question eligibility"),("id"=Uuid, Path),("x-tsz-next-dialect-pairs"=Option<String>, Header, description="v1: only reciprocal currently published peers are navigable")), responses((status=200, body=NextPublicationState), (status=401), (status=403), (status=404)))]
 pub async fn read(
     State(state): State<AppState>,
     auth: AdminAuth,
@@ -544,6 +547,17 @@ async fn prepare(
     }
     let relation_targets = prepare_relation_targets(tx, &entry, &mut issues, &mut warnings).await?;
     issues.extend(super::components::publication_issues(tx, &mut entry).await?);
+    issues.extend(
+        super::definition_associations::check_targets(
+            tx,
+            entry.id,
+            entry.medium_locale.as_deref(),
+            &entry.kind,
+            &mut entry.draft,
+            super::definition_associations::Check::Publication,
+        )
+        .await?,
+    );
     let audio =
         form_audio_preparation::load(tx, id, base, entry.draft.form_editor.as_mut()).await?;
     let review = if review_items::required(state) {
@@ -1384,7 +1398,7 @@ pub(super) async fn preview_entry(
     }
 }
 
-#[utoipa::path(post, path="/api/v1/admin/lexicon-next/entries/{id}/publications", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-sense-group-subtitles"=Option<String>,Header,description="v1 negotiates optional bilingual sense group subtitles. Omission hides them and preserves them by group ID on draft saves."),("x-tsz-next-dedicated-forms"=Option<String>,Header,description="v1 exposes bindings between dedicated form groups and senses."),("X-TSZ-Reading-Spelling-Speech"=Option<String>,Header,description="v1 exposes per-reading spelling audio settings"),("x-tsz-next-published-sentence-texts"=Option<String>,Header,description="v1 includes frozen sentence texts on a restricted response, including idempotent replay."),("X-TSZ-Test-Run"=Option<String>, Header, description="专用测试管理员的独占批次"),("x-tsz-next-component-usages"=Option<String>,Header,description="v1 includes phrase component word links by sense."),("x-tsz-next-form-questions"=Option<String>,Header,description="v1 exposes concrete form question eligibility"),("id"=Uuid, Path)), request_body=NextPublishInput, responses((status=200, body=NextPublication), (status=401), (status=403), (status=404), (status=409), (status=422), (status=503)))]
+#[utoipa::path(post, path="/api/v1/admin/lexicon-next/entries/{id}/publications", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-definition-associations"=Option<String>,Header,description="v1 includes associations on English definitions. Requires x-tsz-next-definitions: v1. Omit associations to preserve links for an unchanged definition, or send [] to remove links."),("x-tsz-next-definitions"=Option<String>,Header,description="v1 enables negotiation of additional definition fields."),("x-tsz-next-sense-group-subtitles"=Option<String>,Header,description="v1 negotiates optional bilingual sense group subtitles. Omission hides them and preserves them by group ID on draft saves."),("x-tsz-next-dedicated-forms"=Option<String>,Header,description="v1 exposes bindings between dedicated form groups and senses."),("X-TSZ-Reading-Spelling-Speech"=Option<String>,Header,description="v1 exposes per-reading spelling audio settings"),("x-tsz-next-published-sentence-texts"=Option<String>,Header,description="v1 includes frozen sentence texts on a restricted response, including idempotent replay."),("X-TSZ-Test-Run"=Option<String>, Header, description="专用测试管理员的独占批次"),("x-tsz-next-component-usages"=Option<String>,Header,description="v1 includes phrase component word links by sense."),("x-tsz-next-form-questions"=Option<String>,Header,description="v1 exposes concrete form question eligibility"),("id"=Uuid, Path)), request_body=NextPublishInput, responses((status=200, body=NextPublication), (status=401), (status=403), (status=404), (status=409), (status=422), (status=503)))]
 pub async fn publish(
     State(state): State<AppState>,
     auth: AdminAuth,

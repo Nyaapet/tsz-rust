@@ -627,6 +627,12 @@ pub async fn command(
         input.action,
         NextListAction::Archive | NextListAction::Delete
     ) {
+        super::definition_associations::ensure_not_referenced(
+            &mut tx,
+            &entry_ids,
+            matches!(input.action, NextListAction::Delete),
+        )
+        .await?;
         super::components::ensure_target_not_referenced(
             &mut tx,
             crate::lexicon::dto::AssociationTargetSource::LexiconNext,
@@ -639,6 +645,7 @@ pub async fn command(
     if matches!(input.action, NextListAction::Restore) {
         // Check the final batch state so restoring a source and its target is order independent.
         super::components::ensure_restorable(&mut tx, &entry_ids).await?;
+        super::definition_associations::ensure_restorable(&mut tx, &entry_ids).await?;
         let unavailable: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lexicon_next.entries e JOIN LATERAL (SELECT snapshot FROM lexicon_next.publications WHERE entry_id=e.id ORDER BY lifecycle_revision DESC LIMIT 1) p ON true CROSS JOIN LATERAL jsonb_array_elements(p.snapshot->'relation_targets') r WHERE e.id=ANY($1) AND e.status='published' AND NOT EXISTS(SELECT 1 FROM lexicon_next.entries target WHERE target.id=(r->>'entry_id')::uuid AND target.status='published'))")
             .bind(&entry_ids).fetch_one(&mut *tx).await.map_err(AppError::internal)?;
         if unavailable {

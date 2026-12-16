@@ -55,6 +55,15 @@ pub struct NextDefinition {
     )]
     #[schema(nullable = false)]
     pub content: Option<crate::lexicon::dto::RichTextV3>,
+    /// English word and phrase links. Omit to preserve links on an unchanged definition.
+    /// Send an empty array to clear them. Ranges use Unicode scalar offsets in text.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::sentence_model::non_null_associations"
+    )]
+    #[schema(nullable = false, max_items = 100)]
+    pub associations: Option<Vec<super::sentence_model::NextSentenceAnnotation>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -449,6 +458,9 @@ pub struct NextCapabilities {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub definition_details: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub definition_associations: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub equivalent_metadata: Option<bool>,

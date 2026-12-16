@@ -79,6 +79,7 @@ fn representative_language_structures_preserve_core_identity_without_enabling_ca
                 id: Uuid::now_v7(),
                 part_of_speech: None,
                 definitions: vec![NextDefinition {
+                    associations: None,
                     level: None,
                     grammar_unbound: None,
                     content: None,
@@ -426,4 +427,103 @@ fn phrase_constituents_save_with_their_grammar_and_filter_by_pos() {
     let mut invalid = draft;
     invalid.senses[0].part_of_speech = Some("phrase_Invalid".into());
     assert!(language::validate("en", &invalid).is_err());
+}
+
+#[test]
+fn definition_associations_are_optional_non_null_and_round_trip_discontinuous_segments() {
+    let mut raw = json!({
+        "id":Uuid::now_v7(), "locale":"en", "text":"dress them up", "style":"definition",
+        "associations":[{
+            "id":Uuid::now_v7(), "source_dialect":"common",
+            "source_segments":[{"start":0,"end":5,"surface":"dress"},{"start":11,"end":13,"surface":"up"}],
+            "target":{"state":"pending","kind":"phrase","headword":"dress up"}
+        }]
+    });
+    let definition: NextDefinition = serde_json::from_value(raw.clone()).unwrap();
+    assert_eq!(serde_json::to_value(definition).unwrap(), raw);
+    raw["associations"] = json!(null);
+    assert!(serde_json::from_value::<NextDefinition>(raw.clone()).is_err());
+    raw.as_object_mut().unwrap().remove("associations");
+    let old: NextDefinition = serde_json::from_value(raw.clone()).unwrap();
+    assert_eq!(serde_json::to_value(old).unwrap(), raw);
+}
+
+#[test]
+fn definition_associations_validate_source_ranges_identity_and_dialect() {
+    let mut draft = definition_draft();
+    draft["senses"][0]["definitions"][0]["associations"] = json!([{
+        "id":Uuid::now_v7(), "source_dialect":"uk",
+        "source_segments":[{"start":2,"end":5,"surface":"job"}],
+        "target":{"state":"pending","kind":"word","headword":"job"}
+    }]);
+    let valid = |draft| {
+        language::validate("en", &serde_json::from_value::<NextDraft>(draft).unwrap()).is_ok()
+    };
+    for (locale, dialect) in [("en", "common"), ("en-GB", "uk"), ("en-US", "us")] {
+        let mut translated = draft.clone();
+        translated["senses"][0]["definitions"][0]["locale"] = json!(locale);
+        translated["senses"][0]["definitions"][0]["associations"][0]["source_dialect"] =
+            json!(dialect);
+        assert!(valid(translated));
+    }
+    let mut chinese = draft.clone();
+    let row = &mut chinese["senses"][0]["definitions"][0];
+    row.as_object_mut().unwrap().remove("content");
+    row["locale"] = json!("zh-Hans");
+    row["associations"][0]["source_dialect"] = json!("common");
+    assert!(!valid(chinese));
+    for (key, value) in [
+        ("source_dialect", json!("us")),
+        ("id", draft["senses"][0]["id"].clone()),
+        (
+            "source_segments",
+            json!([{"start":3,"end":5,"surface":"ob"}]),
+        ),
+        (
+            "source_segments",
+            json!([{"start":2,"end":5,"surface":"cat"}]),
+        ),
+        (
+            "source_segments",
+            json!([{"start":2,"end":99,"surface":"job"}]),
+        ),
+        (
+            "target",
+            json!({"state":"pending","kind":"word","headword":"cat"}),
+        ),
+        (
+            "target",
+            json!({"state":"pending","kind":"invalid","headword":"job"}),
+        ),
+        (
+            "target",
+            json!({"state":"entry_only","target_entry_id":Uuid::now_v7()}),
+        ),
+    ] {
+        let mut invalid = draft.clone();
+        invalid["senses"][0]["definitions"][0]["associations"][0][key] = value.clone();
+        assert!(!valid(invalid), "{key}={value}");
+    }
+    let mut many = draft.clone();
+    let row = &mut many["senses"][0]["definitions"][0];
+    row.as_object_mut().unwrap().remove("content");
+    row["text"] = json!(vec!["job"; 101].join(" "));
+    row["associations"] = json!(
+        (0..101)
+            .map(|index| json!({
+                "id":Uuid::now_v7(), "source_dialect":"uk",
+                "source_segments":[{"start":index*4,"end":index*4+3,"surface":"job"}],
+                "target":{"state":"pending","kind":"word","headword":"job"}
+            }))
+            .collect::<Vec<_>>()
+    );
+    assert!(!valid(many));
+    let mut overlap = draft.clone();
+    let mut second = overlap["senses"][0]["definitions"][0]["associations"][0].clone();
+    second["id"] = json!(Uuid::now_v7());
+    overlap["senses"][0]["definitions"][0]["associations"]
+        .as_array_mut()
+        .unwrap()
+        .push(second);
+    assert!(!valid(overlap));
 }

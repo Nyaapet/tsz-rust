@@ -1,8 +1,12 @@
 //! Negotiated per-definition details, stored in the immutable draft revision.
-use super::{language, model::*};
-use crate::{error::AppError, speech::locale::AccentGroup};
+use super::{language, model::*, sentence_model::NextSentenceAnnotation};
+use crate::{
+    error::{AppError, ErrorCode},
+    speech::locale::AccentGroup,
+};
 use sqlx::PgConnection;
 use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
 
 pub(super) fn has_details(draft: &NextDraft) -> bool {
     draft.senses.iter().flat_map(|s| &s.definitions).any(|d| {
@@ -14,12 +18,88 @@ pub(super) fn has_details(draft: &NextDraft) -> bool {
     })
 }
 
+pub(super) fn hide_associations(draft: &mut NextDraft) {
+    for d in draft.senses.iter_mut().flat_map(|s| &mut s.definitions) {
+        d.associations = None;
+    }
+}
+
 pub(super) fn strip(d: &mut NextDefinition) {
     d.level = None;
     d.grammar_unbound = None;
     d.content = None;
     d.voice_profile = None;
     d.audio_assets.clear();
+}
+
+// Compare stable ownership and ordered ranges, ignoring collection order and absent empty lists.
+fn links(draft: &NextDraft) -> HashMap<(Uuid, Uuid), &NextSentenceAnnotation> {
+    draft
+        .senses
+        .iter()
+        .flat_map(|s| &s.definitions)
+        .flat_map(|d| {
+            d.associations
+                .iter()
+                .flatten()
+                .map(move |link| ((d.id, link.id), link))
+        })
+        .collect()
+}
+
+// Older clients cannot distinguish moving a hidden link from deleting its source.
+pub(super) fn preserve_associations(
+    draft: &mut NextDraft,
+    previous: &NextDraft,
+    negotiated: bool,
+    access: &crate::admin::permissions::AdminAuthorization,
+    owner: Uuid,
+) -> Result<HashSet<Uuid>, AppError> {
+    let mut preserved = HashSet::new();
+    let mut linked: HashMap<_, _> = previous
+        .senses
+        .iter()
+        .flat_map(|s| &s.definitions)
+        .filter(|d| {
+            d.associations
+                .as_ref()
+                .is_some_and(|links| !links.is_empty())
+        })
+        .map(|d| (d.id, d))
+        .collect();
+    let conflict = || {
+        AppError::conflict(
+            ErrorCode::RevisionConflict,
+            None,
+            "英文释义已有词义关联，请刷新页面，确认或清除关联后再修改释义",
+        )
+    };
+    for d in draft.senses.iter_mut().flat_map(|s| &mut s.definitions) {
+        if let Some(saved) = linked.remove(&d.id)
+            && d.associations.is_none()
+        {
+            if d.locale != saved.locale || d.text != saved.text {
+                return Err(conflict());
+            }
+            d.associations = saved.associations.clone();
+            preserved.insert(d.id);
+        }
+    }
+    if !negotiated && !linked.is_empty() {
+        return Err(conflict());
+    }
+    if links(draft) != links(previous) {
+        access.require_owned_action("words.associate", owner)?;
+    } else if !access.has("words.associate") {
+        preserved.extend(
+            draft
+                .senses
+                .iter()
+                .flat_map(|s| &s.definitions)
+                .map(|d| d.id),
+        );
+    }
+    Ok(preserved)
 }
 
 pub(super) fn preserve(draft: &mut NextDraft, previous: &NextDraft) {

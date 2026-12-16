@@ -128,6 +128,7 @@ async fn ensure_no_external_references(
     entry_ids: &[Uuid],
     sentence_ids: &[Uuid],
 ) -> Result<(), AppError> {
+    super::definition_associations::ensure_not_referenced(conn, entry_ids, true).await?;
     super::components::ensure_target_not_referenced(
         conn,
         crate::lexicon::dto::AssociationTargetSource::LexiconNext,

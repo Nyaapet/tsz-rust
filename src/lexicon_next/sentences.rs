@@ -51,7 +51,7 @@ fn require_details(
     Ok(())
 }
 
-fn valid_source_segments(text: &str, associations: &[NextSentenceAnnotation]) -> bool {
+pub(super) fn valid_source_segments(text: &str, associations: &[NextSentenceAnnotation]) -> bool {
     if associations.len() > 100 {
         return false;
     }
