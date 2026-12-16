@@ -70,7 +70,7 @@ impl PreviewCache {
         tx: &mut Tx<'_>,
         auth: &AuthUser,
         input: &PreviewLearningPlan,
-        fingerprint: &str,
+        fingerprint: Option<&str>,
         stamp: &Stamp,
     ) -> Result<Option<Prepared>, AppError> {
         let hit = self
@@ -81,7 +81,7 @@ impl PreviewCache {
             .find(|entry| {
                 &entry.stamp == stamp
                     && entry.expires > Instant::now()
-                    && entry.prepared.0.preview_fingerprint == fingerprint
+                    && fingerprint.is_none_or(|value| entry.prepared.0.preview_fingerprint == value)
             })
             .map(|entry| entry.prepared.clone());
         let Some((mut preview, candidates)) = hit else {

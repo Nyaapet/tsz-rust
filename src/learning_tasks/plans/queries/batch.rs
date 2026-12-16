@@ -1,0 +1,156 @@
+//! Plans with the same wordlists share locks and metadata. Keep large question
+//! snapshots scoped to one plan, even on a page of fifty large cycles.
+use super::*;
+
+#[derive(sqlx::FromRow)]
+pub(super) struct PlanRow {
+    #[sqlx(flatten)]
+    pub task: LearningTask,
+    #[sqlx(flatten)]
+    pub meta: PlanMeta,
+}
+
+#[derive(sqlx::FromRow)]
+struct TaskCycle {
+    task_id: Uuid,
+    #[sqlx(flatten)]
+    cycle: CycleRow,
+}
+
+pub(super) async fn load(
+    pool: &PgPool,
+    auth: &AuthUser,
+    lists: &[Uuid],
+    ids: &[Uuid],
+) -> Result<Vec<LearningPlan>, AppError> {
+    let start = Instant::now();
+    let mut tx = begin_plan_read(pool, auth, lists).await?;
+    let begin_ms = start.elapsed().as_millis() as u64;
+    // Match spelling_resume::preview, which can lock overlapping tasks for
+    // update while both requests hold shared account locks.
+    let plans: Vec<PlanRow> = sqlx::query_as(
+        "SELECT id,name,task_type,wordlist_ids,daily_question_count,ends_at,state,revision,created_at,
+                NULLIF(question_type,'spelling_zh_to_en') AS question_type,
+                generation_policy,choice_policy,follow_along_mode,translation_mode,start_date,end_date
+         FROM learning_tasks WHERE user_id=$1 AND id=ANY($2) AND wordlist_ids=$3
+            AND private_practice.readable(user_id,wordlist_ids)
+         ORDER BY created_at DESC,id DESC FOR SHARE",
+    )
+    .bind(auth.subject)
+    .bind(ids)
+    .bind(lists)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(AppError::internal)?;
+    if plans.is_empty() {
+        return Ok(Vec::new());
+    }
+    let at = now(&mut tx).await?;
+    let day = business_window(at).0;
+    let cycle_tasks: Vec<_> = plans
+        .iter()
+        .filter(|plan| plan.meta.generation_policy != "legacy_v1")
+        .map(|plan| plan.task.id)
+        .collect();
+    let cycles: Vec<TaskCycle> = sqlx::query_as(
+        "SELECT c.* FROM unnest($1::uuid[]) AS t(id)
+         CROSS JOIN LATERAL (
+            SELECT * FROM learning_cycles WHERE task_id=t.id
+            ORDER BY cycle_number DESC LIMIT 1 FOR SHARE
+         ) c",
+    )
+    .bind(&cycle_tasks)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(AppError::internal)?;
+    if cycles.len() != cycle_tasks.len() {
+        return Err(AppError::internal(sqlx::Error::RowNotFound));
+    }
+    let mut cycles: HashMap<_, _> = cycles
+        .into_iter()
+        .map(|row| (row.task_id, row.cycle))
+        .collect();
+    let task_ids: Vec<_> = plans.iter().map(|p| p.task.id).collect();
+    let cycle_ids: Vec<_> = task_ids
+        .iter()
+        .map(|id| cycles.get(id).map(|c| c.id))
+        .collect();
+    let runs: Vec<RunRow> = sqlx::query_as(
+        "SELECT r.* FROM unnest($1::uuid[], $2::uuid[]) AS t(id,cycle_id)
+         CROSS JOIN LATERAL (
+             SELECT * FROM learning_runs r WHERE r.task_id=t.id AND r.user_id=$3
+                AND (t.cycle_id IS NULL OR r.cycle_id=t.cycle_id)
+                AND (r.task_type='longterm' OR r.business_day=$4)
+             ORDER BY r.started_at DESC,r.id DESC LIMIT 1 FOR SHARE
+         ) r",
+    )
+    .bind(&task_ids)
+    .bind(&cycle_ids)
+    .bind(auth.subject)
+    .bind(day)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(AppError::internal)?;
+    let mut runs: HashMap<_, _> = runs.into_iter().map(|r| (r.task_id, r)).collect();
+    let mastery_cycles: Vec<_> = plans
+        .iter()
+        .filter(|p| p.meta.generation_policy == mastery::MODE)
+        .map(|p| cycles[&p.task.id].id)
+        .collect();
+    let mut progress: HashMap<_, _> = mastery::progress(&mut tx, &mastery_cycles, day)
+        .await?
+        .into_iter()
+        .map(|row| (row.cycle_id, row))
+        .collect();
+    let metadata_ms = start.elapsed().as_millis() as u64 - begin_ms;
+    let mut items = Vec::with_capacity(plans.len());
+    for plan in plans {
+        let id = plan.task.id;
+        let cycle = cycles.remove(&id);
+        let mastery = cycle.as_ref().and_then(|c| progress.remove(&c.id));
+        items.push(plan_view(&mut tx, auth, plan, at, cycle, runs.remove(&id), mastery).await?);
+    }
+    // Recheck permissions after potentially slow source resolution, without
+    // carrying over any run-specific deletion grace to the source cards.
+    let cards = source_cards(&mut tx, auth, lists).await?;
+    learner(&mut tx, auth).await?;
+    tx.commit().await.map_err(AppError::internal)?;
+    for item in &mut items {
+        item.sources.clone_from(&cards);
+    }
+    tracing::info!(
+        event = "plan_views",
+        plans = items.len(),
+        begin_ms,
+        metadata_ms,
+        elapsed_ms = start.elapsed().as_millis() as u64
+    );
+    Ok(items)
+}
+
+async fn source_cards(
+    tx: &mut Tx<'_>,
+    auth: &AuthUser,
+    lists: &[Uuid],
+) -> Result<Vec<LearningPlanSource>, AppError> {
+    let access = sources_for_units(tx, auth, lists, &[]).await?;
+    let visible: Vec<_> = access.lists.keys().copied().collect();
+    sqlx::query_as(
+        "SELECT l.id,w.id IS NOT NULL AS available,w.name,w.state,
+            CASE WHEN w.id IS NOT NULL THEN COALESCE(u.display_name,a.display_name,'平台') END AS author_name,
+            CASE WHEN w.id IS NOT NULL THEN (SELECT count(*) FROM wordlist_items WHERE wordlist_id=w.id) END AS item_count,
+            (SELECT name FROM wordlist_library_nodes WHERE user_id=$3 AND wordlist_id=w.id
+             AND trashed_at IS NULL ORDER BY space LIMIT 1) AS personal_note
+         FROM unnest($1::uuid[]) WITH ORDINALITY l(id,pos)
+         LEFT JOIN wordlists w ON w.id=l.id AND w.id=ANY($2)
+         LEFT JOIN users u ON u.id=w.owner_user_id
+         LEFT JOIN admins a ON a.id=w.owner_admin_id
+         ORDER BY l.pos",
+    )
+    .bind(lists)
+    .bind(visible)
+    .bind(auth.subject)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::internal)
+}

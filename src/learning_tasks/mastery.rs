@@ -37,13 +37,41 @@ pub struct MasterySummary {
     #[schema(required = true)]
     pub next_review_day: Option<NaiveDate>,
 }
-pub async fn summary(
+#[derive(sqlx::FromRow)]
+pub(super) struct CycleProgress {
+    pub cycle_id: Uuid,
+    #[sqlx(flatten)]
+    pub summary: MasterySummary,
+    pub eligible: Vec<Uuid>,
+}
+
+// The plan card needs membership only. The extra historical-answer joins in
+// eligible_structured order ties when actually selecting a new batch.
+pub(super) async fn progress(
     tx: &mut Tx<'_>,
-    cycle: Uuid,
+    cycles: &[Uuid],
     day: NaiveDate,
-) -> Result<MasterySummary, AppError> {
-    sqlx::query_as("SELECT count(*) FILTER(WHERE covered_answer_id IS NULL) AS new_count,count(*) FILTER(WHERE covered_answer_id IS NOT NULL AND practice_success_days<2) AS learning_count,count(*) FILTER(WHERE practice_success_days=2) AS mastered_count,count(*) FILTER(WHERE practice_next_day<=$2 AND practice_last_day<$2) AS due_count,min(practice_next_day) FILTER(WHERE practice_next_day>$2) AS next_review_day FROM learning_cycle_units WHERE cycle_id=$1")
-        .bind(cycle).bind(day).fetch_one(&mut **tx).await.map_err(AppError::internal)
+) -> Result<Vec<CycleProgress>, AppError> {
+    if cycles.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as(
+        "SELECT c.cycle_id,
+            count(u.id) FILTER (WHERE covered_answer_id IS NULL) AS new_count,
+            count(*) FILTER (WHERE covered_answer_id IS NOT NULL AND practice_success_days<2) AS learning_count,
+            count(*) FILTER (WHERE practice_success_days=2) AS mastered_count,
+            count(*) FILTER (WHERE practice_next_day<=$2 AND practice_last_day<$2) AS due_count,
+            min(practice_next_day) FILTER (WHERE practice_next_day>$2) AS next_review_day,
+            COALESCE(array_agg(u.id) FILTER (WHERE u.id IS NOT NULL AND (covered_answer_id IS NULL OR
+                (practice_next_day<=$2 AND practice_last_day<$2))), '{}') AS eligible
+         FROM unnest($1::uuid[]) c(cycle_id)
+         LEFT JOIN learning_cycle_units u ON u.cycle_id=c.cycle_id GROUP BY c.cycle_id",
+    )
+    .bind(cycles)
+    .bind(day)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::internal)
 }
 pub async fn eligible(tx: &mut Tx<'_>, cycle: Uuid, day: NaiveDate) -> Result<Vec<Uuid>, AppError> {
     sqlx::query_scalar("SELECT id FROM learning_cycle_units WHERE cycle_id=$1 AND (covered_answer_id IS NULL OR (practice_next_day<=$2 AND practice_last_day<$2)) ORDER BY (covered_answer_id IS NULL),practice_next_day NULLS LAST,position")

@@ -331,13 +331,31 @@ pub async fn fingerprints(
     tx: &mut Tx<'_>,
     entries: &[Uuid],
     usage: crate::lexicon::published::LearningSourceUse,
+    loaded: &std::collections::HashMap<Uuid, crate::lexicon::published::CurrentPublication>,
 ) -> Result<HashSet<String>, AppError> {
     let mut result = HashSet::new();
-    for profile in ["BrE", "AmE"] {
-        for chunk in entries.chunks(64) {
+    // Target snapshots are already locked by source_access. Read only missing
+    // options, then project both dialects from the same publication versions.
+    for chunk in entries.chunks(64) {
+        let missing: Vec<_> = chunk
+            .iter()
+            .copied()
+            .filter(|id| !loaded.contains_key(id))
+            .collect();
+        let extra = if missing.is_empty() {
+            Default::default()
+        } else {
+            crate::lexicon::published::read_learning_in(tx, &missing).await?
+        };
+        for profile in ["BrE", "AmE"] {
+            let allowed = chunk
+                .iter()
+                .filter_map(|id| loaded.get(id).or_else(|| extra.get(id)))
+                .filter(|p| usage.accepts(p))
+                .collect();
             result.extend(
-                source::candidates_for(tx, chunk, "C2", profile, usage)
-                    .await?
+                source::project_documents(allowed, "C2", profile, &HashSet::new())?
+                    .regular
                     .into_iter()
                     .map(|c| c.content_fingerprint),
             );

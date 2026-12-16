@@ -722,6 +722,53 @@ async fn prepare_direct_choice(f: &Fixture) -> Value {
 }
 
 #[sqlx::test]
+async fn repeated_choice_preview_reuses_only_current_sources(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let input = json!({"question_type":"choice_en_to_zh","choice_policy":"strict_tiered_v1","practice_mode":"mastery_v1","task_type":"longterm","wordlist_ids":[f.list],"daily_question_count":null,"schedule":null});
+    let preview = || {
+        call_with_capabilities(
+            &f,
+            "POST",
+            "/api/v1/me/learning-plans/preview",
+            input.clone(),
+            DIRECT_CHOICE_CAPS,
+        )
+    };
+    let (status, first) = preview().await;
+    assert_eq!(status, 200, "{first}");
+    assert_eq!(first["eligible_count"], 1);
+    let mut locked = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE learning_source.next_choice_candidates IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *locked)
+        .await
+        .unwrap();
+    let repeated = tokio::time::timeout(std::time::Duration::from_secs(2), preview()).await;
+    locked.rollback().await.unwrap();
+    let (status, second) =
+        repeated.expect("a fresh preview should not repeat the candidate search");
+    assert_eq!(status, 200, "{second}");
+    assert_eq!(second["preview_fingerprint"], first["preview_fingerprint"]);
+    assert_eq!(second["eligible_count"], first["eligible_count"]);
+    let (status, diagnostics) = call_with_capabilities(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        input.clone(),
+        &format!("{DIRECT_CHOICE_CAPS},practice-readiness-v1"),
+    )
+    .await;
+    assert_eq!(status, 200, "{diagnostics}");
+    assert!(diagnostics["practice_readiness"].is_array());
+    let (status, plain) = preview().await;
+    assert_eq!(status, 200, "{plain}");
+    assert!(plain.get("practice_readiness").is_none());
+    wordlists_support::next::set_archived(&pool, f.entries[1], true).await;
+    let (status, changed) = preview().await;
+    assert_eq!(status, 200, "{changed}");
+    assert_ne!(changed["preview_fingerprint"], first["preview_fingerprint"]);
+}
+
+#[sqlx::test]
 async fn direct_choice_creation_reuses_preview_without_searching_distractors(pool: PgPool) {
     let f = fixture(&pool).await;
     let mut input = prepare_direct_choice(&f).await;
@@ -773,6 +820,8 @@ async fn direct_choice_first_batch_reuses_the_draw_and_freezes_four_options(pool
     )
     .await;
     assert_eq!(status, 200, "{plan}");
+    // A repeat preview between creation and start must preserve the cycle's draw.
+    prepare_direct_choice(&f).await;
     let path = format!(
         "/api/v1/me/learning-plans/{}/runs",
         plan["task"]["id"].as_str().unwrap()
@@ -2893,6 +2942,19 @@ async fn mastery_choice_confirmation_is_cross_day_and_snapshots_restore(pool: Pg
     assert_eq!(state.1["mastery"]["mastered_count"], 4);
     let interval:Option<i32>=sqlx::query_scalar("SELECT min(practice_next_day-practice_last_success_day) FROM learning_cycle_units WHERE cycle_id=$1").bind(Uuid::parse_str(p["current_cycle"]["id"].as_str().unwrap()).unwrap()).fetch_one(&pool).await.unwrap();
     assert_eq!(interval, Some(3));
+    // A mastered unit no longer counts towards remaining coverage, but can
+    // become due again and must still enable the plan's practice button.
+    sqlx::query("UPDATE learning_cycle_units SET practice_last_success_day=practice_last_success_day-3,
+                 practice_last_day=practice_last_day-3,practice_next_day=practice_next_day-3 WHERE cycle_id=$1")
+        .bind(Uuid::parse_str(p["current_cycle"]["id"].as_str().unwrap()).unwrap())
+        .execute(&pool).await.unwrap();
+    let (status, page) = call(&f, "GET", "/api/v1/me/learning-plans", Value::Null).await;
+    assert_eq!(status, 200, "{page}");
+    let card = &page["items"][0];
+    assert_eq!(card["mastery"]["due_count"], 4);
+    assert_eq!(card["current_cycle"]["remaining_count"], 0);
+    assert_eq!(card["today_available_count"], 4);
+    assert_eq!(card["can_start"], true);
     let err = sqlx::raw_sql(include_str!(
         "../migrations/20261030050000_mastery_practice.down.sql"
     ))

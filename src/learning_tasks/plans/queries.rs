@@ -1,6 +1,6 @@
 //! Plan views and source availability summaries, using the caller's transaction for cycle summaries.
 use super::{
-    CycleRow, Unit, dto::*, latest, meta, multi_select_batches, remaining_days, schedule,
+    CycleRow, PlanMeta, Unit, dto::*, meta, multi_select_batches, remaining_days, schedule,
     snapshot_structure, units,
 };
 use crate::{
@@ -11,13 +11,40 @@ use crate::{
 };
 use chrono::Duration;
 use sqlx::PgPool;
-use std::collections::HashSet;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 use uuid::Uuid;
 
 struct PendingCoverageUnit {
     id: Uuid,
     structure: Option<Uuid>,
     available: bool,
+}
+
+struct RunSources {
+    questions: Vec<QuestionRow>,
+    access: SourceAccess,
+}
+
+async fn run_sources(
+    tx: &mut Tx<'_>,
+    auth: &AuthUser,
+    lists: &[Uuid],
+    run: &RunRow,
+) -> Result<RunSources, AppError> {
+    let start = Instant::now();
+    let questions = questions(tx, run.id).await?;
+    let access = sources_for_questions(tx, auth, lists, run, &questions).await?;
+    if start.elapsed().as_millis() >= 100 {
+        tracing::info!(
+            event = "plan_run_sources",
+            questions = questions.len(),
+            elapsed_ms = start.elapsed().as_millis() as u64
+        );
+    }
+    Ok(RunSources { questions, access })
 }
 
 pub(super) async fn summarize(
@@ -28,152 +55,172 @@ pub(super) async fn summarize(
     rows: &[Unit],
     current: Option<&RunRow>,
 ) -> Result<LearningCycle, AppError> {
-    summarize_with_coverage(tx, auth, t, c, rows, current, None).await
-}
-
-async fn summarize_with_coverage(
-    tx: &mut Tx<'_>,
-    auth: &AuthUser,
-    t: &LearningTask,
-    c: &CycleRow,
-    rows: &[Unit],
-    current: Option<&RunRow>,
-    mut coverage: Option<&mut Vec<PendingCoverageUnit>>,
-) -> Result<LearningCycle, AppError> {
-    let refs: Vec<_> = rows.iter().map(|u| &u.question).collect();
-    let access = sources_for_units(tx, auth, &t.wordlist_ids, &refs).await?;
     let plan_meta = meta(tx, t.id).await?;
-    let mastery = plan_meta.generation_policy == mastery::MODE;
-    let replacements = super::replacement_options(tx, t, c, &plan_meta, rows, &access).await?;
-    let mut available = 0;
-    // Only an active, unexpired run may lend its deletion grace to its own units.
-    let time = now(tx).await?;
-    let grace = if let Some(r) = current.filter(|r| r.state == LearningRunState::Active) {
-        if r.expires_at.is_none_or(|e| e > time) {
-            let qs = questions(tx, r.id).await?;
-            let a = sources_for_questions(tx, auth, &t.wordlist_ids, r, &qs).await?;
-            Some((qs, a))
-        } else {
-            None
-        }
+    let view = CycleView::load(tx, auth, t, c, rows, &plan_meta).await?;
+    let current = if let Some(r) = current.filter(|r| r.state == LearningRunState::Active) {
+        Some((r, run_sources(tx, auth, &t.wordlist_ids, r).await?))
     } else {
         None
     };
-    for u in rows.iter().filter(|u| {
-        if mastery {
-            u.practice_success_days < 2
-        } else {
-            u.covered_answer_id.is_none()
+    let grace = current.as_ref().map(|(r, sources)| (*r, sources));
+    Ok(view.summarize(c, rows, grace, now(tx).await?, None))
+}
+
+struct CycleView {
+    mastery: bool,
+    access: SourceAccess,
+    replacements: HashMap<Uuid, Candidate>,
+}
+
+impl CycleView {
+    async fn load(
+        tx: &mut Tx<'_>,
+        auth: &AuthUser,
+        t: &LearningTask,
+        c: &CycleRow,
+        rows: &[Unit],
+        plan_meta: &PlanMeta,
+    ) -> Result<Self, AppError> {
+        let start = Instant::now();
+        let refs: Vec<_> = rows.iter().map(|u| &u.question).collect();
+        let access = sources_for_units(tx, auth, &t.wordlist_ids, &refs).await?;
+        let sources_ms = start.elapsed().as_millis() as u64;
+        let replacement_start = Instant::now();
+        let replacements = super::replacement_options(
+            tx,
+            t,
+            c,
+            plan_meta,
+            rows,
+            &access,
+            super::ReplacementUse::Availability,
+        )
+        .await?;
+        if start.elapsed().as_millis() >= 100 {
+            tracing::info!(
+                event = "plan_cycle_sources",
+                units = rows.len(),
+                sources_ms,
+                replacement_ms = replacement_start.elapsed().as_millis() as u64,
+                replacements = replacements.len()
+            );
         }
-    }) {
-        let id = u.question.id;
-        let replacement = replacements.get(&id);
-        let available_for_new_run = replacement.is_some() || access.can_practice(&u.question);
-        let can_practice = available_for_new_run
-            || grace.as_ref().is_some_and(|(qs, a)| {
-                qs.iter()
-                    .any(|q| q.cycle_unit_id == Some(id) && a.can_practice(q))
-            });
-        available += i64::from(can_practice);
-        if let Some(pending) = &mut coverage {
-            let structure = match replacement {
-                Some(candidate) => candidate
-                    .answer
-                    .multi_select
-                    .as_ref()
-                    .map(|m| m.structure_id),
-                None => snapshot_structure(&u.question.answer_snapshot),
-            };
-            pending.push(PendingCoverageUnit {
-                id,
-                structure,
-                available: available_for_new_run,
-            });
-        }
+        Ok(Self {
+            mastery: plan_meta.generation_policy == mastery::MODE,
+            access,
+            replacements,
+        })
     }
-    let covered = rows
-        .iter()
-        .filter(|u| {
-            if mastery {
+
+    fn summarize(
+        &self,
+        c: &CycleRow,
+        rows: &[Unit],
+        current: Option<(&RunRow, &RunSources)>,
+        time: chrono::DateTime<chrono::Utc>,
+        mut coverage: Option<&mut Vec<PendingCoverageUnit>>,
+    ) -> LearningCycle {
+        let mastery = self.mastery;
+        let mut available = 0;
+        // A still-active attempt can lend its grace only to its own frozen questions.
+        let grace = current.filter(|(run, _)| {
+            run.state == LearningRunState::Active
+                && run.expires_at.is_none_or(|expires| expires > time)
+        });
+        let mut covered = 0_i64;
+        for u in rows {
+            let complete = if mastery {
                 u.practice_success_days == 2
             } else {
                 u.covered_answer_id.is_some()
+            };
+            if complete {
+                covered += 1;
+                // Mastered units can still be due for another spaced review.
+                if !mastery || coverage.is_none() {
+                    continue;
+                }
             }
-        })
-        .count() as i64;
-    let remaining = i64::from(c.total_count) - covered;
-    Ok(LearningCycle {
-        id: c.id,
-        cycle_number: c.cycle_number,
-        state: c.state.clone(),
-        total_count: c.total_count,
-        covered_count: covered,
-        remaining_count: remaining,
-        available_remaining_count: available,
-        blocked_count: remaining - available,
-        earliest_day: c.earliest_day,
-        created_at: c.created_at,
-        completed_at: c.completed_at,
-    })
+            let id = u.question.id;
+            let replacement = self.replacements.get(&id);
+            let available_for_new_run =
+                replacement.is_some() || self.access.can_practice(&u.question);
+            let can_practice = available_for_new_run
+                || grace.is_some_and(|(_, run)| {
+                    run.questions
+                        .iter()
+                        .any(|q| q.cycle_unit_id == Some(id) && run.access.can_practice(q))
+                });
+            available += i64::from(!complete && can_practice);
+            if let Some(pending) = &mut coverage {
+                let structure = match replacement {
+                    Some(candidate) => candidate
+                        .answer
+                        .multi_select
+                        .as_ref()
+                        .map(|m| m.structure_id),
+                    None => snapshot_structure(&u.question.answer_snapshot),
+                };
+                pending.push(PendingCoverageUnit {
+                    id,
+                    structure,
+                    available: available_for_new_run,
+                });
+            }
+        }
+        let remaining = i64::from(c.total_count) - covered;
+        LearningCycle {
+            id: c.id,
+            cycle_number: c.cycle_number,
+            state: c.state.clone(),
+            total_count: c.total_count,
+            covered_count: covered,
+            remaining_count: remaining,
+            available_remaining_count: available,
+            blocked_count: remaining - available,
+            earliest_day: c.earliest_day,
+            created_at: c.created_at,
+            completed_at: c.completed_at,
+        }
+    }
 }
 
-async fn source_cards(
-    tx: &mut Tx<'_>,
-    auth: &AuthUser,
-    t: &LearningTask,
-) -> Result<Vec<LearningPlanSource>, AppError> {
-    let access = sources_for_units(tx, auth, &t.wordlist_ids, &[]).await?;
-    let mut cards = vec![];
-    for id in &t.wordlist_ids {
-        let visible = access.lists.contains_key(id);
-        let row: Option<(String, Option<String>, String, i64)> = if visible {
-            sqlx::query_as("SELECT w.name,COALESCE(u.display_name,a.display_name),w.state,(SELECT count(*) FROM wordlist_items WHERE wordlist_id=w.id) FROM wordlists w LEFT JOIN users u ON u.id=w.owner_user_id LEFT JOIN admins a ON a.id=w.owner_admin_id WHERE w.id=$1").bind(id).fetch_optional(&mut **tx).await.map_err(AppError::internal)?
-        } else {
-            None
-        };
-        let note: Option<String> = if visible {
-            sqlx::query_scalar("SELECT name FROM wordlist_library_nodes WHERE user_id=$1 AND wordlist_id=$2 AND trashed_at IS NULL ORDER BY space LIMIT 1").bind(auth.subject).bind(id).fetch_optional(&mut **tx).await.map_err(AppError::internal)?
-        } else {
-            None
-        };
-        cards.push(LearningPlanSource {
-            id: *id,
-            available: visible,
-            name: row.as_ref().map(|r| r.0.clone()),
-            personal_note: note,
-            author_name: row
-                .as_ref()
-                .and_then(|r| r.1.clone())
-                .or_else(|| visible.then(|| "平台".into())),
-            state: row.as_ref().map(|r| r.2.clone()),
-            item_count: row.map(|r| r.3),
-        });
-    }
-    Ok(cards)
-}
+mod batch;
 
 pub async fn detail(pool: &PgPool, auth: &AuthUser, id: Uuid) -> Result<LearningPlan, AppError> {
     let lists = task_lists(pool, auth, id).await?;
-    let mut tx = begin(pool, auth, &lists).await?;
-    let t = task(&mut tx, auth, id).await?;
-    let m = meta(&mut tx, id).await?;
-    let at = now(&mut tx).await?;
+    batch::load(pool, auth, &lists, &[id])
+        .await?
+        .pop()
+        .ok_or_else(|| AppError::not_found("任务不存在"))
+}
+
+async fn plan_view(
+    tx: &mut Tx<'_>,
+    auth: &AuthUser,
+    plan: batch::PlanRow,
+    at: chrono::DateTime<chrono::Utc>,
+    c: Option<CycleRow>,
+    rr: Option<RunRow>,
+    progress: Option<mastery::CycleProgress>,
+) -> Result<LearningPlan, AppError> {
+    let batch::PlanRow { task: t, meta: m } = plan;
     let (day, _, next_day_at) = business_window(at);
-    let c = if m.generation_policy != "legacy_v1" {
-        Some(latest(&mut tx, id).await?)
+    let cycle_data = if let Some(c) = &c {
+        let rows = units(tx, c.id).await?;
+        let view = CycleView::load(tx, auth, &t, c, &rows, &m).await?;
+        Some((c, rows, view))
     } else {
         None
     };
-    let run_id:Option<Uuid>=sqlx::query_scalar("SELECT id FROM learning_runs WHERE task_id=$1 AND ($2='longterm' OR business_day=$3) AND ($4::uuid IS NULL OR cycle_id=$4) ORDER BY started_at DESC,id DESC LIMIT 1").bind(id).bind(t.task_type).bind(day).bind(c.as_ref().map(|c|c.id)).fetch_optional(&mut *tx).await.map_err(AppError::internal)?;
-    let rr = if let Some(id) = run_id {
-        Some(run(&mut tx, auth, id).await?)
+    let run_data = if let Some(r) = &rr {
+        Some(run_sources(tx, auth, &t.wordlist_ids, r).await?)
     } else {
         None
     };
-    let current_run = if let Some(r) = rr.as_ref() {
-        let qs = questions(&mut tx, r.id).await?;
-        let a = sources_for_questions(&mut tx, auth, &lists, r, &qs).await?;
-        Some(run_view(&mut tx, r, &qs, &a).await?)
+    let current = rr.as_ref().zip(run_data.as_ref());
+    let current_run = if let Some((r, data)) = current {
+        Some(run_view(tx, r, &data.questions, &data.access).await?)
     } else {
         None
     };
@@ -181,20 +228,14 @@ pub async fn detail(pool: &PgPool, auth: &AuthUser, id: Uuid) -> Result<Learning
         && t.question_type.as_deref() == Some(crate::question_bank::learning::MULTI_SELECT)
         && m.generation_policy == "coverage_v1";
     let mut coverage = Vec::new();
-    let cycle = if let Some(c) = c.as_ref() {
-        let rows = units(&mut tx, c.id).await?;
-        Some(
-            summarize_with_coverage(
-                &mut tx,
-                auth,
-                &t,
-                c,
-                &rows,
-                rr.as_ref(),
-                grouped_daily.then_some(&mut coverage),
-            )
-            .await?,
-        )
+    let cycle = if let Some((c, rows, view)) = cycle_data {
+        Some(view.summarize(
+            c,
+            &rows,
+            current,
+            now(tx).await?,
+            (grouped_daily || progress.is_some()).then_some(&mut coverage),
+        ))
     } else {
         None
     };
@@ -204,31 +245,12 @@ pub async fn detail(pool: &PgPool, auth: &AuthUser, id: Uuid) -> Result<Learning
     let mut from = None;
     let mut risk = false;
     let mut reasons = vec![];
-    let mastery = if m.generation_policy == mastery::MODE {
-        Some(mastery::summary(&mut tx, c.as_ref().expect("mastery cycle").id, day).await?)
-    } else {
-        None
-    };
-    let (can_start, status) = if mastery.is_some() {
+    let (can_start, status) = if let Some(progress) = &progress {
         let c = c.as_ref().expect("mastery cycle");
-        let rows = units(&mut tx, c.id).await?;
-        let refs: Vec<_> = rows.iter().map(|u| &u.question).collect();
-        let access = sources_for_units(&mut tx, auth, &lists, &refs).await?;
-        let replacements = super::replacement_options(&mut tx, &t, c, &m, &rows, &access).await?;
-        let ids =
-            if t.question_type.as_deref() == Some(crate::question_bank::learning::MULTI_SELECT) {
-                mastery::eligible_structured(&mut tx, c.id, day).await?
-            } else {
-                mastery::eligible(&mut tx, c.id, day).await?
-            };
-        let available = ids
+        let ids: HashSet<_> = progress.eligible.iter().copied().collect();
+        let available = coverage
             .iter()
-            .filter(|id| {
-                rows.iter().any(|u| {
-                    u.question.id == **id
-                        && (replacements.contains_key(id) || access.can_practice(&u.question))
-                })
-            })
+            .filter(|unit| unit.available && ids.contains(&unit.id))
             .count() as i64;
         let active = current_run
             .as_ref()
@@ -286,13 +308,12 @@ pub async fn detail(pool: &PgPool, auth: &AuthUser, id: Uuid) -> Result<Learning
                 .as_ref()
                 .filter(|r| r.state == LearningRunState::Active)
             {
-                let qs = questions(&mut tx, r.id).await?;
-                let ans = answers(&mut tx, r.id).await?;
-                let row = rr.as_ref().expect("run row");
-                let access = sources_for_questions(&mut tx, auth, &lists, row, &qs).await?;
-                for q in qs
+                let data = run_data.as_ref().expect("active run sources");
+                let ans = answers(tx, r.id).await?;
+                for q in data
+                    .questions
                     .iter()
-                    .filter(|q| !ans.contains_key(&q.id) && access.can_practice(q))
+                    .filter(|q| !ans.contains_key(&q.id) && data.access.can_practice(q))
                 {
                     a += 1;
                     if grouped_daily {
@@ -395,6 +416,7 @@ pub async fn detail(pool: &PgPool, auth: &AuthUser, id: Uuid) -> Result<Learning
             },
         )
     };
+    let mastery = progress.map(|p| p.summary);
     let can_next =
         mastery.is_none() && open && cycle.as_ref().is_some_and(|c| c.state == "completed");
     let can_restart = mastery.is_none()
@@ -402,9 +424,6 @@ pub async fn detail(pool: &PgPool, auth: &AuthUser, id: Uuid) -> Result<Learning
         && cycle
             .as_ref()
             .is_some_and(|c| c.state == "active" && c.blocked_count > 0);
-    let cards = source_cards(&mut tx, auth, &t).await?;
-    learner(&mut tx, auth).await?;
-    tx.commit().await.map_err(AppError::internal)?;
     let kind = t.question_type.as_deref().unwrap_or("spelling_zh_to_en");
     let choice = crate::question_bank::learning::is_choice(Some(kind));
     let mixed = choice
@@ -443,7 +462,7 @@ pub async fn detail(pool: &PgPool, auth: &AuthUser, id: Uuid) -> Result<Learning
         task: t,
         mode: m.generation_policy.clone(),
         schedule: schedule(&m),
-        sources: cards,
+        sources: Vec::new(),
         current_cycle: cycle,
         current_run,
         today_available_count: a,
@@ -472,33 +491,75 @@ pub async fn list(
     (include_follow_along, include_translation): (bool, bool),
 ) -> Result<LearningPlanPage, AppError> {
     let (p, s) = page(&query)?;
-    let mut tx = begin(pool, auth, &[]).await?;
+    let started = Instant::now();
+    let mut tx = begin_plan_read(pool, auth, &[]).await?;
     let state = query.state.unwrap_or(LearningTaskState::Active);
-    let mut total: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM learning_tasks WHERE user_id=$1 AND state=$2 AND private_practice.readable(user_id,wordlist_ids) AND question_type <> ALL($3::text[]) AND ($4 OR generation_policy<>'mastery_v1') AND ($5 OR choice_policy IS DISTINCT FROM 'mixed_tiered_v1') AND ($6 OR follow_along_mode IS NULL) AND ($7 OR translation_mode IS NULL)")
-            .bind(auth.subject)
-            .bind(state)
-            .bind(unsupported_types)
-            .bind(include_mastery)
-            .bind(include_configured)
-            .bind(include_follow_along)
-            .bind(include_translation)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(AppError::internal)?;
-    let ids:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM learning_tasks WHERE user_id=$1 AND state=$2 AND private_practice.readable(user_id,wordlist_ids) AND question_type <> ALL($5::text[]) AND ($6 OR generation_policy<>'mastery_v1') AND ($7 OR choice_policy IS DISTINCT FROM 'mixed_tiered_v1') AND ($8 OR follow_along_mode IS NULL) AND ($9 OR translation_mode IS NULL) ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4").bind(auth.subject).bind(state).bind(i64::from(s)).bind(i64::from(p-1)*i64::from(s)).bind(unsupported_types).bind(include_mastery).bind(include_configured).bind(include_follow_along).bind(include_translation).fetch_all(&mut *tx).await.map_err(AppError::internal)?;
+    let mut total: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM learning_tasks
+         WHERE user_id=$1 AND state=$2 AND private_practice.readable(user_id,wordlist_ids)
+            AND question_type <> ALL($3::text[]) AND ($4 OR generation_policy<>'mastery_v1')
+            AND ($5 OR choice_policy IS DISTINCT FROM 'mixed_tiered_v1')
+            AND ($6 OR follow_along_mode IS NULL) AND ($7 OR translation_mode IS NULL)",
+    )
+    .bind(auth.subject)
+    .bind(state)
+    .bind(unsupported_types)
+    .bind(include_mastery)
+    .bind(include_configured)
+    .bind(include_follow_along)
+    .bind(include_translation)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(AppError::internal)?;
+    let page_rows: Vec<(Uuid, Vec<Uuid>)> = sqlx::query_as(
+        "SELECT id,wordlist_ids FROM learning_tasks
+         WHERE user_id=$1 AND state=$2 AND private_practice.readable(user_id,wordlist_ids)
+            AND question_type <> ALL($3::text[]) AND ($4 OR generation_policy<>'mastery_v1')
+            AND ($5 OR choice_policy IS DISTINCT FROM 'mixed_tiered_v1')
+            AND ($6 OR follow_along_mode IS NULL) AND ($7 OR translation_mode IS NULL)
+         ORDER BY created_at DESC,id DESC LIMIT $8 OFFSET $9",
+    )
+    .bind(auth.subject)
+    .bind(state)
+    .bind(unsupported_types)
+    .bind(include_mastery)
+    .bind(include_configured)
+    .bind(include_follow_along)
+    .bind(include_translation)
+    .bind(i64::from(s))
+    .bind(i64::from(p - 1) * i64::from(s))
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(AppError::internal)?;
     tx.commit().await.map_err(AppError::internal)?;
-    let mut items = vec![];
-    for id in ids {
-        // A grant may expire or be revoked between pagination and hydration.
-        match detail(pool, auth, id).await {
-            Ok(item) => items.push(item),
-            Err(error) if error.status_code() == axum::http::StatusCode::NOT_FOUND => {
-                total -= 1;
-            }
+    let pagination_ms = started.elapsed().as_millis() as u64;
+    // A private practice grant changes the transaction-local publication view.
+    // Only plans with the exact same ordered lists can share a transaction.
+    let mut groups = HashMap::<&[Uuid], Vec<Uuid>>::new();
+    for (id, lists) in &page_rows {
+        groups.entry(lists).or_default().push(*id);
+    }
+    let mut loaded = HashMap::new();
+    for (lists, ids) in &groups {
+        match batch::load(pool, auth, lists, ids).await {
+            Ok(plans) => loaded.extend(plans.into_iter().map(|plan| (plan.task.id, plan))),
+            // A grant may expire or be revoked after pagination.
+            Err(error) if error.status_code() == axum::http::StatusCode::NOT_FOUND => {}
             Err(error) => return Err(error),
         }
     }
+    let items: Vec<_> = page_rows
+        .iter()
+        .filter_map(|(id, _)| loaded.remove(id))
+        .collect();
+    total -= (page_rows.len() - items.len()) as i64;
+    tracing::info!(
+        event = "plan_list",
+        pagination_ms,
+        plans = items.len(),
+        groups = groups.len(),
+        elapsed_ms = started.elapsed().as_millis() as u64
+    );
     Ok(LearningPlanPage {
         items,
         pagination: page_meta(p, s, total),

@@ -305,7 +305,7 @@ pub struct LearningCycle {
     #[schema(required = true)]
     pub completed_at: Option<DateTime<Utc>>,
 }
-#[derive(Serialize, ToSchema)]
+#[derive(Clone, Serialize, ToSchema, sqlx::FromRow)]
 #[serde(deny_unknown_fields)]
 pub struct LearningPlanSource {
     pub id: Uuid,

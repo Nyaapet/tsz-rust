@@ -157,62 +157,11 @@ pub(super) async fn candidates_for_sources(
         question_type,
         Some(choice::MULTI_SELECT | choice::FORM_SPELLING)
     ) {
-        let sources = access.learning_sources(&context.english_variant)?;
         let multiple = question_type == Some(choice::MULTI_SELECT);
-        let spelling = !multiple || choice::multi_allows_spelling(policy);
-        let mut custom = Vec::new();
-        for source in &access.custom {
-            if let Some((revision, generation)) = access.lists.get(&source.wordlist_id)
-                && let Ok(candidate) = custom_candidate(source, *revision, *generation)
-            {
-                custom.push(candidate);
-            }
-        }
-        let mut result = structured::configured_pool(
-            tx,
-            &sources,
-            context,
-            &custom,
-            structured::PoolOptions {
-                spelling,
-                multiple,
-                prepare: extra.prepare_multiselect_review && access.practice_run.is_none(),
-                strict_private: access.practice_run.is_some()
-                    && policy == Some(choice::STRICT_POLICY)
-                    && multiple
-                    && extra.follow_along.is_none()
-                    && extra.translation.is_none(),
-            },
-        )
-        .await?;
-        if multiple && choice::multi_allows_single(policy) {
-            let singles = choice::build_pool(
-                tx,
-                &sources,
-                context,
-                true,
-                true,
-                Some(extra.prepare_multiselect_review),
-            )
-            .await?;
-            result.practice_supply.extend(singles.practice_supply);
-            let mut singles: std::collections::BTreeMap<_, _> = singles
-                .candidates
-                .into_iter()
-                .map(|c| (c.unit_key.clone(), c))
-                .collect();
-            for candidate in &mut result.candidates {
-                if let Some(single) = singles.remove(&candidate.unit_key)
-                    && candidate.answer.multi_select.is_none()
-                {
-                    candidate.answer.choice = single.answer.choice;
-                }
-            }
-            // A single choice can be viable even when independent spelling is ambiguous.
-            result.candidates.extend(singles.into_values());
-        }
+        let mut result =
+            structured_candidates(tx, access, context, multiple, policy, extra, |_| true).await?;
         result.exclusions.unavailable_entries = unavailable_entries;
-        if multiple && !spelling {
+        if multiple && !choice::multi_allows_spelling(policy) {
             strict_choice_preview(&mut result, access, context)?;
         }
         return Ok(result);
@@ -276,6 +225,72 @@ pub(super) async fn candidates_for_sources(
         .practice_supply
         .insert(Kind::Spelling, TypeSupply::counted(spelling_count));
     Ok(candidates)
+}
+
+pub(super) async fn structured_candidates(
+    tx: &mut Tx<'_>,
+    access: &SourceAccess,
+    context: &LearningContext,
+    multiple: bool,
+    policy: Option<&str>,
+    extra: super::plans::dto::ExtraQuestions,
+    need_singles: impl FnOnce(&[Candidate]) -> bool,
+) -> Result<CandidatePool, AppError> {
+    use crate::question_bank::learning as choice;
+    let sources = access.learning_sources(&context.english_variant)?;
+    let spelling = !multiple || choice::multi_allows_spelling(policy);
+    let mut custom = Vec::new();
+    for source in &access.custom {
+        if let Some((revision, generation)) = access.lists.get(&source.wordlist_id)
+            && let Ok(candidate) = custom_candidate(source, *revision, *generation)
+        {
+            custom.push(candidate);
+        }
+    }
+    let mut result = structured::configured_pool(
+        tx,
+        &sources,
+        context,
+        &custom,
+        structured::PoolOptions {
+            spelling,
+            multiple,
+            prepare: extra.prepare_multiselect_review && access.practice_run.is_none(),
+            strict_private: access.practice_run.is_some()
+                && policy == Some(choice::STRICT_POLICY)
+                && multiple
+                && extra.follow_along.is_none()
+                && extra.translation.is_none(),
+        },
+    )
+    .await?;
+    if multiple && choice::multi_allows_single(policy) && need_singles(&result.candidates) {
+        let singles = choice::build_pool(
+            tx,
+            &sources,
+            context,
+            true,
+            true,
+            Some(extra.prepare_multiselect_review),
+        )
+        .await?;
+        result.practice_supply.extend(singles.practice_supply);
+        let mut singles: std::collections::BTreeMap<_, _> = singles
+            .candidates
+            .into_iter()
+            .map(|c| (c.unit_key.clone(), c))
+            .collect();
+        for candidate in &mut result.candidates {
+            if let Some(single) = singles.remove(&candidate.unit_key)
+                && candidate.answer.multi_select.is_none()
+            {
+                candidate.answer.choice = single.answer.choice;
+            }
+        }
+        // A single choice can be viable even when independent spelling is ambiguous.
+        result.candidates.extend(singles.into_values());
+    }
+    Ok(result)
 }
 
 pub(super) fn strict_choice_preview(
