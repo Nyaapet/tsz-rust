@@ -4,6 +4,73 @@
 当前阶段：#415 已合并为 main `2f62a14`，代码树与已测的 `4ca0ee4` 相同；PR CI 10m34s，合并后 main CI 10m45s，均全绿。本轮在复用 worktree 的新分支 `codex/ci-admin-template-batch4` 上评估 admin 选择性模板克隆与题库调度。本文是 CI 优化的唯一主记录，复用
 [集成测试分片设计](integration-sharding.md)和[部署控制器说明](deployment-controller.md)，不另建发布体系。
 
+## 2026-12-16 PR CI 耗时优化方案
+
+方案基线为 `origin/main` 的 `03f062016febf89fa3942623a5b8e29fb3e39005`。12/10–12/16 的 38 次首次成功 PR CI 中位数为 16:25，P90 为 18:16。上一周分别为 13:13 和 16:11。近期 `lexicon-other`、`identity` 有 29 次在主要 job 中最后完成。`lexicon-other` 的测试执行中位数从 3:42 增至 7:45，编译从 3:02 增至 3:43。 [慢分片样本](https://github.com/Nyaapet/tsz-rust/actions/runs/49796993682/job/153419131272) · [周内长尾样本](https://github.com/Nyaapet/tsz-rust/actions/runs/49497330859)
+
+本轮目标是缩短代码 PR 的完整反馈时间，优先复用现有八个分片、libtest 和逐例执行审计。建议验收目标为 **P50 ≤ 15 分钟、P90 ≤ 17 分钟，runner 分钟中位数增幅 ≤ 10%**。15 分钟沿用现有诊断预算，P90 与 runner 分钟上限为本轮建议值。按 [实验与完成标准](#5-实验与完成标准)对照前后分布。
+
+### 第一批 · 排查并调整分片
+
+1. [ ] **固定对照和采样口径。** 从精确 run/attempt 读取 `ci-timings-*`、`integration-inventory-*` 内的 `target_timings` 和 `identity-phase-measurements`。记录每个 job 的排队、编译、执行、汇总及 runner 分钟，标记缓存状态、runner image 和 CPU。总耗时从 workflow 创建算到最后一个 job 完成，正常代码 PR 的成功耗时与失败、取消次数分别记录。SQLx 并发用例的累计阶段耗时只用于定位开销。
+2. [ ] **在八个分片内试一次完整 target 迁移。** 先评估把 `shared_sentences` 从 `lexicon-other` 移入 `lexicon-pagination`。前者的这个 target 在近期样本中执行 36–83 秒，接收分片近一周 P90 为 8:13。把新增编译和链接时间算入对照，再确定实际移动的 target。调度修改落在 `ops/ci_test_shards.py`，沿用 `targets_for()` 和 `verify_manifests()`。若完整 target 调整后 `lexicon_next` 仍主导长尾，再单独实验按测试模块拆分该 target。用前后清单验证新增和改名用例的归属，比较拆分带来的重复编译开销。 [分片执行样本](https://github.com/Nyaapet/tsz-rust/actions/runs/49791148725) · [长尾执行样本](https://github.com/Nyaapet/tsz-rust/actions/runs/49497330859)
+3. [ ] **验证正确性和整体收益。** 运行下列定向检查。在独占 PostgreSQL 16 / Redis 7 上执行受影响分片，使用完整 GitHub Actions 运行验证全部分片。等量比较相同业务源码、工具链、服务镜像和缓存状态下的基线与候选，交错各跑 3 次作为初筛。按 `(target, case, status)` 对照完整清单，所有用例恰好出现一次，既有 ignored 集合一致，缺失、重复或错误结果会使现有聚合 check 失败。进入候选交付的判据为整体 CI 中位数至少缩短 1 分钟、runner 分钟在上限内且门禁通过。3 次样本用于初筛，P90 用交付后至少 20 次可比的首次成功代码 PR 复测，并同时报告失败与取消。
+
+每侧的清单验证都在该次 workflow 测试的 Git checkout 内执行。将 `workflow_sha` 设为对应计时产物里的 `workflow_sha`，将 `report_dir` 设为完整报告目录。
+
+```bash
+python3 -m unittest ops/test_ci_test_modules.py ops/test_ci_test_shards.py ops/test_ci_workflow.py
+GITHUB_SHA="$workflow_sha" python3 ops/ci_test_shards.py verify "$report_dir"
+```
+
+如果改动让覆盖清单或门禁退化，撤回该调度变更。若分片调整通过正确性验证但整体收益不足，先用计时确认接棒的 job，再决定是否进入下一批。
+
+### 后续实验 · 依据第一批结果启动
+
+- [ ] **`identity` 接棒时，处理已测得的开销。** 用现有 `identity-phase-measurements` 判断主要成本来自建库、迁移、测试体还是编译。若普通业务用例重复迁移占主导，使用现有模板等价性和隔离检查，给已核实安全的用例扩充白名单。迁移、回退及显式要求空库的用例须各建新库。若测试体占主导，只优化最耗时的一处 fixture 或重复初始化，保留原有输入和断言。单独对照整条 CI 的收益。
+- [ ] **依赖下载仍处于关键路径时，再恢复缓存。** 评估由每次都执行的受信任 `main` 质量检查发布锁定依赖源码缓存，PR 分片只读恢复，沿用 `cargo fetch --locked` 和现有干净目录回退。分别比较命中、未命中和恢复时间。缓存载荷限定为 Cargo 依赖源码。 [缓存未命中样本](https://github.com/Nyaapet/tsz-rust/actions/runs/49796993682/job/153419131272)
+
+第一批通过目标后即可结束本轮。结果记录基线和候选的 run/attempt、墙钟、失败与取消、runner 分钟和完整性核对。
+
+### 5–6 分钟目标与测试精简
+
+对 37 次近期首次成功的代码 PR 重算阶段耗时。最快的完整 CI 为 10:20。每次运行按实际开跑时间保留各 job 的准备、编译和收尾，再把集成分片的执行测试步骤按 0 秒计算。最迟完成的分片或其他必需检查的中位数仍为 **7:59**，P90 为 **9:04**，此时还未计入分片后聚合。单独看 Quality、单元和文档测试、依赖审计，最迟完成的中位数也有 **6:20**，P90 为 **7:18**。这些值用于确定应优化哪些 job。 [同周期慢 PR 样本](https://github.com/Nyaapet/tsz-rust/actions/runs/49497330859)
+
+第一步合并同一 fixture 的重复用例。旧助手的 `/lexicon/assistant`、候选和流式接口仍列在路由和共享客户端契约中。保留实际的权限检查、过期输入、重复付费防护、并发写入、上游失败、无写入和历史兼容。能用同一份数据库和身份 fixture 验证的场景共用 setup。若后续删除已被其他测试覆盖的场景，在审查中列出删除的用例和对应的保留证据，再在候选上运行完整分片审计。
+
+首批将 8 条用例合并为 4 条，集中验证旧助手的并发保存提示、候选的权限和写入边界、新助手的未知调用结果与重复付费防护，以及工作台请求字段校验。独立 PostgreSQL 16 / Redis 7 中，旧助手定向测试 10 → 8 条均通过，测试执行 7.81 → 6.58 秒。新版定向测试 4 → 2 条均通过，测试执行 2.12 → 2.05 秒。两组都是本地单次对照。实际二进制清单仅有计划中的合并差异，ignored 集合一致。定向 Clippy、格式及 37 项 CI 分片和工作流检查通过。GitHub 整体耗时待候选 CI 验证。
+
+争取完整 CI 进入 6 分钟，需要同时压缩编译路径。优先在现有 runner 对 `Quality checks`、`Unit and doc tests`、`lexicon-handler-b` 分别做受信任的依赖编译缓存对照，从锁定依赖产物开始，记录恢复、校验、编译和链接的总耗时，并验证冷缓存可完整运行。当前组织的 GitHub API 返回 larger runner 不受支持，因此本方案以现有 runner 能力为基线。若缓存和重排后仍达不到目标，再评估构建一次后分发测试二进制的成本，同一产物须绑定精确 workflow SHA、编译参数和 SQLx 插桩方式。各分片的准备与编译、运行、最终聚合可分别按 **3:15、2:00、0:45** 做实验预算，Quality 和单元/文档检查须在最后 45 秒之前完成。用完整 PR CI 的前后分布判断能否把 P90 压到 6 分钟。
+
+### 合并到 tshb-test 可用的时间
+
+沿用[自动部署接入和回退说明](../features/backend-auto-deploy/README.md)。建议先以普通兼容发布的 **CD P90 ≤ 3 分钟**、**main CI P90 ≤ 8 分钟**为实验目标。端到端从 `main` CI 创建算到部署 `accepted`，单列排队、跳过、失败及含迁移发布。迁移样本单独记录隔离升级演练、迁移和回读的开销。
+
+12/15–12/16 抽查的 14 次成功上线中，制品传输中位数为 21 秒，P90 为 6:35。12/16 的 #604 从 `main` CI 启动到部署成功共 **26:11**。`main` CI 用 **11:28**，其中 release 编译 **10:10**。随后 CD 用 **14:41**，其中服务器拉取约 34.2 MB 的制品用 **11:23**，远端整段切换约 **20 秒**。同次 Actions runner 下载 ZIP 用 **3.4 秒**。 [main CI](https://github.com/Nyaapet/tsz-rust/actions/runs/49800183008) · [部署计时](https://github.com/Nyaapet/tsz-rust/actions/runs/49802275093/job/153437285070)
+
+1. [ ] **先解决公网传输长尾。** 私有部署仓库已有启用的 VPC workflow。只读核对时有 0 个已注册 runner，公开仓库也未设置 `TSHB_TEST_VPC_DEPLOY_REPO`。在与 `tshb-test` 同 VPC 的独立 Linux x64 主机准备私有 runner，按现有接入手册核验标签、只读下载、制品摘要和内网 SSH。先在 runner 上对照同一制品，记录排队、GitHub 下载、内网传输和总耗时。通过一次获授权的精确 main 上线验收，再切换自动入口。目标签收包括既有 SHA、制品摘要、回执、迁移前保护、切换、正式鉴权与业务回读及清理。首批分别记录普通发布和迁移发布结果，普通发布累积样本后复查 P90。回退走现有公网入口恢复流程。
+2. [ ] **并行缩短 release 构建。** 对同一 Jammy x86_64 构建做冷、暖对照，用 `cargo build --locked --release --timings` 拆依赖准备、应用 crate 和链接。近期抽查的 5 次，从 cargo 打印 `Compiling tsz-rust` 到构建结束约 5:47–7:34。如果依赖编译缓存可用，计入恢复和保存耗时，并与仓库目前约 9.06 GB 的缓存占用一起评估。应用 crate 仍占主导时，单独对照代码生成或链接方案，并核对精确 SHA、glibc ABI、release smoke 回执及代表性运行性能。以完整 main CI 的耗时决定是否保留改动。 [release 构建日志](https://github.com/Nyaapet/tsz-rust/actions/runs/49800183008/job/153429998961)
+
+同一制品离线比较，当前约 34.2 MB 的 ZIP，重新以 DEFLATE 9 压缩后约 33.6 MB，Zstandard 10 的二进制约 29.7 MB。解压后的二进制摘要均与原始制品一致。这轮优先验证传输路径，压缩格式留作单独实验。
+
+#### Web 与 Agent 的发布对照
+
+统计 12/10–12/16 首轮成功、能配对 main CI 与部署的工作流。Rust 采用已确认 `accepted` 的样本，Web 和 Agent 采用实际执行发布步骤的样本。各列为独立中位数。
+
+| 仓库 | 样本数 | main CI | 部署工作流 | main CI 启动到部署结束 |
+| --- | ---: | ---: | ---: | ---: |
+| Web | 55 | 2:45 | 2:03 | 4:48 |
+| Agent | 15 | 1:41 | 5:39 | 7:22 |
+| Rust | 37 | 10:35 | 3:09 | 13:47 |
+
+Web 的 55 次 main CI 都复用了同一代码树的 PR 测试结果。一次样本中，Turbo 在 lint 和 typecheck 各命中 7/8 个任务，Next standalone 制品构建与验证的样本中位数是 30 秒。发布时 runner 下载并验证 CI 包，再用服务器上已验收的版本作为 `rsync --checksum --copy-dest` 基底。示例中制品文件树有 52.6 MB，rsync 实际发送制品数据约 201 KB。Web 部署长尾主要出现在等后端 API 兼容的样本，其中一次等待约 24 分钟，实际上传约 5 秒。 [Web 构建样本](https://github.com/Nyaapet/tsz/actions/runs/49805074838/job/153446932489) · [增量上传样本](https://github.com/Nyaapet/tsz/actions/runs/49805614574/job/153448810178) · [等待 API 的样本](https://github.com/Nyaapet/tsz/actions/runs/49241205704/job/151487909054)
+
+Agent 的镜像构建与隔离冒烟位于部署工作流，样本中位数为 31 秒。Agent 和 Rust 当前都由测试服务器使用四个 HTTPS Range 请求从 GitHub 拉取完整制品。Agent 最近的镜像制品约 112 MB，一次部署工作流仍用 11:45。Agent 曾引入镜像仓库传输，后来恢复了 GitHub 归档交付。 [Agent 构建与发布](https://github.com/Nyaapet/tsz-agent/actions/runs/49512035263) · [Agent 长尾](https://github.com/Nyaapet/tsz-agent/actions/runs/49468842927) · [交付方式回退记录](https://github.com/Nyaapet/tsz-agent/pull/66)
+
+Rust 用三份已验证 release 制品完成两组相邻版本的本地 rsync 增量对照。相同二进制走现有 ZIP 约需 34.2 MB。以旧二进制作基底，`rsync --checksum --no-whole-file -z --stats` 的发送量为 20.9 MB 和 20.4 MB，降幅约 39% 和 40%，重建后二进制的 SHA-256 均匹配 CI 清单。 [基线 release](https://github.com/Nyaapet/tsz-rust/actions/runs/49793239813) · [候选一](https://github.com/Nyaapet/tsz-rust/actions/runs/49800183008) · [候选二](https://github.com/Nyaapet/tsz-rust/actions/runs/49807045819)
+
+可在现有公网路径上先验证增量传输。在隔离环境比较 SSH 增量与现有 HTTPS 整包的传输、校验和端到端时间，再安排获授权的真实对照。增量接收只写本次事务的暂存文件，基底须匹配已接受的旧制品，产出须匹配候选 CI 二进制完整 SHA-256。基底缺失或漂移时进入现有整包路径，测试摘要不符、传输中断、候选过期和暂存清理。以实际传输 P90 决定是否采用；本地字节降幅不用于推算公网耗时。
+
 ## 2026-11-14 第 4 批：选择性复用 admin 迁移初始状态
 
 固定基线为 main `2f62a14d0c8d6ec4d0ee99d498fc77321b963aba`。

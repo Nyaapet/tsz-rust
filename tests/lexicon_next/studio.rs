@@ -142,7 +142,7 @@ async fn document_limit_counts_decoded_utf8_bytes_and_preserves_json_verbatim(po
 }
 
 #[sqlx::test]
-async fn rejects_invalid_chat_before_contacting_agent(pool: PgPool) {
+async fn studio_rejects_invalid_chat_and_model_options_before_contacting_agent(pool: PgPool) {
     let actor = admin(&pool, EDIT).await;
     let state = AppState::for_test(pool);
     let ask = |body| call(&state, Some(actor), "POST", "/studio/chat", body);
@@ -191,13 +191,6 @@ async fn rejects_invalid_chat_before_contacting_agent(pool: PgPool) {
             "{field}"
         );
     }
-    assert_eq!(ask(question()).await.0, StatusCode::SERVICE_UNAVAILABLE);
-}
-
-#[sqlx::test]
-async fn studio_model_options_must_be_json_strings(pool: PgPool) {
-    let actor = admin(&pool, EDIT).await;
-    let state = AppState::for_test(pool);
     for path in ["/studio/chat", "/studio/estimate"] {
         for (field, value) in [
             ("model", json!({"deepseek-v4-pro":null})),
@@ -214,6 +207,7 @@ async fn studio_model_options_must_be_json_strings(pool: PgPool) {
             );
         }
     }
+    assert_eq!(ask(question()).await.0, StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[sqlx::test]
