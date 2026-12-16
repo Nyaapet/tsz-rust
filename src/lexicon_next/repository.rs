@@ -266,6 +266,7 @@ pub(super) struct SaveCapabilities {
     pub sense_group_subtitles: bool,
     pub equivalent_metadata: bool,
     pub definition_details: bool,
+    pub definition_associations: bool,
     pub sentences: bool,
 }
 
@@ -418,7 +419,23 @@ pub(super) async fn save_in_tx(
     if !capabilities.definition_details {
         super::definitions::preserve(draft, &previous.draft);
     }
+    let preserved = super::definitions::preserve_associations(
+        draft,
+        &previous.draft,
+        capabilities.definition_associations,
+        &access,
+        owner,
+    )?;
     super::definitions::validate(draft)?;
+    super::definition_associations::check_targets(
+        conn,
+        id,
+        previous.medium_locale.as_deref(),
+        &previous.kind,
+        draft,
+        super::definition_associations::Check::Draft(&preserved),
+    )
+    .await?;
     let can_read_sentences = access.has("sentences.access");
     super::sentences::preserve(
         draft,

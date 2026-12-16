@@ -3,6 +3,9 @@ use super::*;
 #[path = "publication_sentence_requirements.rs"]
 mod sentence_requirements;
 
+#[path = "definition_associations.rs"]
+mod definition_associations;
+
 pub(super) async fn fixture(state: &AppState, pool: &PgPool, actor: Uuid) -> (String, Value) {
     let entry = create(state, actor).await;
     let path = format!("/entries/{}", entry["id"].as_str().unwrap());
@@ -68,6 +71,9 @@ pub(super) async fn full_call(
         "levels",
     ] {
         req = req.header(format!("x-tsz-next-{header}"), "v1");
+    }
+    if path.ends_with("?definition-associations") {
+        req = req.header("x-tsz-next-definition-associations", "v1");
     }
     if !path.ends_with("?legacy-subtitles") {
         req = req.header("x-tsz-next-sense-group-subtitles", "v1");

@@ -35,6 +35,7 @@ pub fn capabilities() -> NextCapabilities {
         dialect_pairs: None,
         sentence_details: None,
         definition_details: None,
+        definition_associations: None,
         sentences: None,
         equivalent_metadata: None,
         equivalent_suggestions: None,
@@ -210,6 +211,7 @@ pub fn validate(language: &str, draft: &NextDraft) -> Result<(), AppError> {
                 return Err(unavailable());
             }
             validate_text(&definition.text, 5000, true)?;
+            super::definition_associations::validate_source(definition, &mut ids)?;
         }
         for equivalent in &sense.equivalents {
             identity(&mut ids, equivalent.id)?;

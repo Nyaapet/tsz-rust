@@ -308,6 +308,7 @@ pub async fn copy_draft(
             sense_group_subtitles: true,
             equivalent_metadata: true,
             definition_details: true,
+            definition_associations: true,
             sentences: true,
         },
         assistant: None,

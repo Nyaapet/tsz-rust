@@ -85,7 +85,7 @@ pub struct NextSentenceTranslation {
     pub metadata: Option<NextSentenceTranslationMetadata>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum NextSentenceTarget {
     Linked {
@@ -115,7 +115,7 @@ pub enum NextSentenceTarget {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NextSentenceAnnotation {
     pub id: Uuid,
@@ -261,7 +261,7 @@ pub struct NextSentenceDraftChange {
     pub variant: NextSentenceVariant,
 }
 
-fn non_null_associations<'de, D: serde::Deserializer<'de>>(
+pub(super) fn non_null_associations<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Vec<NextSentenceAnnotation>>, D::Error> {
     Vec::<NextSentenceAnnotation>::deserialize(deserializer).map(Some)

@@ -30,9 +30,21 @@ pub struct NextEntryMatches {
 
 // Look up matching forms by normalized spelling first. IN keeps one entry when several
 // locales match. The fallback uses the headword only for entries without current forms.
-fn filter(sql: &mut QueryBuilder<Postgres>, surface: &str, language: &str, medium: Option<&str>) {
+fn filter(
+    sql: &mut QueryBuilder<Postgres>,
+    surface: &str,
+    language: &str,
+    medium: Option<&str>,
+    kind: Option<&NextEntryKind>,
+) {
     sql.push(" WHERE NOT EXISTS(SELECT FROM private_practice.copies managed WHERE managed.entry_id=e.id) AND e.status<>'archived' AND e.target_language=")
         .push_bind(language);
+    if let Some(kind) = kind {
+        sql.push(" AND e.kind=").push_bind(match kind {
+            NextEntryKind::Word => "word",
+            NextEntryKind::Phrase => "phrase",
+        });
+    }
     if let Some(locale) = medium {
         sql.push(" AND e.medium_locale=").push_bind(locale);
     }
@@ -66,7 +78,7 @@ pub async fn find(
     input: NextEntryMatchInput,
     include_annotation_rule: bool,
     annotation_kind: Option<NextEntryKind>,
-    component_words: bool,
+    match_kind: Option<NextEntryKind>,
 ) -> Result<NextEntryMatches, AppError> {
     language::require_language(&input.target_language)?;
     if let Some(locale) = &input.medium_locale {
@@ -89,10 +101,8 @@ pub async fn find(
         &surface.key,
         &input.target_language,
         input.medium_locale.as_deref(),
+        match_kind.as_ref(),
     );
-    if component_words {
-        count.push(" AND e.kind='word'");
-    }
     let total = count
         .build_query_scalar()
         .fetch_one(&mut *tx)
@@ -106,10 +116,8 @@ pub async fn find(
         &surface.key,
         &input.target_language,
         input.medium_locale.as_deref(),
+        match_kind.as_ref(),
     );
-    if component_words {
-        rows.push(" AND e.kind='word'");
-    }
     rows.push(" ORDER BY e.updated_at DESC,e.id DESC LIMIT ")
         .push_bind(i64::from(size))
         .push(" OFFSET ")

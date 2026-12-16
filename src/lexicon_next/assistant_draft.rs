@@ -217,6 +217,7 @@ fn definition(sense: &mut NextSense, locale: &str, value: &str) {
         return;
     }
     sense.definitions.push(NextDefinition {
+        associations: None,
         id: Uuid::now_v7(),
         locale: locale.into(),
         text: value.trim().into(),

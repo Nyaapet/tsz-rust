@@ -1089,6 +1089,7 @@ async fn work(state: &AppState, job: &Claim) -> Result<(), AppError> {
                         sense_group_subtitles: true,
                         equivalent_metadata: true,
                         definition_details: true,
+                        definition_associations: true,
                     },
                 },
             )
