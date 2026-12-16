@@ -234,7 +234,7 @@ fn input(entry: Uuid) -> Value {
 }
 
 #[sqlx::test]
-async fn assistant_queries_both_sources_and_rules_without_changing_business_data(pool: PgPool) {
+async fn assistant_reads_sources_without_writing_and_reports_concurrent_saves(pool: PgPool) {
     let (state, bearer, entry, stub, server) = setup(pool.clone()).await;
     let before: Value = sqlx::query_scalar("SELECT to_jsonb(e) FROM lexicon.entries e WHERE id=$1")
         .bind(entry)
@@ -277,8 +277,7 @@ async fn assistant_queries_both_sources_and_rules_without_changing_business_data
             .iter()
             .any(|source| source["entry_id"] == entry.to_string())
     );
-    let inputs = stub.inputs.lock().await;
-    let transmitted = inputs.last().unwrap().to_string();
+    let transmitted = stub.inputs.lock().await.last().unwrap().to_string();
     assert!(transmitted.contains("financial institution"));
     assert!(transmitted.contains("land beside a river"));
     assert!(transmitted.contains("未保存"));
@@ -290,6 +289,25 @@ async fn assistant_queries_both_sources_and_rules_without_changing_business_data
         .await
         .unwrap();
     assert_eq!(before, after);
+
+    *stub.bump.lock().await = Some(entry);
+    stub.replies
+        .lock()
+        .await
+        .push_back(reply("建议补充河岸词义。", json!([])));
+    let (status, result) = call(
+        &state,
+        Method::POST,
+        &format!("{ROOT}/assistant"),
+        &bearer,
+        None,
+        Some(input(entry)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let answer = result["answer"].as_str().unwrap();
+    assert!(answer.starts_with("建议补充河岸词义。"));
+    assert!(answer.contains("回答期间词条已保存过"));
     server.abort();
 }
 
@@ -398,7 +416,7 @@ fn candidate_reply() -> Value {
     json!({"pos":[{"pos":"noun","forms":[{"form_type":"base","is_regular":true,"uk":{"spelling":"bank","dict_phonetic":"/bæŋk/"},"us":{"spelling":"bank","dict_phonetic":"/bæŋk/"}}]}],"notes":["待核查"],"model":"fixture-model","input_tokens":50,"output_tokens":100})
 }
 #[sqlx::test]
-async fn candidate_generation_is_typed_and_does_not_save(pool: PgPool) {
+async fn candidates_validate_access_catalog_and_output_without_saving(pool: PgPool) {
     let (state, bearer, entry, stub, server) = setup(pool.clone()).await;
     let before: Value = sqlx::query_scalar(
         "SELECT to_jsonb(p) FROM lexicon.entry_editor_projection p WHERE entry_id=$1",
@@ -407,46 +425,9 @@ async fn candidate_generation_is_typed_and_does_not_save(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    stub.replies.lock().await.push_back(candidate_reply());
-    let input = candidate_input(&state, entry).await;
-    let (status, body) = call(
-        &state,
-        Method::POST,
-        &format!("{ROOT}/assistant/form-candidates"),
-        &bearer,
-        None,
-        Some(input.clone()),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["context_id"], input["context_id"]);
-    assert_eq!(body["requires_human_review"], true);
-    assert_eq!(body["pos"][0]["forms"][0]["uk"]["dict_phonetic"], "/bæŋk/");
-    let after: Value = sqlx::query_scalar(
-        "SELECT to_jsonb(p) FROM lexicon.entry_editor_projection p WHERE entry_id=$1",
-    )
-    .bind(entry)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(before, after);
-    let sent = stub.inputs.lock().await;
-    assert_eq!(sent[0]["headword"], "bank");
-    assert!(
-        sent[0]["catalog"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|row| row["pos"].as_str().is_some())
-    );
-    server.abort();
-}
-#[sqlx::test]
-async fn candidates_reject_nonowner_stale_catalog_and_invalid_model_output(pool: PgPool) {
-    let (state, bearer, entry, stub, server) = setup(pool.clone()).await;
     let actor = seed_admin_with_role(&pool, AdminRole::Admin).await;
     let ordinary = token(&state, actor);
-    let input = candidate_input(&state, entry).await;
+    let mut input = candidate_input(&state, entry).await;
     assert_eq!(
         call(
             &state,
@@ -486,13 +467,47 @@ async fn candidates_reject_nonowner_stale_catalog_and_invalid_model_output(pool:
             &format!("{ROOT}/assistant/form-candidates"),
             &bearer,
             None,
-            Some(input)
+            Some(input.clone())
         )
         .await
         .0,
         StatusCode::SERVICE_UNAVAILABLE
     );
     assert_eq!(stub.inputs.lock().await.len(), 1);
+
+    input["context_id"] = json!(Uuid::now_v7());
+    stub.replies.lock().await.push_back(candidate_reply());
+    let (status, body) = call(
+        &state,
+        Method::POST,
+        &format!("{ROOT}/assistant/form-candidates"),
+        &bearer,
+        None,
+        Some(input.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["context_id"], input["context_id"]);
+    assert_eq!(body["requires_human_review"], true);
+    assert_eq!(body["pos"][0]["forms"][0]["uk"]["dict_phonetic"], "/bæŋk/");
+    let after: Value = sqlx::query_scalar(
+        "SELECT to_jsonb(p) FROM lexicon.entry_editor_projection p WHERE entry_id=$1",
+    )
+    .bind(entry)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(before, after);
+    let sent = stub.inputs.lock().await;
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["headword"], "bank");
+    assert!(
+        sent[1]["catalog"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["pos"].as_str().is_some())
+    );
     server.abort();
 }
 
@@ -629,30 +644,6 @@ async fn prepared_materials_validate_the_unsaved_draft_without_tool_rounds(pool:
             .iter()
             .any(|source| source["kind"] == "filling_rules")
     );
-    server.abort();
-}
-
-#[sqlx::test]
-async fn save_during_answer_delivers_with_notice_instead_of_conflict(pool: PgPool) {
-    let (state, bearer, entry, stub, server) = setup(pool).await;
-    *stub.bump.lock().await = Some(entry);
-    stub.replies
-        .lock()
-        .await
-        .push_back(reply("建议补充河岸词义。", json!([])));
-    let (status, result) = call(
-        &state,
-        Method::POST,
-        &format!("{ROOT}/assistant"),
-        &bearer,
-        None,
-        Some(input(entry)),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{result}");
-    let answer = result["answer"].as_str().unwrap();
-    assert!(answer.starts_with("建议补充河岸词义。"));
-    assert!(answer.contains("回答期间词条已保存过"));
     server.abort();
 }
 
