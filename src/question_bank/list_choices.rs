@@ -1249,8 +1249,8 @@ impl Pool {
             }
         }
         // Do not stop at the first ID window merely because a set fits.
-        // Probe one further page for a missing peer. Keep the original
-        // draw if the next window cannot improve the feasible coverage.
+        // Probe one further page for a missing peer. A safe set can
+        // improve the number of wordlist entries or its peer coverage.
         // Only a strong hint warrants exhausting the original page budget.
         if let Ok(mut current) = draw {
             if current.needed > 0 && (current.strong_length_hint || current.seek_contrast) {
@@ -1267,7 +1267,9 @@ impl Pool {
                     if let Ok(new) = self.select(t.key, &positive, reverse, seed, true, &plain)
                         && new.needed <= current.needed
                         && !new.strong_length_hint
-                        && (current.strong_length_hint || new.coverage > current.coverage)
+                        && (current.strong_length_hint
+                            || new.needed < current.needed
+                            || new.coverage > current.coverage)
                     {
                         current = new;
                     }

@@ -611,6 +611,54 @@ async fn verified_recall_can_reach_a_publication_past_the_first_page(pool: PgPoo
 }
 
 #[sqlx::test]
+async fn later_choice_page_can_keep_more_compatible_wordlist_entries(pool: PgPool) {
+    let (f, _, ids, mut body) = example(&pool).await;
+    for &entry in &f.entries[2..] {
+        wordlists_support::next::set_archived(&pool, entry, true).await;
+    }
+    for (word, label, gloss) in [
+        ("pear", "梨", "a tapering orchard crop"),
+        ("lime", "酸橙", "a tart tropical citrus"),
+    ] {
+        published_entry_in(&f.state, word, &[label], None, |_| {}).await;
+        // These fixture readings each conflict with the local banana, but
+        // are compatible with one another and with the local apple.
+        sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator)
+            SELECT id,$1,$1,'noun',$2,'owned-fixture' FROM dictionary.datasets WHERE status='active'")
+            .bind(word)
+            .bind(json!([{"glosses":[gloss],"hypernyms":[{"word":"banana"}],"translations":[{"code":"zh","word":label}]}]))
+            .execute(&pool).await.unwrap();
+    }
+    for i in 0..62 {
+        published_entry_in(&f.state, &format!("sample{i}"), &["无证据"], None, |_| {}).await;
+    }
+    published_entry_in(&f.state, "plum", &["李子"], None, |_| {}).await;
+    sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator)
+        SELECT id,'plum','plum','noun',$1,'owned-fixture' FROM dictionary.datasets WHERE status='active'")
+        .bind(json!([{"glosses":["a small drupe"],"translations":[{"code":"zh","word":"李子"}]}]))
+        .execute(&pool).await.unwrap();
+    body["items"][0]["meaning_selection"]["definition_ids"] = json!([ids[0]]);
+    let list = structured_request(&f, "POST", "/api/v1/me/wordlists", body).await;
+    let (_, page) = practice(&f, &list["id"], "choice_zh_to_en").await;
+    let question = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["prompt"]["definition"] == "银行")
+        .expect("the selected reading must be issued");
+    let spellings: std::collections::HashSet<_> = question["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|option| option["spelling"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        spellings,
+        std::collections::HashSet::from(["bank", "apple", "banana", "plum"])
+    );
+}
+
+#[sqlx::test]
 async fn migration_preserves_existing_rows_and_refuses_to_lose_a_selection(pool: PgPool) {
     let (f, _, _, body) = example(&pool).await;
     let down = include_str!("../../migrations/20261214070000_wordlist_meaning_selection.down.sql");
