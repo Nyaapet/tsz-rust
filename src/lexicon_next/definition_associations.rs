@@ -186,8 +186,8 @@ fn matches_target(draft: &NextDraft, kind: &str, link: &NextSentenceAnnotation) 
 }
 
 pub(super) enum Check<'a> {
-    // Editors cannot repair a hidden target. Keep its ID on unrelated edits.
-    Draft(&'a HashSet<Uuid>),
+    // Keep unchanged external links editable even if their targets have since changed.
+    Draft(&'a HashSet<(Uuid, Uuid)>),
     Publication,
 }
 
@@ -227,7 +227,7 @@ pub(super) async fn check_targets(
                 if !matches_target(draft, own_kind, link) {
                     issues.insert(definition.id, missing);
                 }
-            } else if !matches!(check, Check::Draft(preserved) if preserved.contains(&definition.id))
+            } else if !matches!(check, Check::Draft(preserved) if preserved.contains(&(definition.id, link.id)))
             {
                 wanted
                     .entry((target_entry_id, target_publication_id))
