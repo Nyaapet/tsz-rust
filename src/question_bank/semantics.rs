@@ -2,8 +2,10 @@
 use super::dto::QuestionCandidate;
 use crate::{error::AppError, learning_tasks::repository::Tx, platform::text::key_v1};
 use serde::{Deserialize, Serialize};
-use sqlx::types::Json;
-use std::collections::{HashMap, HashSet};
+use sha2::{Digest, Sha256};
+use sqlx::types::{Json, JsonRawValue};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, LazyLock, Mutex};
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -22,6 +24,8 @@ pub struct Meaning {
     translations: Vec<String>,
     #[serde(skip)]
     topics: HashSet<String>,
+    #[serde(skip)]
+    translation_atoms: HashSet<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, utoipa::ToSchema)]
 pub(crate) struct DictionarySenseId {
@@ -29,14 +33,63 @@ pub(crate) struct DictionarySenseId {
     pub(crate) source_key: String,
     index: usize,
 }
-#[derive(Clone, sqlx::FromRow)]
-struct Record {
+#[derive(Serialize, sqlx::FromRow)]
+struct Record<Meanings = Json<Vec<Meaning>>, Topics = Json<Vec<SenseTopics>>> {
     dataset_id: i64,
     source_key: String,
     pos: String,
     normalized_term: String,
-    meanings: Option<Json<Vec<Meaning>>>,
-    sense_topics: Option<Json<Vec<SenseTopics>>>,
+    meanings: Option<Meanings>,
+    sense_topics: Option<Topics>,
+}
+
+type DictionaryProjection = Record<Box<JsonRawValue>, Box<JsonRawValue>>;
+
+#[derive(Default)]
+struct ParsedDictionary {
+    entries: HashMap<[u8; 32], Arc<Evidence>>,
+    order: VecDeque<([u8; 32], usize)>,
+    bytes: usize,
+}
+
+impl ParsedDictionary {
+    fn insert(&mut self, key: [u8; 32], bytes: usize, evidence: Arc<Evidence>) {
+        const MAX_PROJECTED_BYTES: usize = 4 * 1024 * 1024;
+        if self.entries.contains_key(&key) || bytes > MAX_PROJECTED_BYTES / 8 {
+            return;
+        }
+        while self.bytes + bytes > MAX_PROJECTED_BYTES || self.entries.len() >= 1024 {
+            let Some((oldest, size)) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+            self.bytes -= size;
+        }
+        self.bytes += bytes;
+        self.order.push_back((key, bytes));
+        self.entries.insert(key, evidence);
+    }
+}
+
+impl DictionaryProjection {
+    fn decode(&self) -> Result<Record, serde_json::Error> {
+        Ok(Record {
+            dataset_id: self.dataset_id,
+            source_key: self.source_key.clone(),
+            pos: self.pos.clone(),
+            normalized_term: self.normalized_term.clone(),
+            meanings: self
+                .meanings
+                .as_ref()
+                .map(|raw| serde_json::from_str(raw.get()).map(Json))
+                .transpose()?,
+            sense_topics: self
+                .sense_topics
+                .as_ref()
+                .map(|raw| serde_json::from_str(raw.get()).map(Json))
+                .transpose()?,
+        })
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -53,12 +106,16 @@ pub struct Evidence {
     translations: HashSet<String>,
     glosses: Vec<HashSet<String>>,
     gloss_index: HashMap<String, Vec<usize>>,
+    untranslated_motion: HashSet<Motion>,
 }
 #[derive(Default, Clone)]
 pub struct Context {
     pub domains: HashSet<String>,
     pub related: HashSet<String>,
     topics: HashSet<String>,
+    informative_gloss_terms: HashSet<String>,
+    contrasts: HashSet<&'static str>,
+    aligned_motion: HashSet<Motion>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -67,6 +124,41 @@ pub(crate) enum NounKind {
     Plant,
     ManufacturedObject,
     CompetitiveActivity,
+}
+
+// A shared destination alone does not make the verbs interchangeable.
+// Only equivalent defining predicates with an explicit place argument
+// supply exclusion evidence. Keep the direction of motion.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Motion {
+    Arrive,
+    Depart,
+    Return,
+    Enter,
+}
+
+fn motion_predicate(gloss: &str) -> Option<Motion> {
+    let text = key_v1(gloss);
+    let mut words = text
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|word| !word.is_empty());
+    if words.next()? != "to" {
+        return None;
+    }
+    let motion = match words.next()? {
+        "arrive" if matches!(words.next()?, "at" | "in") => Motion::Arrive,
+        "depart" if words.next()? == "from" => Motion::Depart,
+        "return" if words.next()? == "to" => Motion::Return,
+        "enter" => Motion::Enter,
+        _ => return None,
+    };
+    let object = words.find(|word| {
+        !matches!(
+            *word,
+            "a" | "an" | "the" | "some" | "particular" | "given" | "specified"
+        )
+    })?;
+    matches!(object, "place" | "location" | "destination").then_some(motion)
 }
 
 impl Meaning {
@@ -82,6 +174,18 @@ impl Meaning {
                 .tags
                 .iter()
                 .any(|tag| matches!(tag.as_str(), "form-of" | "alt-of"))
+    }
+
+    fn motions(&self) -> impl Iterator<Item = Motion> + '_ {
+        let literal = self.current_lexical_sense()
+            && !self
+                .tags
+                .iter()
+                .any(|tag| tag == "figuratively" || tag == "figurative");
+        self.glosses
+            .iter()
+            .filter(move |_| literal)
+            .filter_map(|g| motion_predicate(g))
     }
 
     fn noun_kind(&self) -> Option<NounKind> {
@@ -152,16 +256,14 @@ pub fn atoms(value: &str) -> HashSet<String> {
         .collect()
 }
 pub fn meanings_overlap(a: &str, b: &str) -> bool {
-    let a = atoms(a);
     let b = atoms(b);
-    a.iter().any(|x| {
-        b.iter().any(|y| {
-            x == y
-                || (x.chars().count() >= 2
-                    && y.chars().count() >= 2
-                    && (x.contains(y) || y.contains(x)))
-        })
-    })
+    atoms(a)
+        .iter()
+        .any(|x| b.iter().any(|y| translation_overlap(x, y)))
+}
+
+fn translation_overlap(x: &str, y: &str) -> bool {
+    x == y || (x.chars().count() >= 2 && y.chars().count() >= 2 && (x.contains(y) || y.contains(x)))
 }
 
 /// A reviewed one-character Chinese equivalent can describe a longer label
@@ -243,7 +345,7 @@ fn equivalence_terms(m: &Meaning) -> HashSet<String> {
     aliases
 }
 impl Evidence {
-    fn from_senses(complete: bool, senses: Vec<(String, Meaning)>) -> Self {
+    fn from_senses(complete: bool, mut senses: Vec<(String, Meaning)>) -> Self {
         let aliases = senses
             .iter()
             .flat_map(|(_, m)| equivalence_terms(m))
@@ -253,10 +355,11 @@ impl Evidence {
             .flat_map(|(_, m)| m.parents.iter().chain(&m.children))
             .map(|s| key_v1(s))
             .collect();
-        let translations = senses
-            .iter()
-            .flat_map(|(_, m)| m.translations.iter().flat_map(|s| atoms(s)))
-            .collect();
+        let mut translations = HashSet::new();
+        for (_, sense) in &mut senses {
+            sense.translation_atoms = sense.translations.iter().flat_map(|t| atoms(t)).collect();
+            translations.extend(sense.translation_atoms.iter().cloned());
+        }
         let glosses: Vec<_> = senses
             .iter()
             .flat_map(|(_, m)| m.glosses.iter().map(|s| gloss_tokens(s)))
@@ -268,6 +371,11 @@ impl Evidence {
             }
         }
         let complete = complete && senses.iter().all(|(_, m)| m.supported);
+        let untranslated_motion = senses
+            .iter()
+            .filter(|(pos, sense)| pos == "verb" && sense.translations.is_empty())
+            .flat_map(|(_, sense)| sense.motions())
+            .collect();
         Self {
             complete,
             senses,
@@ -276,6 +384,7 @@ impl Evidence {
             translations,
             glosses,
             gloss_index,
+            untranslated_motion,
         }
     }
     pub async fn load(tx: &mut Tx<'_>, spellings: &[String]) -> Result<Self, AppError> {
@@ -319,14 +428,14 @@ impl Evidence {
     pub(super) async fn load_groups(
         tx: &mut Tx<'_>,
         groups: HashSet<Vec<String>>,
-    ) -> Result<HashMap<Vec<String>, Self>, AppError> {
+    ) -> Result<HashMap<Vec<String>, Arc<Self>>, AppError> {
         if groups.is_empty() {
             return Ok(HashMap::new());
         }
         let mut keys: Vec<_> = groups.iter().flatten().map(|s| key_v1(s)).collect();
         keys.sort_unstable();
         keys.dedup();
-        let records: Vec<Record> = sqlx::query_as(include_str!("evidence.sql"))
+        let records: Vec<DictionaryProjection> = sqlx::query_as(include_str!("evidence.sql"))
             .bind(&keys)
             .bind(true)
             .bind(true)
@@ -336,14 +445,39 @@ impl Evidence {
         let mut result = HashMap::new();
         for spellings in groups {
             let aliases: Vec<_> = spellings.iter().map(|s| key_v1(s)).collect();
-            let own = records
+            let own: Vec<_> = records
                 .iter()
                 .filter(|r| aliases.contains(&r.normalized_term))
-                .cloned()
                 .collect();
-            result.insert(spellings, Self::parse_records(&aliases, own));
+            result.insert(spellings, Self::parse_group(&aliases, &own)?);
         }
         Ok(result)
+    }
+
+    fn parse_group(
+        keys: &[String],
+        records: &[&DictionaryProjection],
+    ) -> Result<Arc<Self>, AppError> {
+        static CACHE: LazyLock<Mutex<ParsedDictionary>> = LazyLock::new(Mutex::default);
+        let bytes = serde_json::to_vec(&(keys, records)).map_err(AppError::internal)?;
+        let key: [u8; 32] = Sha256::digest(&bytes).into();
+        if let Ok(cache) = CACHE.lock()
+            && let Some(evidence) = cache.entries.get(&key)
+        {
+            return Ok(Arc::clone(evidence));
+        }
+        let records = records
+            .iter()
+            .map(|row| row.decode())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AppError::internal)?;
+        let evidence = Arc::new(Self::parse_records(keys, records));
+        if evidence.complete
+            && let Ok(mut cache) = CACHE.lock()
+        {
+            cache.insert(key, bytes.len(), Arc::clone(&evidence));
+        }
+        Ok(evidence)
     }
 
     fn parse_records(keys: &[String], records: Vec<Record>) -> Self {
@@ -422,6 +556,13 @@ impl Evidence {
         })
     }
 
+    /// Exclusion only. The candidate must already have a unique translated reading.
+    pub(super) fn conflicts_with_untranslated_reading(&self, candidate: &Context) -> bool {
+        !self
+            .untranslated_motion
+            .is_disjoint(&candidate.aligned_motion)
+    }
+
     pub(crate) fn conflicts_with_translations(&self, terms: &[String]) -> bool {
         terms.iter().any(|term| {
             self.translations
@@ -449,6 +590,18 @@ impl Evidence {
         })
     }
 
+    /// Attested translations of a bare word, scoped to a single POS.
+    /// Used only to compare visible forms, never to resolve a reading.
+    pub(super) fn spelling_cues<'a, 'b>(
+        &'a self,
+        pos: &'b str,
+    ) -> impl Iterator<Item = &'a str> + use<'a, 'b> {
+        self.usable_senses(pos)
+            .filter(|m| self.complete && m.supported)
+            .flat_map(|m| &m.translations)
+            .map(String::as_str)
+    }
+
     fn translation_matches<'a, 'b>(
         &'a self,
         target: &'b QuestionCandidate,
@@ -456,11 +609,8 @@ impl Evidence {
     ) -> impl Iterator<Item = &'a Meaning> + use<'a, 'b> {
         let mut target_atoms = atoms(&target.definition);
         target_atoms.extend(equivalents.iter().flat_map(|t| atoms(t)));
-        self.usable_senses(&target.part_of_speech).filter(move |m| {
-            m.translations
-                .iter()
-                .any(|t| !atoms(t).is_disjoint(&target_atoms))
-        })
+        self.usable_senses(&target.part_of_speech)
+            .filter(move |m| !m.translation_atoms.is_disjoint(&target_atoms))
     }
 
     /// A fallback context or a match to several dictionary senses cannot identify a sense.
@@ -609,11 +759,49 @@ impl Evidence {
             matching = all;
         }
         let mut context = Context::default();
+        // Only an already aligned reading supplies translated ranking cues.
+        // Never use a common domain to establish eligibility or resolve a tie.
+        if let [only] = matching.as_slice() {
+            if target.part_of_speech == "verb" && !only.translation_atoms.is_empty() {
+                context.aligned_motion.extend(only.motions());
+            }
+            // An entry can have several peer groups (e.g. a letter can
+            // be a document as well as a means of communication).
+            context.contrasts.extend(peer_group(&target.definition));
+            context
+                .contrasts
+                .extend(only.translations.iter().filter_map(|t| peer_group(t)));
+            context.contrasts.extend(
+                only.translations
+                    .iter()
+                    .flat_map(|t| t.split(['/', '／']))
+                    .filter_map(contrast_domain),
+            );
+        }
         for meaning in matching {
             context.include(meaning);
         }
         Some(context)
     }
+    fn matches_definition(&self, definition: &str) -> bool {
+        atoms(definition).iter().any(|term| {
+            self.translations
+                .iter()
+                .any(|label| translation_overlap(term, label))
+        })
+    }
+
+    // The alias, hierarchy and English gloss checks below already inspect
+    // both sides. Only the displayed definition check is directional.
+    pub(super) fn conflicts_either_way(
+        &self,
+        other: &Self,
+        target: &QuestionCandidate,
+        candidate: &QuestionCandidate,
+    ) -> bool {
+        self.matches_definition(&candidate.definition) || self.conflicts(other, target, candidate)
+    }
+
     pub fn conflicts(
         &self,
         other: &Self,
@@ -643,11 +831,7 @@ impl Evidence {
         {
             return true;
         }
-        if other
-            .translations
-            .iter()
-            .any(|t| meanings_overlap(&target.definition, t))
-        {
+        if other.matches_definition(&target.definition) {
             return true;
         }
         if self
@@ -679,6 +863,135 @@ impl Evidence {
         false
     }
 }
+// Elementary contrasts that sparse English glosses often miss. Match a
+// whole alternative of the selected Chinese reading only. These groups
+// confer no eligibility, synonym or translation evidence.
+fn peer_group(definition: &str) -> Option<&'static str> {
+    definition
+        .split(['；', ';', '、'])
+        .find_map(|part| match part.trim() {
+            "纸" | "表格" | "信函" | "书籍" | "报纸" | "杂志" | "论文" | "文章" | "明信片"
+            | "便条" | "剧本" => Some("printed material"),
+            "食物" | "食品" | "菜肴" | "一道菜" | "点心" | "餐食" | "主食" => {
+                Some("meal")
+            }
+            "厂房" | "工厂" | "建筑物" | "住宅" | "仓库" | "车站" | "商店" | "学校" | "医院"
+            | "酒店" => Some("premises"),
+            "田地" | "土地" | "空地" | "场地" | "公路" | "道路" | "地面" | "河岸" | "水域" => {
+                Some("land use")
+            }
+            "字段" | "输入栏" | "数据表" | "记录" | "列表" => Some("data layout"),
+            "传递" | "递给" | "拿走" | "拿来" | "交给" | "携带" | "搬运" | "递送" | "送给" => {
+                Some("hand over")
+            }
+            "摆放" | "握住" | "安放" | "放置" | "举起" | "挪动" | "拿起" | "放下" => {
+                Some("handling")
+            }
+            "跌落" | "起身" | "站立" | "奔跑" | "移动" | "跳跃" | "步行" | "爬行" | "转动" => {
+                Some("movement")
+            }
+            "知道" | "认识" | "熟悉" | "发现" | "找到" | "记住" | "忘记" | "判断" | "辨认"
+            | "核实" => Some("recognition"),
+            "观看" | "聆听" | "看见" | "听见" | "演奏" | "演唱" | "展示" | "扮演" | "朗诵" => {
+                Some("performance and reception")
+            }
+            "促进" | "制止" | "阻止" | "妨碍" | "推动" | "鼓励" | "限制" | "抑制" | "释放" => {
+                Some("enable or prevent")
+            }
+            "指" | "指出" | "绘制" | "描绘" | "标示" | "标记" => {
+                Some("visual indication")
+            }
+            "快速地" | "慢慢地" | "努力地" | "用力地" | "轻轻地" | "牢牢地" | "稳固地" => {
+                Some("manner")
+            }
+            "更远地" | "向左" | "向右" | "向前" | "向后" | "向上" | "向下" | "向内" | "向外" => {
+                Some("spatial adverb")
+            }
+            "近的" | "远的" | "短的" | "长的" | "接近的" | "遥远的" => {
+                Some("distance")
+            }
+            "小的" | "大的" | "巨大的" | "更多的" | "少量的" | "微小的" | "大量的" => {
+                Some("magnitude")
+            }
+            _ => None,
+        })
+}
+
+fn contrast_domain(definition: &str) -> Option<&'static str> {
+    definition
+        .split(['；', ';', '、'])
+        .find_map(|term| match term.trim() {
+            "手" | "脚" | "肘部" | "手腕" | "脚踝" | "额头" | "后背" | "头部" | "面部" | "手臂"
+            | "肩膀" | "腿" | "膝盖" | "颈部" => Some("body"),
+            "零钱" | "找零" | "纸币" | "硬币" | "账单" | "餐馆账单" | "现金" | "支票" | "银行"
+            | "存款" => Some("payment"),
+            "信函" | "电话" | "通话" | "邮件" | "短信" | "电报" | "便条" | "明信片" => {
+                Some("communication")
+            }
+            "书籍" | "论文" | "文章" | "故事" | "小说" | "剧本" | "诗歌" | "杂志" | "报纸" => {
+                Some("writing")
+            }
+            "课程" | "课次" | "学期" | "学年" | "班级" | "课时" | "学科" => {
+                Some("school")
+            }
+            "比赛" | "竞赛" | "平局" | "得分单位" | "比分" | "胜利" | "决赛" => {
+                Some("competition")
+            }
+            "询问" | "提问" | "回答" | "告诉" | "告知" | "请求" | "命令" | "下令" | "建议" => {
+                Some("speech")
+            }
+            "听见" | "听到" | "聆听" | "看见" | "看到" | "观看" | "注视" | "观察" | "察觉" => {
+                Some("perception")
+            }
+            "行走" | "奔跑" | "跑步" | "步行" | "骑行" | "游泳" | "爬行" => {
+                Some("locomotion")
+            }
+            "抵达" | "到来" | "出发" | "离开" | "前往" | "到达" | "返回" | "经过" | "路过"
+            | "转向" | "拐弯" => Some("travel"),
+            "交给" | "递给" | "带来" | "拿来" | "携带" | "搬运" | "拿走" | "送给" => {
+                Some("transfer")
+            }
+            "摆放" | "放置" | "安放" | "安置" | "挪动" | "放下" | "取下" | "拿起" | "握住"
+            | "举起" => Some("placement"),
+            "通知" | "通知书" | "公告" | "文件" | "表格" | "数据表" | "清单" | "列表" | "名册"
+            | "订单" | "收据" | "合同" => Some("document"),
+            "增加" | "减少" | "上升" | "下降" | "提高" | "降低" | "增长" | "缩小" | "扩大" => {
+                Some("quantity")
+            }
+            "开端" | "起点" | "终点" | "开始" | "结束" | "中断" | "暂停" | "间歇" | "休息"
+            | "继续" => Some("phase"),
+            "小的" | "巨大的" | "微小的" | "庞大的" | "大的" | "长的" | "短的" | "宽的"
+            | "窄的" | "高的" | "矮的" => Some("dimension"),
+            "通常" | "经常" | "往往" | "偶尔" | "有时" | "总是" | "从不" | "很少" | "时常" => {
+                Some("frequency")
+            }
+            "今天" | "昨天" | "明天" | "现在" | "过去" | "将来" | "提早" | "推迟" | "最近"
+            | "稍后" | "随后" => Some("time"),
+            "向左" | "向右" | "向前" | "向后" | "向上" | "向下" | "向内" | "向外" => {
+                Some("direction")
+            }
+            "白天" | "夜间" | "夜晚" | "上午" | "下午" | "早晨" | "傍晚" | "中午" | "午夜"
+            | "一天" | "小时" | "分钟" => Some("day"),
+            "正常的" | "常见的" | "普通的" | "异常的" | "罕见的" | "特殊的" | "不寻常的" => {
+                Some("normality")
+            }
+            "房间" | "房子" | "建筑物" | "公寓" | "住宅" | "楼房" | "大楼" | "书房" | "卧室"
+            | "客厅" => Some("building"),
+            "预订" | "预约" | "订购" | "购买" | "出售" | "租用" | "退订" | "付款" => {
+                Some("commerce")
+            }
+            "种植" | "播种" | "发芽" | "收割" | "生长" | "发育" | "开花" | "授粉" | "结果实" => {
+                Some("growth")
+            }
+            "演员" | "导演" | "编剧" | "制片人" | "歌手" | "作曲家" => {
+                Some("performing arts roles")
+            }
+            "电影" | "电视剧" | "戏剧" | "音乐剧" | "歌剧" => Some("production"),
+            "演奏" | "演唱" | "扮演" | "朗诵" | "演出" => Some("performance"),
+            _ => None,
+        })
+}
+
 impl Context {
     fn include(&mut self, meaning: &Meaning) {
         self.domains.extend(
@@ -690,6 +1003,49 @@ impl Context {
         );
         self.related.extend(words(&meaning.antonyms));
         self.related.extend(words(&meaning.coordinates));
+        self.informative_gloss_terms.extend(
+            meaning
+                .glosses
+                .iter()
+                .flat_map(|text| gloss_tokens(text))
+                .filter(|term| {
+                    informative_domain(term)
+                        && !matches!(
+                            term.as_str(),
+                            "usually"
+                                | "especially"
+                                | "specific"
+                                | "particular"
+                                | "certain"
+                                | "type"
+                                | "kind"
+                                | "group"
+                                | "form"
+                                | "part"
+                                | "way"
+                                | "used"
+                                | "use"
+                                | "using"
+                                | "given"
+                                | "make"
+                                | "made"
+                                | "become"
+                                | "cause"
+                                | "people"
+                                | "someone"
+                                | "something"
+                                | "associated"
+                                | "relating"
+                                | "related"
+                                | "often"
+                                | "such"
+                                | "generally"
+                                | "typically"
+                                | "sometimes"
+                                | "various"
+                        )
+                }),
+        );
         self.topics.extend(
             meaning
                 .topics
@@ -707,6 +1063,64 @@ impl Context {
                 })
                 .cloned(),
         );
+    }
+
+    pub(super) fn has_named_contrast(&self) -> bool {
+        !self.related.is_empty()
+    }
+
+    // These are ranking signals for the aligned readings. Whole-headword
+    // conflict checks remain separate and run before any set can be selected.
+    pub(super) fn distractor_affinity(
+        &self,
+        target: &QuestionCandidate,
+        other: &Self,
+        candidate: &QuestionCandidate,
+    ) -> u32 {
+        if target.part_of_speech != candidate.part_of_speech {
+            return 0;
+        }
+        let relation = self.quality(target, other, candidate).unwrap_or_default();
+        let common = self
+            .informative_gloss_terms
+            .intersection(&other.informative_gloss_terms)
+            .count();
+        let topic = self.topic_quality(other);
+        let lexical = if common >= 2 {
+            32 + 8 * common.min(4) as u32
+        } else if common == 1 && topic > 0 {
+            18
+        } else if self
+            .informative_gloss_terms
+            .contains(&key_v1(&candidate.spelling))
+            || other
+                .informative_gloss_terms
+                .contains(&key_v1(&target.spelling))
+        {
+            24
+        } else {
+            0
+        };
+        let left = contrast_domain(&target.definition);
+        let right = contrast_domain(&candidate.definition);
+        let aligned_contrast = |domain: &str| {
+            // These broad buckets also contain distinct uses of broad verbs
+            // and nouns. Require independent reading evidence before treating
+            // a shared label as a contrast.
+            !matches!(domain, "travel" | "normality" | "phase" | "time")
+                || relation > 0
+                || common > 0
+                || topic > 0
+        };
+        let contrast = left.is_some_and(|d| {
+            aligned_contrast(d) && (Some(d) == right || other.contrasts.contains(d))
+        }) || right
+            .is_some_and(|d| aligned_contrast(d) && self.contrasts.contains(d))
+            || self
+                .contrasts
+                .intersection(&other.contrasts)
+                .any(|d| aligned_contrast(d));
+        u32::from(relation) * 3 + lexical + u32::from(topic) / 3 + 48 * u32::from(contrast)
     }
 
     pub(crate) fn topic_quality(&self, other: &Self) -> u16 {
@@ -783,6 +1197,57 @@ mod evidence_tests {
         )
     }
     #[test]
+    fn dictionary_reuse_requires_the_entire_current_alias_projection() {
+        let keys = vec!["harbor".to_owned()];
+        let mut row = DictionaryProjection {
+            dataset_id: 2,
+            source_key: "harbor:1".into(),
+            pos: "noun".into(),
+            normalized_term: "harbor".into(),
+            meanings: Some(
+                serde_json::value::to_raw_value(&json!([
+                    {"glosses":["a sheltered port"],"translations":["港口"]}
+                ]))
+                .unwrap(),
+            ),
+            sense_topics: None,
+        };
+        let port = candidate("harbor", "港口");
+        let first = Evidence::parse_group(&keys, &[&row]).unwrap();
+        assert!(first.context(&port).is_some());
+        let second = Evidence::parse_group(&keys, &[&row]).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(
+            !Evidence::parse_group(&["harbor".into(), "harbour".into()], &[&row])
+                .unwrap()
+                .complete
+        );
+        row.sense_topics = Some(
+            serde_json::value::to_raw_value(&json!([
+                {"glosses":["a sheltered port"],"topics":["nautical"]}
+            ]))
+            .unwrap(),
+        );
+        let updated = Evidence::parse_group(&keys, &[&row]).unwrap();
+        assert!(updated.context(&port).unwrap().topics.contains("nautical"));
+        row.meanings = Some(
+            serde_json::value::to_raw_value(&json!([
+                {"glosses":["a place of refuge"],"translations":["避难所"]}
+            ]))
+            .unwrap(),
+        );
+        assert!(
+            Evidence::parse_group(&keys, &[&row])
+                .unwrap()
+                .context(&port)
+                .is_none()
+        );
+        row.meanings = None;
+        assert!(!Evidence::parse_group(&keys, &[&row]).unwrap().complete);
+        assert!(first.context(&port).is_some());
+    }
+
+    #[test]
     fn scoped_equivalents_align_long_definitions_without_borrowing_other_senses() {
         let mut target = candidate("germination", "种子或孢子开始生长并发育的过程。");
         target.other_definitions = vec!["萌生".into()];
@@ -794,6 +1259,77 @@ mod evidence_tests {
         let ctx = ev.sense_context(&target, &["发芽".into()]).unwrap();
         assert!(ctx.domains.contains("botany"));
         assert!(!ctx.domains.contains("cognition"));
+    }
+
+    #[test]
+    fn printed_material_requires_the_selected_reading_and_matching_part_of_speech() {
+        let evidence = evidence(json!([
+            {"translations":["信函"],"glosses":["a written message"]},
+            {"translations":["字母"],"glosses":["a character in an alphabet"]}
+        ]));
+        let mut paper = candidate("paper", "纸");
+        let paper_context = Context {
+            contrasts: HashSet::from(["printed material"]),
+            ..Context::default()
+        };
+        let letter = candidate("letter", "信函");
+        let alphabet = candidate("letter", "字母");
+        let selected = evidence.context(&letter).unwrap();
+        assert!(selected.distractor_affinity(&letter, &paper_context, &paper) >= 30);
+        let other = evidence.context(&alphabet).unwrap();
+        assert_eq!(
+            other.distractor_affinity(&alphabet, &paper_context, &paper),
+            0
+        );
+        paper.part_of_speech = "verb".into();
+        assert_eq!(
+            selected.distractor_affinity(&letter, &paper_context, &paper),
+            0
+        );
+    }
+
+    #[test]
+    fn broad_labels_are_not_a_contrast_by_themselves() {
+        for (a, b) in [
+            ("种类", "属"),
+            ("获悉", "了解"),
+            ("奔跑", "到达"),
+            ("表演", "播出"),
+        ] {
+            assert!(!contrast_domain(a).is_some_and(|d| contrast_domain(b) == Some(d)));
+        }
+        assert!(contrast_domain("向左").is_some_and(|d| contrast_domain("向右") == Some(d)));
+    }
+
+    #[test]
+    fn only_aligned_translations_supply_a_contrast_for_long_labels() {
+        let entry = evidence(json!([
+            {"translations":["肘部"],"glosses":["joint of the arm"]},
+            {"translations":["弯头"],"glosses":["a pipe fitting"]}
+        ]));
+        let mut target = candidate("elbow", "上臂和前臂相连的部位");
+        let hand = candidate("hand", "手");
+        let affinity = |target: &QuestionCandidate, term: &str| {
+            let ctx = entry.sense_context(target, &[term.into()]).unwrap();
+            ctx.distractor_affinity(target, &Context::default(), &hand)
+        };
+        assert!(affinity(&target, "肘部") >= 30);
+        target.definition = "管道转弯处的连接件".into();
+        assert_eq!(affinity(&target, "弯头"), 0);
+        assert!(entry.choice_context(&target, &[]).is_none());
+        assert!(entry.ambiguous_choice(&target, &["肘部".into(), "弯头".into()]));
+    }
+
+    #[test]
+    fn contrast_uses_only_the_aligned_chinese_reading() {
+        let label = candidate("hand", "手");
+        let body = candidate("back", "后背；背部");
+        let direction = candidate("back", "后方");
+        let context = Context::default();
+        assert!(
+            context.distractor_affinity(&label, &context, &body)
+                > context.distractor_affinity(&label, &context, &direction)
+        );
     }
 
     #[test]
@@ -817,6 +1353,19 @@ mod evidence_tests {
         let airport_context = c.choice_context(&airport, &[]).unwrap();
         assert!(ctx.quality(&apple, &airport_context, &airport).is_none());
     }
+    #[test]
+    fn list_conflicts_preserve_the_reverse_definition_check() {
+        let bank = candidate("bank", "银行");
+        let coast = candidate("shore", "河岸");
+        let bank_evidence = evidence(json!([
+            {"glosses":["financial institution"],"translations":["银行"]},
+            {"glosses":["land beside a river"],"translations":["岸边；河岸"]}
+        ]));
+        let shore = evidence(json!([{"glosses":["a strip of land near water"]}]));
+        assert!(bank_evidence.conflicts_either_way(&shore, &bank, &coast));
+        assert!(shore.conflicts_either_way(&bank_evidence, &coast, &bank));
+    }
+
     #[test]
     fn synonyms_alt_forms_and_hidden_second_senses_are_rejected() {
         let a = candidate("finish", "结束；完成");
@@ -867,4 +1416,16 @@ mod evidence_tests {
         let other = evidence(json!([{"glosses":["a red orchard fruit"]}]));
         assert!(e.conflicts(&other, &a, &candidate("untracked_synonym", "别名")));
     }
+}
+
+#[cfg(test)]
+pub(super) fn verb_evidence_for_test(senses: serde_json::Value) -> Evidence {
+    let meanings: Vec<Meaning> = serde_json::from_value(senses).unwrap();
+    Evidence::from_senses(
+        true,
+        meanings
+            .into_iter()
+            .map(|sense| ("verb".into(), sense))
+            .collect(),
+    )
 }
