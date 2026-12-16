@@ -9,7 +9,7 @@ use super::{
 use crate::{
     error::{AppError, ErrorCode},
     lexicon::{
-        dto::AssociationTargetSource,
+        dto::{AssociationTargetSource, FormGroupScopeV3},
         normalization::{normalize_headword, normalize_text_key},
         text_tokenization::tokenize,
     },
@@ -115,19 +115,39 @@ fn matches_target(draft: &NextDraft, kind: &str, link: &NextSentenceAnnotation) 
         .iter()
         .any(|f| f.id == *target_base_form_id && f.form_type == "base")
         || (form.form_type == "base" && form.id != *target_base_form_id)
-        || ![*target_base_form_id, *target_form_id]
-            .into_iter()
-            .all(|id| {
-                sentences::dedicated_target_allowed(
-                    draft,
-                    *target_pos_id,
-                    *target_sense_id,
-                    *target_base_form_id,
-                    id,
-                )
-            })
+        || !sentences::dedicated_target_allowed(
+            draft,
+            *target_pos_id,
+            *target_sense_id,
+            *target_base_form_id,
+            *target_form_id,
+        )
     {
         return false;
+    }
+    // 同组有原形时只能关联同组。没有原形的通用组才可借用另一通用组的原形。
+    let group_for = |id: Uuid| {
+        pos.form_groups
+            .iter()
+            .find(|group| group.members.iter().any(|member| member.form_id == id))
+    };
+    let (Some(group), Some(base_group)) = (group_for(form.id), group_for(*target_base_form_id))
+    else {
+        return false;
+    };
+    if group.id != base_group.id {
+        if group.scope != FormGroupScopeV3::General || base_group.scope != FormGroupScopeV3::General
+        {
+            return false;
+        }
+        let members: HashSet<_> = group.members.iter().map(|m| m.form_id).collect();
+        if pos
+            .forms
+            .iter()
+            .any(|candidate| candidate.form_type == "base" && members.contains(&candidate.id))
+        {
+            return false;
+        }
     }
     let Some((dialect, binding)) = form
         .regional_bindings

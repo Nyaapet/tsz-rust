@@ -613,3 +613,84 @@ async fn rejects_an_unbound_dedicated_base(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{error}");
 }
+
+#[sqlx::test]
+async fn definition_association_fallback_ends_when_the_form_group_gets_its_own_base(pool: PgPool) {
+    let actor = publisher(&pool).await;
+    let state = AppState::for_test(pool.clone());
+    let (path, entry) = fixture(&state, &pool, actor).await;
+    let path = format!("{path}?definition-associations");
+    let mut draft = entry["draft"].clone();
+    let mut plural = wordlists_support::next::form_editor("centres", "centers");
+    plural["pos"][0]["forms"][0]["form_type"] = json!("plural");
+    let pos = &draft["form_editor"]["pos"][0];
+    let form = &plural["pos"][0]["forms"][0];
+    let link = json!({
+        "id":Uuid::now_v7(),"source_dialect":"us",
+        "source_segments":[{"start":0,"end":7,"surface":"centers"}],
+        "target":{"state":"linked","target_source":"lexicon_next","target_entry_id":entry["id"],
+            "target_pos_id":pos["pos_id"],"target_base_form_id":pos["forms"][0]["id"],
+            "target_form_id":form["id"],"target_variant_id":form["regional_bindings"]["us"]["id"],
+            "target_sense_id":draft["senses"][0]["id"],"target_dialect":"us"}
+    });
+    let row = &mut draft["senses"][0]["definitions"][1];
+    row["text"] = json!("centers");
+    row["associations"] = json!([link]);
+    let editor = &mut draft["form_editor"];
+    editor["contents"]
+        .as_array_mut()
+        .unwrap()
+        .push(plural["contents"][0].take());
+    for field in ["forms", "form_groups"] {
+        editor["pos"][0][field]
+            .as_array_mut()
+            .unwrap()
+            .push(plural["pos"][0][field][0].take());
+    }
+    let (status, saved) = full_call(
+        &state,
+        actor,
+        "PUT",
+        &path,
+        json!({"expected_revision":2,"draft":draft}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let mut draft = saved["draft"].clone();
+    let mut base = wordlists_support::next::form_editor("hub", "hub");
+    let base_id = base["pos"][0]["forms"][0]["id"].clone();
+    let editor = &mut draft["form_editor"];
+    editor["contents"]
+        .as_array_mut()
+        .unwrap()
+        .push(base["contents"][0].take());
+    let pos = &mut editor["pos"][0];
+    pos["forms"]
+        .as_array_mut()
+        .unwrap()
+        .push(base["pos"][0]["forms"][0].take());
+    pos["form_groups"][1]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(base["pos"][0]["form_groups"][0]["members"][0].take());
+    let (status, _) = full_call(
+        &state,
+        actor,
+        "PUT",
+        &path,
+        json!({"expected_revision":3,"draft":draft}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    draft["senses"][0]["definitions"][1]["associations"][0]["target"]["target_base_form_id"] =
+        base_id;
+    let (status, saved) = full_call(
+        &state,
+        actor,
+        "PUT",
+        &path,
+        json!({"expected_revision":3,"draft":draft}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+}
