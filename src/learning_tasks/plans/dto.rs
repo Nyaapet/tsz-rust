@@ -363,6 +363,68 @@ pub struct LearningPlanPage {
     pub items: Vec<LearningPlan>,
     pub pagination: PaginationMeta,
 }
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FeaturedLearningPlan {
+    #[schema(required = true)]
+    pub plan: Option<LearningPlanSummary>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LearningPlanSummary {
+    pub task: LearningTask,
+    #[schema(value_type=LearningPlanMode)]
+    pub mode: String,
+    #[schema(value_type=LearningPlanStatus)]
+    pub status: String,
+    pub can_start: bool,
+    #[schema(required = true)]
+    pub current_cycle: Option<FeaturedCycle>,
+    #[schema(required = true)]
+    pub current_run: Option<FeaturedRun>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FeaturedCycle {
+    #[schema(value_type=LearningCycleState)]
+    pub state: String,
+    pub covered_count: i64,
+    pub total_count: i32,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FeaturedRun {
+    pub id: Uuid,
+    pub state: LearningRunState,
+    pub answered_count: i64,
+    pub target_count: i32,
+}
+
+impl From<LearningPlan> for LearningPlanSummary {
+    fn from(plan: LearningPlan) -> Self {
+        Self {
+            task: plan.task,
+            mode: plan.mode,
+            status: plan.status,
+            can_start: plan.can_start,
+            current_cycle: plan.current_cycle.map(|cycle| FeaturedCycle {
+                state: cycle.state,
+                covered_count: cycle.covered_count,
+                total_count: cycle.total_count,
+            }),
+            current_run: plan.current_run.map(|run| FeaturedRun {
+                id: run.id,
+                state: run.state,
+                answered_count: run.answered_count,
+                target_count: run.target_count,
+            }),
+        }
+    }
+}
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LearningCyclePage {

@@ -159,7 +159,7 @@ pub(super) async fn candidates_for_sources(
     ) {
         let multiple = question_type == Some(choice::MULTI_SELECT);
         let mut result =
-            structured_candidates(tx, access, context, multiple, policy, extra, |_| true).await?;
+            structured_candidates(tx, access, context, multiple, policy, extra, None).await?;
         result.exclusions.unavailable_entries = unavailable_entries;
         if multiple && !choice::multi_allows_spelling(policy) {
             strict_choice_preview(&mut result, access, context)?;
@@ -175,6 +175,7 @@ pub(super) async fn candidates_for_sources(
             policy.is_some(),
             question_type == Some(crate::question_bank::learning::CHOICE_EN_TO_ZH),
             Some(extra.prepare_multiselect_review),
+            None,
         )
         .await?
     } else if wordlist {
@@ -234,7 +235,7 @@ pub(super) async fn structured_candidates(
     multiple: bool,
     policy: Option<&str>,
     extra: super::plans::dto::ExtraQuestions,
-    need_singles: impl FnOnce(&[Candidate]) -> bool,
+    targets: Option<&HashSet<LearningTarget>>,
 ) -> Result<CandidatePool, AppError> {
     use crate::question_bank::learning as choice;
     let sources = access.learning_sources(&context.english_variant)?;
@@ -262,9 +263,19 @@ pub(super) async fn structured_candidates(
                 && extra.follow_along.is_none()
                 && extra.translation.is_none(),
         },
+        targets,
     )
     .await?;
-    if multiple && choice::multi_allows_single(policy) && need_singles(&result.candidates) {
+    if multiple && choice::multi_allows_single(policy) {
+        let mut missing = targets.cloned();
+        if let Some(missing) = &mut missing {
+            for key in result.candidates.iter().filter_map(Candidate::target) {
+                missing.remove(&key);
+            }
+            if missing.is_empty() {
+                return Ok(result);
+            }
+        }
         let singles = choice::build_pool(
             tx,
             &sources,
@@ -272,6 +283,7 @@ pub(super) async fn structured_candidates(
             true,
             true,
             Some(extra.prepare_multiselect_review),
+            missing.as_ref(),
         )
         .await?;
         result.practice_supply.extend(singles.practice_supply);

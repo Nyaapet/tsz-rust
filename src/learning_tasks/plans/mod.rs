@@ -15,8 +15,8 @@ use super::{dto::*, question::*, repository::*, service, translation};
 use crate::{auth::extract::AuthUser, error::AppError, platform::hash_json as hash};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use dto::*;
+pub use queries::{PlanFilter, cycles, detail, history, list};
 use queries::{cycle_by_id, summarize};
-pub use queries::{cycles, detail, history, list};
 pub use runs::start;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -92,15 +92,6 @@ enum ReplacementUse {
     Materialize,
 }
 
-fn replacement_key(candidate: &Candidate) -> Option<(Uuid, Uuid, Uuid, Uuid)> {
-    Some((
-        candidate.entry_id?,
-        candidate.pos_id?,
-        candidate.sense_id?,
-        candidate.source_membership_id,
-    ))
-}
-
 /// A withdrawn distractor invalidates the issued exercise. A later batch may
 /// use a new exercise over the exact same, still-authorized learning target.
 async fn replacement_options(
@@ -151,6 +142,11 @@ async fn replacement_options(
     }
     let settings =
         serde_json::from_value(cycle.settings_snapshot.clone()).map_err(AppError::internal)?;
+    // Keep all sources for ambiguity checks and distractors. Only the stale
+    // targets need new candidates when reporting availability.
+    let targets =
+        matches!(purpose, ReplacementUse::Availability).then(|| stale.keys().copied().collect());
+    let start = std::time::Instant::now();
     let pool = service::structured_candidates(
         tx,
         access,
@@ -158,23 +154,21 @@ async fn replacement_options(
         true,
         plan.choice_policy.as_deref(),
         plan.extra_questions(),
-        |candidates| {
-            // A card only needs to know that each stale target is playable.
-            // Starting a run still draws the configured single-choice alternatives.
-            if matches!(purpose, ReplacementUse::Materialize) {
-                return true;
-            }
-            let playable: std::collections::HashSet<_> =
-                candidates.iter().filter_map(replacement_key).collect();
-            stale.keys().any(|key| !playable.contains(key))
-        },
+        targets.as_ref(),
     )
     .await?;
     for candidate in pool.candidates {
-        if let Some(id) = replacement_key(&candidate).and_then(|key| stale.get(&key)) {
+        if let Some(id) = candidate.target().and_then(|key| stale.get(&key)) {
             result.insert(*id, candidate);
         }
     }
+    tracing::info!(
+        event = "plan_replacements",
+        targets = stale.len(),
+        replaced = result.len(),
+        availability_only = targets.is_some(),
+        elapsed_ms = start.elapsed().as_millis() as u64
+    );
     Ok(result)
 }
 fn schedule(m: &PlanMeta) -> Option<LearningSchedule> {
@@ -589,16 +583,55 @@ async fn write_cycle(
         .iter()
         .any(|c| c.answer.choice.is_some() || c.answer.multi_select.is_some());
     sqlx::query("INSERT INTO learning_cycles(id,task_id,user_id,cycle_number,state,total_count,settings_snapshot,generation_version,grading_version,after_cycle_id,earliest_day) VALUES($1,$2,$3,$4,'active',$5,$6,$7,$8,$9,$10)").bind(id).bind(task_id).bind(auth.subject).bind(predecessor.map_or(1, |c| c.cycle_number+1)).bind(candidates.len() as i32).bind(serde_json::to_value(&preview.settings).map_err(AppError::internal)?).bind(WORDLIST_GENERATION_VERSION).bind(if choice {WORDLIST_GRADING_VERSION} else {GRADING_VERSION}).bind(predecessor.map(|c|c.id)).bind(earliest).execute(&mut **tx).await.map_err(AppError::internal)?;
-    for (position, c) in candidates.iter().enumerate() {
-        let mut answer = c.answer.clone();
-        if let Some(choice) = answer.choice.as_mut() {
-            choice.deferred = true;
-            choice.content.options.clear();
-            choice.content.correct_option_id.clear();
-            choice.content.explanation.clear();
-        }
-        sqlx::query("INSERT INTO learning_cycle_units(id,cycle_id,position,source_wordlist_id,source_revision,source_membership_id,source_public_generation,entry_id,entry_archive_generation,publication_id,pos_id,sense_id,definition_id,form_ids,unit_key,prompt_snapshot,answer_snapshot,fingerprint,custom_item_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)")
-   .bind(Uuid::now_v7()).bind(id).bind(position as i32).bind(c.source_wordlist_id).bind(c.source_revision).bind(c.source_membership_id).bind(c.source_public_generation).bind(c.entry_id).bind(c.entry_archive_generation).bind(c.publication_id).bind(c.pos_id).bind(c.sense_id).bind(c.definition_id).bind(&c.form_ids).bind(&c.unit_key).bind(serde_json::to_value(&c.prompt).map_err(AppError::internal)?).bind(serde_json::to_value(&answer).map_err(AppError::internal)?).bind(hash(c)?).bind(c.custom_item_id).execute(&mut **tx).await.map_err(AppError::internal)?;
+    // Keep the parameter count and temporary answer snapshots bounded. All
+    // chunks belong to the same transaction, including the cycle header.
+    const BATCH: usize = 100;
+    for (index, chunk) in candidates.chunks(BATCH).enumerate() {
+        let mut insert = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+            "INSERT INTO learning_cycle_units(
+                id,cycle_id,position,source_wordlist_id,source_revision,source_membership_id,
+                source_public_generation,entry_id,entry_archive_generation,publication_id,pos_id,
+                sense_id,definition_id,form_ids,unit_key,prompt_snapshot,answer_snapshot,
+                fingerprint,custom_item_id) ",
+        );
+        let hashes = chunk.iter().map(hash).collect::<Result<Vec<_>, _>>()?;
+        insert.push_values(
+            chunk.iter().zip(hashes).enumerate(),
+            |mut row, (offset, (c, fingerprint))| {
+                let mut answer = c.answer.clone();
+                if let Some(choice) = answer.choice.as_mut() {
+                    choice.deferred = true;
+                    choice.content.options.clear();
+                    choice.content.correct_option_id.clear();
+                    choice.content.explanation.clear();
+                }
+                row.push_bind(Uuid::now_v7())
+                    .push_bind(id)
+                    .push_bind((index * BATCH + offset) as i32)
+                    .push_bind(c.source_wordlist_id)
+                    .push_bind(c.source_revision)
+                    .push_bind(c.source_membership_id)
+                    .push_bind(c.source_public_generation)
+                    .push_bind(c.entry_id)
+                    .push_bind(c.entry_archive_generation)
+                    .push_bind(c.publication_id)
+                    .push_bind(c.pos_id)
+                    .push_bind(c.sense_id)
+                    .push_bind(c.definition_id)
+                    .push_bind(&c.form_ids)
+                    .push_bind(&c.unit_key)
+                    .push_bind(sqlx::types::Json(&c.prompt))
+                    .push_bind(sqlx::types::Json(answer))
+                    .push_bind(fingerprint)
+                    .push_bind(c.custom_item_id);
+            },
+        );
+        insert
+            .build()
+            .persistent(chunk.len() == BATCH)
+            .execute(&mut **tx)
+            .await
+            .map_err(AppError::internal)?;
     }
     Ok(id)
 }

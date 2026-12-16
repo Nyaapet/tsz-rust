@@ -73,6 +73,7 @@ use utoipa::{
         crate::learning_tasks::plans::handler::preview,
         crate::learning_tasks::plans::handler::create,
         crate::learning_tasks::plans::handler::list,
+        crate::learning_tasks::plans::handler::featured,
         crate::learning_tasks::plans::handler::detail,
         crate::learning_tasks::plans::handler::rename,
         crate::learning_tasks::plans::handler::archive,

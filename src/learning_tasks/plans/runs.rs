@@ -308,6 +308,10 @@ pub(super) async fn start_with_cache(
         return Err(unavailable());
     }
     service::save_start(&mut tx, auth, id, run_id, &input, h).await?;
+    let view = run_view(&mut tx, &row, &qs, &access).await?;
+    if access.practice_run.is_some() {
+        crate::private_practice::authorize(&mut tx, auth.subject, &lists).await?;
+    }
     learner(&mut tx, auth).await?;
     let end = now(&mut tx).await?;
     if row.state == LearningRunState::Active
@@ -316,7 +320,7 @@ pub(super) async fn start_with_cache(
         return Err(unavailable());
     }
     tx.commit().await.map_err(AppError::internal)?;
-    service::get_run(pool, auth, run_id).await
+    Ok(view)
 }
 
 async fn shuffle_review_choices(

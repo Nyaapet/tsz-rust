@@ -17,11 +17,18 @@ struct TaskCycle {
     cycle: CycleRow,
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum View {
+    Full,
+    Featured,
+}
+
 pub(super) async fn load(
     pool: &PgPool,
     auth: &AuthUser,
     lists: &[Uuid],
     ids: &[Uuid],
+    view: View,
 ) -> Result<Vec<LearningPlan>, AppError> {
     let start = Instant::now();
     let mut tx = begin_plan_read(pool, auth, lists).await?;
@@ -33,12 +40,14 @@ pub(super) async fn load(
                 NULLIF(question_type,'spelling_zh_to_en') AS question_type,
                 generation_policy,choice_policy,follow_along_mode,translation_mode,start_date,end_date
          FROM learning_tasks WHERE user_id=$1 AND id=ANY($2) AND wordlist_ids=$3
+            AND (NOT $4 OR state='active')
             AND private_practice.readable(user_id,wordlist_ids)
          ORDER BY created_at DESC,id DESC FOR SHARE",
     )
     .bind(auth.subject)
     .bind(ids)
     .bind(lists)
+    .bind(view == View::Featured)
     .fetch_all(&mut *tx)
     .await
     .map_err(AppError::internal)?;
@@ -108,16 +117,27 @@ pub(super) async fn load(
         let id = plan.task.id;
         let cycle = cycles.remove(&id);
         let mastery = cycle.as_ref().and_then(|c| progress.remove(&c.id));
-        items.push(plan_view(&mut tx, auth, plan, at, cycle, runs.remove(&id), mastery).await?);
+        let item = plan_view(&mut tx, auth, plan, at, cycle, runs.remove(&id), mastery).await?;
+        let selected = view == View::Featured && item.can_start;
+        if view == View::Full || items.is_empty() || selected {
+            items.push(item);
+        }
+        if selected {
+            break;
+        }
     }
     // Recheck permissions after potentially slow source resolution, without
     // carrying over any run-specific deletion grace to the source cards.
-    let cards = source_cards(&mut tx, auth, lists).await?;
+    if view == View::Full {
+        let cards = source_cards(&mut tx, auth, lists).await?;
+        for item in &mut items {
+            item.sources.clone_from(&cards);
+        }
+    } else {
+        crate::private_practice::authorize(&mut tx, auth.subject, lists).await?;
+    }
     learner(&mut tx, auth).await?;
     tx.commit().await.map_err(AppError::internal)?;
-    for item in &mut items {
-        item.sources.clone_from(&cards);
-    }
     tracing::info!(
         event = "plan_views",
         plans = items.len(),

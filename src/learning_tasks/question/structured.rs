@@ -376,6 +376,7 @@ pub async fn build_pool(
             prepare,
             strict_private: false,
         },
+        None,
     )
     .await
 }
@@ -386,6 +387,7 @@ pub(crate) async fn configured_pool(
     ctx: &LearningContext,
     custom: &[Candidate],
     options: PoolOptions,
+    targets: Option<&HashSet<LearningTarget>>,
 ) -> Result<CandidatePool, AppError> {
     let PoolOptions {
         spelling: include_spelling,
@@ -409,6 +411,7 @@ pub(crate) async fn configured_pool(
         curated::Policy::default()
     };
     base.candidates.extend(custom.iter().cloned());
+    base.restrict_targets(targets);
     use crate::learning_tasks::plans::{dto::PracticeQuestionType as Kind, readiness::TypeSupply};
     let mut eligible = Vec::new();
     let mut spellable = 0;

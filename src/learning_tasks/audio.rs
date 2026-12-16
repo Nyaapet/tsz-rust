@@ -141,7 +141,14 @@ async fn read_in(
     {
         return Err(AppError::forbidden(ErrorCode::Forbidden, "请先完成作答"));
     }
-    let access = sources_for_questions(&mut tx, auth, &lists, &run, &qs).await?;
+    // An answered recording depends on its own frozen sources. An unanswered
+    // prompt still requires checking the whole run before revealing a hint.
+    let checked = if answered {
+        std::slice::from_ref(q)
+    } else {
+        &qs
+    };
+    let access = sources_for_questions(&mut tx, auth, &lists, &run, checked).await?;
     if !(if answered {
         access.available(q)
     } else {

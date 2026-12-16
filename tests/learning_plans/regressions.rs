@@ -4,6 +4,96 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 #[sqlx::test]
+async fn featured_plan_matches_the_first_startable_visible_card(pool: PgPool) {
+    let (state, auth, list) = fixture(&pool, 2).await;
+    let path = "/api/v1/me/learning-plans/featured";
+    let (status, empty) = request(&state, &auth, "GET", path, Value::Null).await;
+    assert_eq!(status, 200, "{empty}");
+    assert_eq!(empty, json!({"plan":null}));
+    let (long, _) = create_plan(&state, &auth, list, None).await;
+    let (daily, _) = create_plan(&state, &auth, list, Some(1)).await;
+    let run = open(&state, &auth, &daily).await;
+    let (status, active) = request(&state, &auth, "GET", path, Value::Null).await;
+    assert_eq!(status, 200, "{active}");
+    assert_eq!(active["plan"]["task"]["id"], daily["task"]["id"]);
+    assert_eq!(active["plan"]["current_run"]["id"], run["id"]);
+    assert!(active["plan"].get("sources").is_none());
+    answer_n(&state, &auth, &run, 1).await;
+    let (_, next) = request(&state, &auth, "GET", path, Value::Null).await;
+    assert_eq!(next["plan"]["task"]["id"], long["task"]["id"]);
+    assert_eq!(next["plan"]["current_cycle"]["total_count"], 2);
+    let other = open(&state, &auth, &long).await;
+    answer_n(&state, &auth, &other, 2).await;
+    let (_, fallback) = request(&state, &auth, "GET", path, Value::Null).await;
+    assert_eq!(fallback["plan"]["task"]["id"], daily["task"]["id"]);
+    assert_eq!(fallback["plan"]["can_start"], false);
+    assert_eq!(fallback["plan"]["current_run"]["answered_count"], 1);
+}
+
+#[sqlx::test]
+async fn featured_skips_a_plan_archived_after_page_selection(pool: PgPool) {
+    let (mut state, auth, list) = fixture(&pool, 2).await;
+    let (plan, _) = create_plan(&state, &auth, list, None).await;
+    let id: Uuid = serde_json::from_value(plan["task"]["id"].clone()).unwrap();
+    state.pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let reader = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    // The page can still see the active version. The detail read must recheck
+    // the committed state after waiting for the task row lock.
+    let mut archive = pool.begin().await.unwrap();
+    sqlx::query("UPDATE learning_tasks SET state='archived',revision=revision+1 WHERE id=$1")
+        .bind(id)
+        .execute(&mut *archive)
+        .await
+        .unwrap();
+    let ((status, featured), ()) = tokio::join!(
+        request(
+            &state,
+            &auth,
+            "GET",
+            "/api/v1/me/learning-plans/featured",
+            Value::Null
+        ),
+        async {
+            crate::account_deletion_support::blocked(&pool, reader).await;
+            archive.commit().await.unwrap();
+        }
+    );
+    assert_eq!(status, 200, "{featured}");
+    assert_eq!(featured, json!({"plan":null}));
+    assert_eq!(get(&state, &auth, &plan).await["task"]["state"], "archived");
+    state.pool.close().await;
+}
+
+#[sqlx::test]
+async fn cycle_creation_inserts_units_as_a_batch(pool: PgPool) {
+    let (state, auth, list) = fixture(&pool, 32).await;
+    sqlx::raw_sql(
+        "CREATE SEQUENCE unit_statements;
+         CREATE FUNCTION count_unit_inserts() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN PERFORM nextval('unit_statements'); RETURN NULL; END $$;
+         CREATE TRIGGER count_inserts AFTER INSERT ON learning_cycle_units
+         FOR EACH STATEMENT EXECUTE FUNCTION count_unit_inserts()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (plan, _) = create_plan(&state, &auth, list, None).await;
+    assert_eq!(plan["current_cycle"]["total_count"], 32);
+    let statements: i64 = sqlx::query_scalar("SELECT last_value FROM unit_statements")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(statements, 1);
+}
+
+#[sqlx::test]
 async fn plan_reads_can_overlap_a_wordlist_library_reader(pool: PgPool) {
     let (mut state, auth, list) = fixture(&pool, 2).await;
     let (plan, _) = create_plan(&state, &auth, list, None).await;

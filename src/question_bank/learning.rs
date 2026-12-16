@@ -4,7 +4,7 @@ use crate::{
     error::AppError,
     learning_tasks::{
         dto::{LearningContext, LearningOption},
-        question::{AnswerSnapshot, Candidate, CandidatePool, LearningSource},
+        question::{AnswerSnapshot, Candidate, CandidatePool, LearningSource, LearningTarget},
         repository::Tx,
     },
     state::AppState,
@@ -370,9 +370,14 @@ pub async fn build_pool(
     strict: bool,
     meaning_choice: bool,
     prepare: Option<bool>,
+    requested: Option<&HashSet<LearningTarget>>,
 ) -> Result<CandidatePool, AppError> {
     let mut pool = crate::learning_tasks::question::build_candidates(sources, settings)?;
-    let mut ids: Vec<_> = sources.iter().map(|s| s.entry_id).collect();
+    pool.restrict_targets(requested);
+    let mut ids: Vec<_> = match requested {
+        Some(_) => pool.candidates.iter().filter_map(|c| c.entry_id).collect(),
+        None => sources.iter().map(|s| s.entry_id).collect(),
+    };
     ids.sort();
     ids.dedup();
     let mut targets = Vec::new();
