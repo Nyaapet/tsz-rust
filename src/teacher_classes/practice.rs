@@ -9,10 +9,15 @@ use super::{
 use crate::{
     auth::extract::AuthUser,
     error::AppError,
-    learning_tasks::{question, repository},
+    learning_tasks::{
+        dto::{LearningMeaningChoice, LearningMeaningOption, LearningMultiSelect},
+        plans::dto::PracticeQuestionType as Kind,
+        question, repository,
+    },
     platform::hash_json,
     state::AppState,
 };
+use chrono::Utc;
 use uuid::Uuid;
 
 async fn lock(tx: &mut Tx<'_>, user: Uuid, id: Uuid, write: bool) -> Result<Task> {
@@ -49,6 +54,7 @@ struct WorkView {
     total: i64,
     answered: i64,
     correct: i64,
+    graded: i64,
     today_answered: i64,
     added: i32,
     removed: i32,
@@ -96,7 +102,7 @@ impl WorkView {
             progress: self.closed_progress.map(|p| p.0).unwrap_or(ClassProgress {
                 total: self.total,
                 answered: self.answered,
-                graded: self.answered,
+                graded: self.graded,
                 correct: self.correct,
                 covered: self.answered,
             }),
@@ -157,7 +163,7 @@ pub(super) async fn load(
                 AND d.status='pending' AND d.effective_at<=CASE WHEN $8 THEN transaction_timestamp() ELSE clock_timestamp() END)) active,
         ARRAY(SELECT c.name FROM class_recipients r JOIN class_members m ON m.id=r.member_id JOIN teacher_classes c ON c.id=r.class_id
             WHERE r.work_id=w.id AND m.status='approved' AND ($7::uuid IS NULL OR m.id=$7) ORDER BY c.name,c.id) class_names,
-        v.total,v.answered,v.correct,v.today_answered,src.*,
+        v.total,v.answered,v.correct,v.graded,v.today_answered,src.*,
         EXISTS(SELECT FROM class_available_goals g WHERE g.work_id=w.id AND NOT EXISTS(
             SELECT FROM class_answers a WHERE a.work_id=w.id AND a.goal_id=g.goal_id)) AS can_continue
         FROM page w JOIN class_tasks t ON t.id=w.task_id JOIN class_coverage v ON v.work_id=w.id
@@ -264,60 +270,260 @@ async fn task_ids_by_history(
         .fetch_all(&mut **tx).await.map_err(AppError::internal)
 }
 
-async fn candidate(tx: &mut Tx<'_>, work: Uuid, previous: Option<Uuid>) -> Result<Option<Goal>> {
-    let mut selected: Option<Goal> = sqlx::query_as(
-        "SELECT g.* FROM class_available_goals live JOIN class_goals g ON g.id=live.goal_id
-        LEFT JOIN class_answers a ON a.goal_id=g.id AND a.work_id=live.work_id
-        WHERE live.work_id=$1 AND (($2::uuid IS NULL AND a.id IS NULL) OR g.id=$2)
-        ORDER BY g.position LIMIT 1",
-    )
-    .bind(work)
-    .bind(previous)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(AppError::internal)?;
-    if let Some(g) = &mut selected {
-        if let Some(id) = g.entry_id {
-            let access = crate::lexicon::published::read_learning_in(tx, &[id]).await?;
-            if !access.get(&id).is_some_and(|p| {
-                p.teaching_eligible && Some(p.archive_generation) == g.archive_generation
-            }) {
-                return Err(changed());
-            }
-        }
-        if let Some(choice) = &g.exercise.answer.choice
-            && let Err(err) =
-                crate::question_bank::source::validate_question(tx, &choice.content).await
-        {
-            // Mixed tasks already have a validated spelling fallback. Never send a stale distractor.
-            if err.code() != crate::error::ErrorCode::LearningRunUnavailable {
-                return Err(err);
-            }
-            g.exercise.answer.choice = None;
-        }
-    }
-    Ok(selected)
+pub(super) async fn candidate(
+    tx: &mut Tx<'_>,
+    task: &Task,
+    work: Uuid,
+    previous: Option<Uuid>,
+) -> Result<Option<Goal>> {
+    Ok(select_candidate(tx, task, work, previous).await?.0)
 }
 
-fn question_id(
+async fn select_candidate(
+    tx: &mut Tx<'_>,
+    task: &Task,
+    work: Uuid,
+    previous: Option<Uuid>,
+) -> Result<(Option<Goal>, bool)> {
+    let mut position = -1;
+    loop {
+        let selected: Option<Goal> = sqlx::query_as(
+            "SELECT g.* FROM class_available_goals live JOIN class_goals g ON g.id=live.goal_id
+             LEFT JOIN class_answers a ON a.goal_id=g.id AND a.work_id=live.work_id
+             WHERE live.work_id=$1 AND (($2::uuid IS NULL AND a.id IS NULL) OR g.id=$2)
+               AND g.position>$3 ORDER BY g.position LIMIT 1",
+        )
+        .bind(work)
+        .bind(previous)
+        .bind(position)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+        let Some(mut goal) = selected else {
+            return Ok((None, position >= 0));
+        };
+        if usable_candidate(tx, task, &mut goal).await? {
+            return Ok((Some(goal), position >= 0));
+        }
+        if previous.is_some() {
+            // Replays are tied to the exact goal, never another student's assignment or variant.
+            return Ok((None, true));
+        }
+        position = goal.position;
+    }
+}
+
+async fn usable_candidate(tx: &mut Tx<'_>, task: &Task, g: &mut Goal) -> Result<bool> {
+    if let Some(id) = g.entry_id {
+        let access = crate::lexicon::published::read_learning_in(tx, &[id]).await?;
+        if !access.get(&id).is_some_and(|p| {
+            p.teaching_eligible
+                && Some(p.archive_generation) == g.archive_generation
+                && (g.exercise.answer.translation.is_none() || p.is_next)
+        }) {
+            return Ok(false);
+        }
+    }
+    if let Some(choice) = &g.exercise.answer.choice
+        && let Err(err) = crate::question_bank::source::validate_question(tx, &choice.content).await
+    {
+        if err.code() != crate::error::ErrorCode::LearningRunUnavailable {
+            return Err(err);
+        }
+        if task.question_types.is_some() {
+            return Ok(false);
+        }
+        // Only legacy mixed tasks have a validated spelling fallback.
+        g.exercise.answer.choice = None;
+    }
+    if let Some(multi) = &g.exercise.answer.multi_select {
+        let ids: Vec<_> = multi.options.iter().map(|o| o.source.entry_id).collect();
+        let publications = crate::lexicon::published::read_learning_in(tx, &ids).await?;
+        if multi.options.iter().any(|o| {
+            !publications
+                .get(&o.source.entry_id)
+                .is_some_and(|p| p.teaching_eligible && p.publication_id == o.source.publication_id)
+        }) {
+            return Ok(false);
+        }
+    }
+    if g.exercise.answer.follow_along.is_some()
+        && crate::follow_along::source::frozen_audio_key(tx, &speech_question(g, g.id)?)
+            .await?
+            .is_none()
+    {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+pub(super) fn question_id(
     work_id: Uuid,
     task: &Task,
-    goal: Uuid,
-    choice: bool,
+    goal: &Goal,
     day: chrono::NaiveDate,
 ) -> Result<Uuid> {
-    let hash = hash_json(&(
-        work_id,
-        goal,
-        choice,
-        task.scope_revision,
-        (task.kind == "daily").then_some(day),
-    ))?;
+    let day = (task.kind == "daily").then_some(day);
+    let hash = if task.question_types.is_some() {
+        hash_json(&(
+            work_id,
+            goal.id,
+            goal.exercise.question_type(),
+            task.scope_revision,
+            day,
+        ))?
+    } else {
+        hash_json(&(
+            work_id,
+            goal.id,
+            goal.exercise.answer.choice.is_some(),
+            task.scope_revision,
+            day,
+        ))?
+    };
     let mut bytes = [0; 16];
     bytes.copy_from_slice(&hash[..16]);
     Ok(Uuid::from_bytes(bytes))
 }
-pub(super) async fn next(state: &AppState, auth: &AuthUser, id: Uuid) -> Result<ClassTurn> {
+
+pub(crate) async fn speech_attempt_context<'a>(
+    state: &'a AppState,
+    auth: &AuthUser,
+    work_id: Uuid,
+    question: Uuid,
+) -> Result<(Tx<'a>, crate::follow_along::source::Question, String)> {
+    use crate::{error::ErrorCode, follow_along::service::changed as speech_changed};
+    let speech_conflict = |error: AppError| {
+        if error.code() == ErrorCode::RevisionConflict {
+            speech_changed()
+        } else {
+            error
+        }
+    };
+    let (mut tx, task, work, day) = begin_answer(state, auth, work_id)
+        .await
+        .map_err(speech_conflict)?;
+    if task.question_types.is_none() {
+        return Err(speech_changed());
+    }
+    let goal = current_goal(&mut tx, &task, &work, day, question)
+        .await
+        .map_err(speech_conflict)?;
+    let q = speech_question(&goal, question).map_err(speech_conflict)?;
+    let key = crate::follow_along::source::frozen_audio_key(&mut tx, &q)
+        .await?
+        .ok_or_else(speech_changed)?;
+    Ok((tx, q, key))
+}
+
+pub(super) fn speech_question(
+    goal: &Goal,
+    id: Uuid,
+) -> Result<crate::follow_along::source::Question> {
+    let prompt = goal
+        .exercise
+        .answer
+        .follow_along
+        .as_ref()
+        .ok_or_else(changed)?;
+    Ok(prompt.question(
+        id,
+        goal.position + 1,
+        goal.entry_id.ok_or_else(changed)?,
+        *goal.memberships.first().ok_or_else(changed)?,
+    ))
+}
+
+async fn exercise_view(
+    tx: &mut Tx<'_>,
+    goal: &Goal,
+    id: Uuid,
+    configured: bool,
+) -> Result<ClassExercise> {
+    let exercise = &goal.exercise;
+    let snapshot = &exercise.answer;
+    let kind = configured.then(|| exercise.question_type());
+    let meaning_choice = snapshot
+        .choice
+        .as_ref()
+        .filter(|_| kind == Some(Kind::SingleChoice))
+        .map(|choice| {
+            Ok::<_, AppError>(LearningMeaningChoice {
+                spelling: choice.content.target.spelling.clone(),
+                options: choice
+                    .options
+                    .iter()
+                    .map(|o| {
+                        Ok(LearningMeaningOption {
+                            option_id: o.option_id.clone(),
+                            definition: choice.definition_for(o)?.into(),
+                        })
+                    })
+                    .collect::<Result<_>>()?,
+            })
+        })
+        .transpose()?;
+    let multi_select = snapshot
+        .multi_select
+        .as_ref()
+        .map(|multi| LearningMultiSelect {
+            text: multi.prompt.clone(),
+            list_scoped: multi.list_scoped.then_some(true),
+            highlight_start: multi.highlight_start,
+            highlight_end: multi.highlight_end,
+            options: multi
+                .options
+                .iter()
+                .map(|o| LearningMeaningOption {
+                    option_id: o.option_id.clone(),
+                    definition: o.definition.clone(),
+                })
+                .collect(),
+        });
+    let follow_along = if kind == Some(Kind::FollowAlong) {
+        let q = speech_question(goal, id)?;
+        let available = crate::follow_along::source::frozen_audio_key(tx, &q)
+            .await?
+            .is_some();
+        Some(q.view(available))
+    } else {
+        None
+    };
+    let translation = if let Some(example) = &snapshot.translation {
+        let progress = super::translation::progress(tx, id).await?;
+        Some(progress.view(example, Utc::now()))
+    } else {
+        None
+    };
+    Ok(ClassExercise {
+        id,
+        question_type: kind,
+        definition: if kind.is_none() || kind == Some(Kind::Spelling) {
+            exercise.prompt.definition.clone()
+        } else {
+            String::new()
+        },
+        part_of_speech: exercise.prompt.part_of_speech.clone(),
+        options: if configured {
+            vec![]
+        } else {
+            snapshot.choice.as_ref().map_or_else(Vec::new, |c| {
+                c.options.iter().map(|o| o.spelling.clone()).collect()
+            })
+        },
+        meaning_choice,
+        multi_select,
+        follow_along,
+        translation,
+    })
+}
+
+pub(super) async fn next(
+    state: &AppState,
+    auth: &AuthUser,
+    id: Uuid,
+    capable: bool,
+) -> Result<ClassTurn> {
     let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
     repository::learner(&mut tx, auth).await?;
     let task = lock(&mut tx, auth.subject, id, false).await?;
@@ -325,17 +531,20 @@ pub(super) async fn next(state: &AppState, auth: &AuthUser, id: Uuid) -> Result<
     let mut work = view(&mut tx, auth.subject, id).await?;
     let mut question = None;
     if work.status == "ready" {
-        if let Some(g) = candidate(&mut tx, id, None).await? {
-            let exercise = g.exercise.0;
-            let options = exercise.answer.choice.map_or_else(Vec::new, |c| {
-                c.options.into_iter().map(|o| o.spelling).collect()
-            });
-            question = Some(ClassExercise {
-                id: question_id(id, &task, g.id, !options.is_empty(), day)?,
-                definition: exercise.prompt.definition,
-                part_of_speech: exercise.prompt.part_of_speech,
-                options,
-            });
+        let configured = task.question_types.is_some();
+        if configured && !capable {
+            return Err(AppError::conflict(
+                crate::error::ErrorCode::LearningRunUnavailable,
+                None,
+                "请更新客户端后继续班级练习",
+            ));
+        }
+        let (goal, blocked) = select_candidate(&mut tx, &task, id, None).await?;
+        work.blocked |= blocked;
+        if let Some(g) = goal {
+            question = Some(
+                exercise_view(&mut tx, &g, question_id(id, &task, &g, day)?, configured).await?,
+            );
         } else {
             work.blocked = true;
             work.status = "paused".into();
@@ -354,29 +563,42 @@ pub(super) async fn next(state: &AppState, auth: &AuthUser, id: Uuid) -> Result<
     Ok(ClassTurn { work, question })
 }
 
-fn result(g: &Goal, correct: bool) -> ClassAnswer {
+fn result(g: &Goal, configured: bool, correct: bool, graded: bool) -> Result<ClassAnswer> {
     let a = &g.exercise.answer;
-    let word = a
-        .choice
-        .as_ref()
-        .and_then(|c| {
-            c.options
+    let answer = match (&a.choice, &a.multi_select) {
+        (Some(choice), _) => {
+            let option = choice
+                .options
                 .iter()
-                .find(|o| o.option_id == c.correct_option_id)
-        })
-        .map(|o| o.spelling.clone())
-        .unwrap_or_else(|| a.answers.join(" / "));
-    ClassAnswer {
+                .find(|o| o.option_id == choice.correct_option_id)
+                .ok_or_else(changed)?;
+            if configured {
+                choice.definition_for(option)?.to_owned()
+            } else {
+                option.spelling.clone()
+            }
+        }
+        (_, Some(multi)) => multi
+            .options
+            .iter()
+            .filter(|o| o.correct)
+            .map(|o| o.definition.as_str())
+            .collect::<Vec<_>>()
+            .join(" / "),
+        _ => a.answers.join(" / "),
+    };
+    Ok(ClassAnswer {
         correct,
-        answer: word,
-    }
+        answer,
+        graded: configured.then_some(graded),
+    })
 }
-pub(super) async fn answer(
-    state: &AppState,
+
+pub(super) async fn begin_answer<'a>(
+    state: &'a AppState,
     auth: &AuthUser,
     id: Uuid,
-    input: ClassResponse,
-) -> Result<ClassAnswer> {
+) -> Result<(Tx<'a>, Task, ClassWork, chrono::NaiveDate)> {
     let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
     sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
         .bind(auth.subject)
@@ -387,68 +609,186 @@ pub(super) async fn answer(
     let task = lock(&mut tx, auth.subject, id, true).await?;
     let day = today(&mut tx).await?;
     let work = view(&mut tx, auth.subject, id).await?;
-    // A paused work can still have a receipt for its last authorised question.
-    // The projection strips all sources on revocation; candidate rechecks the exact goal below.
     if work.class_names.is_empty() || work.wordlists.is_empty() {
         return Err(changed());
     }
+    Ok((tx, task, work, day))
+}
+pub(super) async fn answer(
+    state: &AppState,
+    auth: &AuthUser,
+    id: Uuid,
+    input: ClassResponse,
+) -> Result<ClassAnswer> {
+    let (mut tx, task, work, day) = begin_answer(state, auth, id).await?;
+    let configured = task.question_types.is_some();
     let hash = hash_json(&input)?;
-    if let Some((goal,prior,correct))=sqlx::query_as::<_,(Uuid,Vec<u8>,bool)>("SELECT goal_id,request_hash,correct FROM class_answers WHERE work_id=$1 AND request_key=$2")
+    if let Some((goal,prior,correct,graded))=sqlx::query_as::<_,(Uuid,Vec<u8>,bool,bool)>("SELECT goal_id,request_hash,correct,graded FROM class_answers WHERE work_id=$1 AND request_key=$2")
         .bind(id).bind(input.idempotency_key).fetch_optional(&mut *tx).await.map_err(AppError::internal)?{
         if prior!=hash{return Err(changed())}
-        let g=candidate(&mut tx,id,Some(goal)).await?.ok_or_else(changed)?;
-        return Ok(result(&g,correct));
+        let g=candidate(&mut tx,&task,id,Some(goal)).await?.ok_or_else(changed)?;
+        return result(&g,configured,correct,graded);
     }
-    if work.status != "ready" {
-        return Err(changed());
-    }
-    let g = candidate(&mut tx, id, None).await?.ok_or_else(changed)?;
-    if input.question_id != question_id(id, &task, g.id, g.exercise.answer.choice.is_some(), day)?
-        || task.expired(day)
-        || task.scheduled(day)
-    {
-        return Err(changed());
-    }
+    let g = current_goal(&mut tx, &task, &work, day, input.question_id).await?;
     let snapshot = &g.exercise.answer;
-    let (kind, correct) = if let Some(c) = &snapshot.choice {
-        let option = c
-            .options
-            .iter()
-            .find(|o| o.spelling == input.answer)
-            .ok_or_else(|| invalid("请重新选择答案"))?;
-        (
-            "choice",
-            crate::question_bank::learning::grade(snapshot, &option.option_id)?.1,
-        )
-    } else {
-        (
-            "spelling",
-            question::grade_spelling(snapshot, &input.answer)?.1,
-        )
+    let (kind, correct, graded) = match g.exercise.question_type() {
+        Kind::MultiSelect if input.answer.is_empty() && input.follow_along_attempt_id.is_none() => {
+            (
+                "multi_select",
+                snapshot
+                    .multi_select
+                    .as_ref()
+                    .ok_or_else(changed)?
+                    .grade(input.selected_option_ids.as_deref().unwrap_or_default())?,
+                true,
+            )
+        }
+        Kind::FollowAlong if input.answer.is_empty() && input.selected_option_ids.is_none() => {
+            let mut confirmed = false;
+            if let Some(attempt_id) = input.follow_along_attempt_id {
+                use crate::follow_along::{
+                    dto::FollowAlongOutcome, service::saved_attempt, source::frozen_audio_key,
+                };
+                let question = speech_question(&g, input.question_id)?;
+                frozen_audio_key(&mut tx, &question)
+                    .await?
+                    .ok_or_else(changed)?;
+                let outcome = saved_attempt(&mut tx, question.id, attempt_id)
+                    .await?
+                    .filter(|row| !row.canceled)
+                    .and_then(|row| row.outcome)
+                    .ok_or_else(changed)?;
+                match outcome {
+                    FollowAlongOutcome::Confirmed => confirmed = true,
+                    FollowAlongOutcome::Uncertain => {}
+                    FollowAlongOutcome::NoSpeech => return Err(changed()),
+                }
+            }
+            ("follow_along", confirmed, confirmed)
+        }
+        Kind::SingleChoice
+            if input.selected_option_ids.is_none() && input.follow_along_attempt_id.is_none() =>
+        {
+            let option_id = if configured {
+                input.answer.as_str()
+            } else {
+                &snapshot
+                    .choice
+                    .as_ref()
+                    .ok_or_else(changed)?
+                    .options
+                    .iter()
+                    .find(|o| o.spelling == input.answer)
+                    .ok_or_else(|| invalid("请重新选择答案"))?
+                    .option_id
+            };
+            (
+                "choice",
+                crate::question_bank::learning::grade(snapshot, option_id)?.1,
+                true,
+            )
+        }
+        Kind::Spelling
+            if input.selected_option_ids.is_none() && input.follow_along_attempt_id.is_none() =>
+        {
+            (
+                "spelling",
+                question::grade_spelling(snapshot, &input.answer)?.1,
+                true,
+            )
+        }
+        _ => return Err(invalid("作答格式与当前题型不符")),
     };
+    save_answer(
+        &mut tx,
+        state,
+        auth,
+        &task,
+        &work,
+        &g,
+        AnswerRecord {
+            key: input.idempotency_key,
+            hash,
+            day,
+            kind,
+            correct,
+            graded,
+        },
+    )
+    .await?;
+    tx.commit().await.map_err(AppError::internal)?;
+    result(&g, configured, correct, graded)
+}
+
+pub(super) async fn current_goal(
+    tx: &mut Tx<'_>,
+    task: &Task,
+    work: &ClassWork,
+    day: chrono::NaiveDate,
+    question: Uuid,
+) -> Result<Goal> {
+    if work.status != "ready" || task.expired(day) || task.scheduled(day) {
+        return Err(changed());
+    }
+    let goal = candidate(tx, task, work.id, None)
+        .await?
+        .ok_or_else(changed)?;
+    if question != question_id(work.id, task, &goal, day)? {
+        return Err(changed());
+    }
+    Ok(goal)
+}
+
+pub(super) struct AnswerRecord {
+    pub key: Uuid,
+    pub hash: Vec<u8>,
+    pub day: chrono::NaiveDate,
+    pub kind: &'static str,
+    pub correct: bool,
+    pub graded: bool,
+}
+
+pub(super) async fn save_answer(
+    tx: &mut Tx<'_>,
+    state: &AppState,
+    auth: &AuthUser,
+    task: &Task,
+    work: &ClassWork,
+    g: &Goal,
+    record: AnswerRecord,
+) -> Result<()> {
+    let id = work.id;
+    let snapshot = &g.exercise.answer;
+    let AnswerRecord {
+        key,
+        hash,
+        day,
+        kind,
+        correct,
+        graded,
+    } = record;
     let answer_id = Uuid::now_v7();
-    sqlx::query("INSERT INTO class_answers(id,work_id,goal_id,unit_key,request_key,request_hash,business_day,correct,question_type)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(answer_id).bind(id).bind(g.id).bind(&g.unit_key).bind(input.idempotency_key)
-        .bind(hash).bind(day).bind(correct).bind(kind).execute(&mut *tx).await.map_err(AppError::internal)?;
+    sqlx::query("INSERT INTO class_answers(id,work_id,goal_id,unit_key,request_key,request_hash,business_day,correct,question_type,graded)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)").bind(answer_id).bind(id).bind(g.id).bind(&g.unit_key).bind(key)
+        .bind(hash).bind(day).bind(correct).bind(kind).bind(graded).execute(&mut **tx).await.map_err(AppError::internal)?;
     // Public study facts may contribute to the learner's own wordlist. Private classroom grants never do.
     sqlx::query("INSERT INTO class_progress_sources(answer_id,wordlist_id,membership,public_generation,custom_word)
         SELECT $1,s.wordlist_id,x.membership,CASE WHEN w.owner_user_id=$5 THEN NULL ELSE s.public_generation END,$6
         FROM unnest($2::uuid[],$3::uuid[]) x(list_id,membership) JOIN class_source_access s ON s.wordlist_id=x.list_id
         JOIN wordlists w ON w.id=s.wordlist_id WHERE s.task_id=$4 AND s.available AND s.public_generation IS NOT NULL")
         .bind(answer_id).bind(&g.sources).bind(&g.memberships).bind(task.id).bind(auth.subject)
-        .bind(snapshot.custom_word.as_ref().map(sqlx::types::Json)).execute(&mut *tx).await.map_err(AppError::internal)?;
+        .bind(snapshot.custom_word.as_ref().map(sqlx::types::Json)).execute(&mut **tx).await.map_err(AppError::internal)?;
     if state.learning_memory_enabled && kind == "spelling" && g.entry_id.is_some() {
-        remember(&mut tx, auth, answer_id, &g).await?;
+        remember(tx, auth, answer_id, g).await?;
     }
     if work.progress.answered + 1 == work.progress.total && task.kind != "fixed" {
-        reports::finish(&mut tx, task.id, id).await?;
+        reports::finish(tx, task.id, id).await?;
     }
-    repository::learner(&mut tx, auth).await?;
-    if task.kind == "daily" && today(&mut tx).await? != day {
+    repository::learner(tx, auth).await?;
+    if task.kind == "daily" && today(tx).await? != day {
         return Err(changed());
     }
-    tx.commit().await.map_err(AppError::internal)?;
-    Ok(result(&g, correct))
+    Ok(())
 }
 
 async fn remember(tx: &mut Tx<'_>, auth: &AuthUser, answer: Uuid, g: &Goal) -> Result<()> {

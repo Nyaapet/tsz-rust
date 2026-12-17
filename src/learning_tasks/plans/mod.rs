@@ -3,7 +3,7 @@
 //! Main record: tsz/docs/features/task-spelling-creation/.
 pub mod dto;
 pub mod handler;
-pub(super) mod mixed_questions;
+pub(crate) mod mixed_questions;
 pub(crate) mod preview_cache;
 mod queries;
 pub(crate) mod readiness;

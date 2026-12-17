@@ -410,6 +410,121 @@ async fn equipped(pool: &PgPool) -> (AppState, AuthUser, Uuid, [Uuid; 3], [Strin
 }
 
 #[sqlx::test]
+async fn class_follow_along_rejects_no_speech_and_records_skip_without_a_grade(pool: PgPool) {
+    use wordlists_support::classroom::{assignment, request};
+    let (state, learner, list, _, _) = equipped(&pool).await;
+    tsz_rust::lexicon_next::backfill_learning_publications(&pool)
+        .await
+        .unwrap();
+    publish_list(&pool, list).await;
+    let (task, work) = assignment(&state, &learner, &json!(list), &["follow_along"]).await;
+    let (status, turn) = request(
+        &state,
+        &learner,
+        "GET",
+        &format!("{work}/next"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200, "{turn}");
+    let q = &turn["question"];
+    let id = q["id"].as_str().unwrap();
+    assert_eq!(q["question_type"], "follow_along");
+    assert_eq!(q["follow_along"]["content_available"], true);
+    let path = format!("{work}/questions/{id}/follow-along");
+    assert_eq!(
+        request(
+            &state,
+            &learner,
+            "GET",
+            &format!("{path}/audio"),
+            Value::Null
+        )
+        .await
+        .0,
+        200
+    );
+    let attempt = Uuid::now_v7();
+    let (status, assessed) =
+        put_silence(&state, &learner, &format!("{path}/attempts/{attempt}")).await;
+    assert_eq!(status, 200, "{assessed}");
+    assert_eq!(assessed["outcome"], "no_speech");
+    let mut submission = json!({"question_id":id,"answer":"","follow_along_attempt_id":attempt,"idempotency_key":Uuid::now_v7()});
+    let path = format!("{work}/answers");
+    assert_eq!(
+        request(&state, &learner, "POST", &path, submission.clone())
+            .await
+            .0,
+        409
+    );
+    submission
+        .as_object_mut()
+        .unwrap()
+        .remove("follow_along_attempt_id");
+    let (status, reply) = request(&state, &learner, "POST", &path, submission).await;
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(reply["graded"], false);
+    let (_, detail) = request(
+        &state,
+        &learner,
+        "GET",
+        &format!("/api/v1/teacher/tasks/{task}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(detail["task"]["accuracy"], Value::Null);
+    assert_eq!(detail["members"][0]["progress"]["answered"], 1);
+    assert_eq!(detail["members"][0]["progress"]["graded"], 0);
+    let (status, overview) = request(
+        &state,
+        &learner,
+        "GET",
+        &format!("/api/v1/me/wordlists/{list}/learning-progress"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200, "{overview}");
+    assert!(
+        !overview["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["units"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|unit| unit["results"]
+                    .as_array()
+                    .is_some_and(|results| !results.is_empty()))),
+        "{overview}"
+    );
+    let (_, next) = request(
+        &state,
+        &learner,
+        "GET",
+        &format!("{work}/next"),
+        Value::Null,
+    )
+    .await;
+    let id = next["question"]["id"].as_str().unwrap();
+    sqlx::query("UPDATE wordlists SET classroom_generation=classroom_generation+1 WHERE id=$1")
+        .bind(list)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, expired) = request(
+        &state,
+        &learner,
+        "GET",
+        &format!("{work}/questions/{id}/follow-along/audio"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 409, "{expired}");
+    assert_eq!(expired["code"], "learning_task_conflict", "{expired}");
+}
+
+#[sqlx::test]
 async fn published_short_phrase_with_matching_demo_is_available_in_both_follow_along_paths(
     pool: PgPool,
 ) {

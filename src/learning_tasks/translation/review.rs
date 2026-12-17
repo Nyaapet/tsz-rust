@@ -16,7 +16,7 @@ const MAX_RESPONSE: usize = 32 * 1024;
 const DEEPSEEK_ENDPOINT: &str = "https://api.deepseek.com/chat/completions";
 const DEEPSEEK_MODEL: &str = "deepseek-flash";
 
-pub(super) type ReviewAdmission<'a> = SemaphorePermit<'a>;
+pub(crate) type ReviewAdmission<'a> = SemaphorePermit<'a>;
 
 pub(crate) struct Reviewer {
     endpoint: reqwest::Url,
@@ -123,7 +123,7 @@ impl Reviewer {
         })
     }
 
-    pub(super) async fn admit(
+    pub(crate) async fn admit(
         &self,
         state: &AppState,
         learner: Uuid,
@@ -165,7 +165,7 @@ impl Reviewer {
         request
     }
 
-    pub(super) async fn assess(
+    pub(crate) async fn assess(
         &self,
         _admission: ReviewAdmission<'_>,
         example: &TranslationExample,

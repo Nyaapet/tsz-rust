@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+pub mod classroom;
 pub mod next;
 use serde_json::{Value, json};
 use sqlx::PgPool;

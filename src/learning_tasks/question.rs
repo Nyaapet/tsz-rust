@@ -22,7 +22,7 @@ pub const ANSWER_NORMALIZATION_VERSION: i16 = 1;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnswerSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) translation: Option<super::translation::TranslationExample>,
+    pub(crate) translation: Option<super::translation::TranslationExample>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) translation_variants: Vec<super::translation::TranslationExample>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

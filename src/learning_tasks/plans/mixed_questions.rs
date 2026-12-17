@@ -150,6 +150,60 @@ pub(in crate::learning_tasks) async fn pool(
     Ok(result)
 }
 
+pub(crate) async fn class_candidates(
+    tx: &mut Tx<'_>,
+    access: &SourceAccess,
+    context: &LearningContext,
+    kinds: &[Kind],
+) -> Result<Vec<Candidate>, AppError> {
+    use crate::question_bank::list_choices;
+    if kinds.is_empty() {
+        return Ok(Vec::new());
+    }
+    let single = kinds.contains(&Kind::SingleChoice);
+    let multi = kinds.contains(&Kind::MultiSelect);
+    let spelling = kinds.contains(&Kind::Spelling);
+    let (question_type, policy) = match (multi, single, spelling) {
+        (true, true, true) => (
+            Some(choice::MULTI_SELECT),
+            Some(choice::MULTI_SINGLE_SPELLING_POLICY),
+        ),
+        (true, true, false) => (
+            Some(choice::MULTI_SELECT),
+            Some(choice::MULTI_SINGLE_POLICY),
+        ),
+        (true, false, true) => (Some(choice::MULTI_SELECT), Some(choice::MIXED_POLICY)),
+        (true, false, false) => (Some(choice::MULTI_SELECT), Some(choice::STRICT_POLICY)),
+        (false, true, _) => (Some(choice::CHOICE_EN_TO_ZH), Some(choice::STRICT_POLICY)),
+        _ => (None, None),
+    };
+    let extra = ExtraQuestions {
+        prepare_multiselect_review: false,
+        follow_along: kinds
+            .contains(&Kind::FollowAlong)
+            .then_some(FollowAlongMode::MixedV1),
+        translation: kinds
+            .contains(&Kind::Translation)
+            .then_some(TranslationMode::MixedV1),
+    };
+    let (_, slots, _) = available_slots(tx, access, context, question_type, policy, extra).await?;
+    let mut candidates = interleave(slots, kinds);
+    if candidates.iter().any(|c| list_choices::is_list(&c.answer)) {
+        let sources = access.learning_sources(&context.english_variant)?;
+        let mut pool = list_choices::Pool::for_sources(tx, &sources, context).await?;
+        let mut frozen = Vec::with_capacity(candidates.len());
+        for mut candidate in candidates {
+            if !list_choices::is_list(&candidate.answer)
+                || pool.freeze_assignment(tx, &mut candidate, context).await?
+            {
+                frozen.push(candidate);
+            }
+        }
+        candidates = frozen;
+    }
+    Ok(candidates)
+}
+
 pub(super) async fn refresh_pool(
     tx: &mut Tx<'_>,
     access: &SourceAccess,

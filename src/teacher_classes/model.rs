@@ -1,3 +1,4 @@
+use crate::learning_tasks::plans::dto::PracticeQuestionType;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
@@ -163,6 +164,9 @@ pub struct ClassUnit {
     pub answered: i64,
     pub correct: i64,
     pub question_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub graded: Option<i64>,
 }
 
 #[derive(Clone, Serialize, Deserialize, ToSchema)]
@@ -195,6 +199,9 @@ pub struct ClassTask {
     pub name: String,
     pub kind: String,
     pub question_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub question_types: Option<Vec<PracticeQuestionType>>,
     pub classes: Vec<ClassTarget>,
     pub item_count: i64,
     #[schema(required = true)]
@@ -236,6 +243,9 @@ pub struct TaskDraft {
     pub wordlist_ids: Vec<Uuid>,
     pub kind: String,
     pub question_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub question_types: Option<Vec<PracticeQuestionType>>,
     #[schema(required = true)]
     pub daily_count: Option<i64>,
     #[schema(required = true)]
@@ -256,6 +266,15 @@ pub struct TaskPreview {
     pub private_count: i64,
     pub insufficient_days: bool,
     pub missing_settings: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub missing_question_types: Option<Vec<PracticeQuestionType>>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClassTaskQuestionTypes {
+    pub question_types: Vec<PracticeQuestionType>,
 }
 
 #[derive(Clone, Serialize, Deserialize, ToSchema)]
@@ -297,13 +316,28 @@ pub struct ClassWork {
     pub wordlists: Vec<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClassExercise {
     pub id: Uuid,
     pub definition: String,
     pub part_of_speech: String,
     pub options: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub question_type: Option<PracticeQuestionType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub meaning_choice: Option<crate::learning_tasks::dto::LearningMeaningChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub multi_select: Option<crate::learning_tasks::dto::LearningMultiSelect>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub follow_along: Option<crate::follow_along::dto::FollowAlongQuestion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub translation: Option<crate::learning_tasks::translation::LearningTranslationQuestion>,
 }
 
 #[derive(Clone, Serialize, Deserialize, ToSchema)]
@@ -311,9 +345,12 @@ pub struct ClassExercise {
 pub struct ClassAnswer {
     pub correct: bool,
     pub answer: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub graded: Option<bool>,
 }
 
-#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClassTurn {
     pub work: ClassWork,
@@ -327,6 +364,12 @@ pub struct ClassResponse {
     pub question_id: Uuid,
     pub answer: String,
     pub idempotency_key: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, max_items = 6)]
+    pub selected_option_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub follow_along_attempt_id: Option<Uuid>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -389,6 +432,9 @@ pub struct PublishTask {
     pub wordlist_ids: Vec<Uuid>,
     pub kind: String,
     pub question_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub question_types: Option<Vec<PracticeQuestionType>>,
     #[schema(required = true)]
     pub daily_count: Option<i64>,
     #[schema(required = true)]

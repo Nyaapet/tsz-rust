@@ -273,6 +273,54 @@ async fn create_direct_plan(
 }
 
 #[sqlx::test]
+async fn class_translation_retries_review_and_reveals_without_double_counting(pool: PgPool) {
+    use wordlists_support::classroom::{assignment, request};
+    let (state, auth, list) = direct_translation_list(&pool).await;
+    let (url, server) = examiner(Router::new().route(
+        "/review",
+        axum::routing::post(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE }),
+    ))
+    .await;
+    let state = state.with_translation_reviewer_for_test(&url);
+    let (task, work) = assignment(&state, &auth, &list, &["translation"]).await;
+    let (status, turn) = request(&state, &auth, "GET", &format!("{work}/next"), Value::Null).await;
+    assert_eq!(status, 200, "{turn}");
+    assert_eq!(turn["question"]["question_type"], "translation");
+    assert!(turn["question"]["translation"].get("reference").is_none());
+    let id = turn["question"]["id"].as_str().unwrap();
+    let path = format!("{work}/questions/{id}/translation");
+    for input in [
+        json!({"idempotency_key":Uuid::now_v7(),"action":"submit","answer":"Place the picture on the table."}),
+        json!({"idempotency_key":Uuid::now_v7(),"action":"retry"}),
+    ] {
+        let (status, receipt) = request(&state, &auth, "POST", &path, input).await;
+        assert_eq!(status, 200, "{receipt}");
+        assert_eq!(receipt["question"]["stage"], "review");
+        assert_eq!(receipt["work"]["progress"]["answered"], 0);
+    }
+    let reveal = json!({"idempotency_key":Uuid::now_v7(),"action":"reveal"});
+    for _ in 0..2 {
+        let (status, receipt) = request(&state, &auth, "POST", &path, reveal.clone()).await;
+        assert_eq!(status, 200, "{receipt}");
+        assert_eq!(receipt["question"]["stage"], "complete");
+        assert!(receipt["question"]["reference"].is_string());
+        assert_eq!(receipt["work"]["progress"]["answered"], 1);
+        assert_eq!(receipt["work"]["progress"]["graded"], 0);
+    }
+    let (_, report) = request(
+        &state,
+        &auth,
+        "GET",
+        &format!("/api/v1/teacher/tasks/{task}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(report["task"]["accuracy"], Value::Null);
+    assert_eq!(report["task"]["completed"], 1);
+    server.abort();
+}
+
+#[sqlx::test]
 async fn pure_spelling_does_not_resume_an_unfinished_translation_run(pool: PgPool) {
     let (state, auth, list) = direct_translation_list(&pool).await;
     let base = json!({

@@ -31,7 +31,7 @@ pub enum TranslationAction {
 #[derive(Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SubmitLearningTranslation {
-    idempotency_key: Uuid,
+    pub(crate) idempotency_key: Uuid,
     action: TranslationAction,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, max_length = 600)]
@@ -39,7 +39,7 @@ pub struct SubmitLearningTranslation {
 }
 
 impl SubmitLearningTranslation {
-    fn validate(&mut self) -> Result<(), AppError> {
+    pub(crate) fn validate(&mut self) -> Result<(), AppError> {
         match (self.action, self.answer.as_mut()) {
             (TranslationAction::Submit | TranslationAction::Rewrite, Some(answer)) => {
                 if answer.chars().count() > 600
@@ -111,10 +111,10 @@ enum Event {
     Reviewed(Uuid, Option<TranslationAssessment>),
 }
 
-struct ReviewWork {
-    id: Uuid,
-    answer: String,
-    example: TranslationExample,
+pub(crate) struct ReviewWork {
+    pub id: Uuid,
+    pub answer: String,
+    pub example: TranslationExample,
 }
 
 impl QuestionHandle<'_> {
@@ -147,31 +147,13 @@ impl QuestionHandle<'_> {
         let time = now(&mut tx).await?;
         match &event {
             Event::Request(input) => {
-                let digest = hash(input)?;
-                if let Some((_, stored)) = progress
-                    .requests
-                    .iter()
-                    .find(|(id, _)| *id == input.idempotency_key)
-                {
-                    match_hash(stored, &digest)?;
+                if !progress.register(input)? {
                     return Ok(None);
                 }
-                if progress.completed {
-                    return Err(AppError::conflict(
-                        ErrorCode::LearningAlreadyAnswered,
-                        None,
-                        "该题已完成",
-                    ));
-                }
-                progress.requests.push((input.idempotency_key, digest));
             }
             Event::Reviewed(id, _) => {
                 // A reveal, superseded lease or expired review cannot change a settled answer.
-                if progress.completed
-                    || !progress
-                        .active_check()
-                        .is_some_and(|check| check.review_id == *id && check.pending(time))
-                {
+                if !progress.review_is_live(*id, time) {
                     return Ok(None);
                 }
             }
@@ -263,11 +245,55 @@ impl QuestionHandle<'_> {
 }
 
 impl TranslationProgress {
+    pub(crate) fn register(&mut self, input: &SubmitLearningTranslation) -> Result<bool, AppError> {
+        let digest = hash(input)?;
+        if let Some((_, stored)) = self
+            .requests
+            .iter()
+            .find(|(id, _)| *id == input.idempotency_key)
+        {
+            match_hash(stored, &digest)?;
+            return Ok(false);
+        }
+        if self.completed {
+            return Err(AppError::conflict(
+                ErrorCode::LearningAlreadyAnswered,
+                None,
+                "该题已完成",
+            ));
+        }
+        self.requests.push((input.idempotency_key, digest));
+        Ok(true)
+    }
+
+    pub(crate) fn review_is_live(&self, id: Uuid, now: DateTime<Utc>) -> bool {
+        !self.completed
+            && self
+                .rewrite
+                .as_ref()
+                .or(self.first.as_ref())
+                .is_some_and(|check| check.review_id == id && check.pending(now))
+    }
+
+    pub(crate) fn class_grade(&self) -> Option<(bool, bool)> {
+        self.completed.then(|| {
+            let meaning = self
+                .first
+                .as_ref()
+                .and_then(|check| check.assessment.as_ref())
+                .map(|a| a.meaning);
+            (
+                meaning == Some(Judgment::Correct),
+                matches!(meaning, Some(Judgment::Correct | Judgment::NeedsWork)),
+            )
+        })
+    }
+
     fn active_check(&mut self) -> Option<&mut Check> {
         self.rewrite.as_mut().or(self.first.as_mut())
     }
 
-    fn apply(
+    pub(crate) fn apply(
         &mut self,
         input: SubmitLearningTranslation,
         example: &TranslationExample,
@@ -311,7 +337,7 @@ impl TranslationProgress {
         }
     }
 
-    fn accept_review(&mut self, assessment: Option<TranslationAssessment>) {
+    pub(crate) fn accept_review(&mut self, assessment: Option<TranslationAssessment>) {
         let rewrite = self.rewrite.is_some();
         let check = self.active_check().expect("review has a submission");
         check.retryable = assessment.is_none();

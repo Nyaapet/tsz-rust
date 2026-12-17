@@ -5,6 +5,7 @@ use crate::{
     error::AppError,
     learning_tasks::{
         dto::{LearningContext, LearningPrompt},
+        plans::{dto::PracticeQuestionType, mixed_questions::class_candidates},
         question::{self, AnswerSnapshot, Candidate},
         repository,
     },
@@ -34,6 +35,30 @@ pub(super) struct Exercise {
     pub pos_id: Option<Uuid>,
     pub sense_id: Option<Uuid>,
 }
+impl Exercise {
+    pub(super) fn question_type(&self) -> PracticeQuestionType {
+        let answer = &self.answer;
+        if answer.translation.is_some() {
+            PracticeQuestionType::Translation
+        } else if answer.follow_along.is_some() {
+            PracticeQuestionType::FollowAlong
+        } else if answer.multi_select.is_some() {
+            PracticeQuestionType::MultiSelect
+        } else if answer.choice.is_some() {
+            PracticeQuestionType::SingleChoice
+        } else {
+            PracticeQuestionType::Spelling
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum QuestionMode<'a> {
+    Spelling,
+    LegacyMixed,
+    Configured(&'a [PracticeQuestionType]),
+}
+
 #[derive(Serialize, sqlx::FromRow)]
 pub(super) struct Goal {
     pub id: Uuid,
@@ -142,11 +167,16 @@ fn add_goal(goals: &mut BTreeMap<(String, String), Goal>, profile: &str, c: Cand
     let key = (profile.to_owned(), c.unit_key.clone());
     // A publication from a previous archive generation is never a grant for the new one.
     // Only the list currently being authorised may carry the replacement.
-    if goals
-        .get(&key)
-        .is_some_and(|old| old.archive_generation != c.entry_archive_generation)
-    {
-        goals.remove(&key);
+    if let Some(old) = goals.get(&key) {
+        if old.archive_generation != c.entry_archive_generation {
+            goals.remove(&key);
+        } else if crate::question_bank::list_choices::is_list(&old.exercise.answer)
+            || crate::question_bank::list_choices::is_list(&c.answer)
+        {
+            // Selected meanings belong to the original wordlist. A different
+            // teacher grant must not authorize those frozen options.
+            return;
+        }
     }
     let row = goals.entry(key).or_insert_with(|| Goal {
         id: Uuid::now_v7(),
@@ -190,7 +220,7 @@ async fn project(
     owner: Uuid,
     grant: &Grant,
     profiles: &BTreeSet<String>,
-    mixed: bool,
+    mode: QuestionMode<'_>,
     goals: &mut BTreeMap<(String, String), Goal>,
 ) -> Result<()> {
     let id = grant.wordlist_id;
@@ -200,9 +230,18 @@ async fn project(
     }
     for profile in profiles {
         let context = settings(profile)?;
+        if let QuestionMode::Configured(kinds) = mode {
+            for mut candidate in class_candidates(tx, &access, &context, kinds).await? {
+                if let Some(options) = candidate.answer.choice.as_mut() {
+                    choice::freeze_options(options);
+                }
+                add_goal(goals, profile, candidate);
+            }
+            continue;
+        }
         let sources = access.learning_sources(&context.english_variant)?;
         let mut pool = question::build_wordlist_candidates(&sources, &context)?;
-        if mixed && !sources.is_empty() {
+        if matches!(mode, QuestionMode::LegacyMixed) && !sources.is_empty() {
             let alternatives =
                 choice::build_pool(tx, &sources, &context, false, false, None, None).await?;
             let mut by_key: BTreeMap<_, _> = alternatives
@@ -248,7 +287,7 @@ pub(super) async fn prepare(
     ids: &[Uuid],
     refresh: &[Uuid],
     profiles: &BTreeSet<String>,
-    mixed: bool,
+    mode: QuestionMode<'_>,
 ) -> Result<Scope> {
     let desired: BTreeSet<_> = ids.iter().copied().collect();
     if ids.len() > 100
@@ -311,7 +350,7 @@ pub(super) async fn prepare(
             continue;
         }
         let g = grant(tx, owner, *id).await?;
-        project(tx, owner, &g, profiles, mixed, &mut goals).await?;
+        project(tx, owner, &g, profiles, mode, &mut goals).await?;
         grants.push(g);
     }
     let mut deltas = BTreeMap::<String, (i64, i64)>::new();
@@ -355,6 +394,45 @@ pub(super) async fn prepare(
             })
             .collect::<Vec<_>>(),
     ))?;
+    let digest = if matches!(mode, QuestionMode::Configured(_)) {
+        super::publish::fingerprint(&(
+            &digest,
+            goals
+                .values()
+                .map(|g| {
+                    let a = &g.exercise.answer;
+                    (
+                        g.exercise.question_type(),
+                        a.choice.as_ref().map(|c| &c.content),
+                        a.multi_select.as_ref().map(|m| {
+                            (
+                                &m.prompt,
+                                m.highlight_start,
+                                m.highlight_end,
+                                m.options
+                                    .iter()
+                                    .map(|o| (&o.definition, &o.source, o.correct))
+                                    .collect::<Vec<_>>(),
+                            )
+                        }),
+                        &a.follow_along,
+                        &a.translation,
+                    )
+                })
+                .collect::<Vec<_>>(),
+        ))?
+    } else {
+        digest
+    };
+    if matches!(mode, QuestionMode::Configured(_)) {
+        for goal in goals.values_mut() {
+            let answer = &mut goal.exercise.answer;
+            choice::shuffle_answer(answer, None);
+            if let Some(multi) = &mut answer.multi_select {
+                multi.shuffle();
+            }
+        }
+    }
     Ok(Scope {
         grants,
         goals: goals.into_values().collect(),

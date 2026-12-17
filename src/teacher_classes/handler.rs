@@ -13,7 +13,7 @@ use crate::{
 use axum::{
     Json,
     extract::State,
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::IntoResponse,
 };
 use uuid::Uuid;
@@ -202,12 +202,17 @@ pub async fn remove(
 pub async fn study(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     ApiPath((id, member_id)): ApiPath<(Uuid, Uuid)>,
     ApiQuery(query): ApiQuery<StudyQuery>,
 ) -> Result<Json<ClassStudy>, AppError> {
-    Ok(Json(
-        super::reports::study(&state, auth.subject, id, member_id, query).await?,
-    ))
+    let mut study = super::reports::study(&state, auth.subject, id, member_id, query).await?;
+    if !question_types_capable(&headers) {
+        for unit in study.wordlists.iter_mut().flat_map(|list| &mut list.units) {
+            unit.graded = None;
+        }
+    }
+    Ok(Json(study))
 }
 
 #[utoipa::path(get,path="/api/v1/teacher/classes/{id}/wordlists",tag="teacher-classes",
@@ -263,17 +268,50 @@ pub async fn save_sources(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub(super) fn question_types_capable(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-tsz-class-task-types")
+        .is_some_and(|v| v == "v1")
+}
+
+#[utoipa::path(get,path="/api/v1/teacher/task-question-types",tag="teacher-classes",
+ responses((status=200,body=ClassTaskQuestionTypes),(status=401),(status=403)),security(("bearer_auth"=[])))]
+pub async fn task_question_types(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<ClassTaskQuestionTypes>, AppError> {
+    use crate::learning_tasks::plans::dto::PracticeQuestionType::*;
+    let _tx = super::common::teacher(&state, auth.subject).await?;
+    Ok(Json(ClassTaskQuestionTypes {
+        question_types: [
+            SingleChoice,
+            MultiSelect,
+            Spelling,
+            FollowAlong,
+            Translation,
+        ]
+        .into_iter()
+        .filter(|kind| super::publish::type_available(&state, *kind))
+        .collect(),
+    }))
+}
+
 #[utoipa::path(get,path="/api/v1/teacher/tasks",tag="teacher-classes",
  params(TaskQuery),
  responses((status=200,body=ClassTasks),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
 pub async fn tasks(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     ApiQuery(query): ApiQuery<TaskQuery>,
 ) -> Result<Json<ClassTasks>, AppError> {
-    Ok(Json(
-        super::reports::tasks(&state, auth.subject, query).await?,
-    ))
+    let mut tasks = super::reports::tasks(&state, auth.subject, query).await?;
+    if !question_types_capable(&headers) {
+        for task in &mut tasks.items {
+            task.question_types = None;
+        }
+    }
+    Ok(Json(tasks))
 }
 
 #[utoipa::path(get,path="/api/v1/teacher/tasks/{id}",tag="teacher-classes",
@@ -282,12 +320,15 @@ pub async fn tasks(
 pub async fn task(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     ApiPath(id): ApiPath<Uuid>,
     ApiQuery(query): ApiQuery<ClassFilter>,
 ) -> Result<Json<ClassTaskDetail>, AppError> {
-    Ok(Json(
-        super::reports::task(&state, auth.subject, id, query).await?,
-    ))
+    let mut detail = super::reports::task(&state, auth.subject, id, query).await?;
+    if !question_types_capable(&headers) {
+        detail.task.question_types = None;
+    }
+    Ok(Json(detail))
 }
 
 #[utoipa::path(post,path="/api/v1/teacher/tasks/preview",tag="teacher-classes",
@@ -334,9 +375,12 @@ pub async fn work(
 pub async fn next(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     ApiPath(id): ApiPath<Uuid>,
 ) -> Result<Json<ClassTurn>, AppError> {
-    Ok(Json(super::practice::next(&state, &auth, id).await?))
+    Ok(Json(
+        super::practice::next(&state, &auth, id, question_types_capable(&headers)).await?,
+    ))
 }
 
 #[utoipa::path(post,path="/api/v1/me/class-tasks/{id}/answers",tag="teacher-classes",

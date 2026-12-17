@@ -608,7 +608,7 @@ pub async fn assess(
     path: AttemptPath,
     wav: Bytes,
 ) -> Result<FollowAlongAssessment, AppError> {
-    assess_in(state, auth, path, wav, false).await
+    assess_in(state, auth, path, wav, AssessmentScope::Wordlist).await
 }
 
 pub(crate) async fn assess_task(
@@ -617,7 +617,53 @@ pub(crate) async fn assess_task(
     path: AttemptPath,
     wav: Bytes,
 ) -> Result<FollowAlongAssessment, AppError> {
-    assess_in(state, auth, path, wav, true).await
+    assess_in(state, auth, path, wav, AssessmentScope::PersonalTask).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AssessmentScope {
+    Wordlist,
+    PersonalTask,
+    ClassTask,
+}
+
+pub(crate) async fn assess_class(
+    state: AppState,
+    auth: AuthUser,
+    path: AttemptPath,
+    wav: Bytes,
+) -> Result<FollowAlongAssessment, AppError> {
+    assess_in(state, auth, path, wav, AssessmentScope::ClassTask).await
+}
+
+async fn attach_class_parent(
+    tx: &mut Tx<'_>,
+    work: Uuid,
+    q: &source::Question,
+) -> Result<(), AppError> {
+    sqlx::query("INSERT INTO follow_along_questions(id,class_work_id,position,entry_id,membership_id,publication_id,form_id,asset_id,snapshot)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(id) DO NOTHING")
+        .bind(q.id).bind(work).bind(q.position).bind(q.entry_id).bind(q.membership_id)
+        .bind(q.publication_id).bind(q.form_id).bind(q.asset_id).bind(&q.snapshot)
+        .execute(&mut **tx).await.map_err(AppError::internal)?;
+    Ok(())
+}
+
+pub(crate) async fn cancel_class(
+    state: &AppState,
+    auth: &AuthUser,
+    path: AttemptPath,
+) -> Result<(), AppError> {
+    let (mut tx, question, _) = crate::teacher_classes::practice::speech_attempt_context(
+        state,
+        auth,
+        path.run,
+        path.question,
+    )
+    .await?;
+    attach_class_parent(&mut tx, path.run, &question).await?;
+    cancel_attempt(&mut tx, path.question, path.attempt).await?;
+    tx.commit().await.map_err(AppError::internal)
 }
 
 async fn standalone_assessment_question(
@@ -647,19 +693,34 @@ async fn assess_in(
     auth: AuthUser,
     path: AttemptPath,
     wav: Bytes,
-    task: bool,
+    scope: AssessmentScope,
 ) -> Result<FollowAlongAssessment, AppError> {
-    let (mut tx, question, standalone) = if task {
-        let (mut tx, run) = task_speech::begin_run(&state.pool, &auth, path.run).await?;
-        let question = task_speech::require_current(&mut tx, &auth, &run, path.question)
-            .await?
-            .question;
-        task_speech::attach_attempt_parent(&mut tx, &question).await?;
-        (tx, question, None)
-    } else {
-        let (mut tx, run) = begin_run(&state, &auth, path.run).await?;
-        let question = standalone_assessment_question(&mut tx, &auth, &run, path.question).await?;
-        (tx, question, Some(run))
+    let (mut tx, question, standalone) = match scope {
+        AssessmentScope::PersonalTask => {
+            let (mut tx, run) = task_speech::begin_run(&state.pool, &auth, path.run).await?;
+            let question = task_speech::require_current(&mut tx, &auth, &run, path.question)
+                .await?
+                .question;
+            task_speech::attach_attempt_parent(&mut tx, &question).await?;
+            (tx, question, None)
+        }
+        AssessmentScope::ClassTask => {
+            let (mut tx, question, _) = crate::teacher_classes::practice::speech_attempt_context(
+                &state,
+                &auth,
+                path.run,
+                path.question,
+            )
+            .await?;
+            attach_class_parent(&mut tx, path.run, &question).await?;
+            (tx, question, None)
+        }
+        AssessmentScope::Wordlist => {
+            let (mut tx, run) = begin_run(&state, &auth, path.run).await?;
+            let question =
+                standalone_assessment_question(&mut tx, &auth, &run, path.question).await?;
+            (tx, question, Some(run))
+        }
     };
     let digest = Sha256::digest(&wav);
     if let Some(attempt) = saved_attempt(&mut tx, path.question, path.attempt).await? {
@@ -698,6 +759,11 @@ async fn assess_in(
             JOIN follow_along_questions parent ON parent.learning_question_id=q.id
             JOIN follow_along_attempts a ON a.question_id=parent.id
             WHERE r.user_id=$1 AND a.lease_id IS NOT NULL AND a.lease_expires_at>clock_timestamp()
+            UNION ALL
+            SELECT 1 FROM class_works w
+            JOIN follow_along_questions q ON q.class_work_id=w.id
+            JOIN follow_along_attempts a ON a.question_id=q.id
+            WHERE w.student_id=$1 AND a.lease_id IS NOT NULL AND a.lease_expires_at>clock_timestamp()
         )",
     )
     .bind(auth.subject)
@@ -743,7 +809,7 @@ async fn assess_in(
                 question.snapshot.locale.as_str(),
             )
             .await;
-        settle_attempt(&state, &auth, path, lease, result, task).await
+        settle_attempt(&state, &auth, path, lease, result, scope).await
     })
     .await
     .map_err(AppError::internal)?
@@ -755,9 +821,25 @@ async fn settle_attempt(
     path: AttemptPath,
     lease: Uuid,
     result: Result<AssessmentOutcome, AppError>,
-    task: bool,
+    scope: AssessmentScope,
 ) -> Result<FollowAlongAssessment, AppError> {
-    if task {
+    if scope == AssessmentScope::ClassTask {
+        return match crate::teacher_classes::practice::speech_attempt_context(
+            state,
+            auth,
+            path.run,
+            path.question,
+        )
+        .await
+        {
+            Ok((tx, _, _)) => settle_in(tx, path, lease, result).await,
+            Err(error) => {
+                let tx = state.pool.begin().await.map_err(AppError::internal)?;
+                settle_in(tx, path, lease, Err(error)).await
+            }
+        };
+    }
+    if scope == AssessmentScope::PersonalTask {
         let (mut tx, run) = task_speech::begin_run(&state.pool, auth, path.run).await?;
         let available = task_speech::require_current(&mut tx, auth, &run, path.question).await;
         return settle_in(tx, path, lease, available.and(result)).await;
