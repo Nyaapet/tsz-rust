@@ -1,6 +1,6 @@
 use super::{dto::*, service};
 use crate::{
-    api::{ApiPath, ApiQuery},
+    api::{ApiJson, ApiPath, ApiQuery},
     auth::extract::AuthUser,
     error::{AppError, ErrorCode},
     lexicon::audio_assets::dto::AudioAssetUrlResponse,
@@ -10,8 +10,8 @@ use crate::{
 use axum::{
     Json, Router,
     extract::State,
-    http::{HeaderMap, header},
-    routing::get,
+    http::{HeaderMap, StatusCode, header},
+    routing::{get, post},
 };
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -19,11 +19,47 @@ use uuid::Uuid;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/dictionary", get(search))
+        .route("/api/v1/dictionary/lookup", post(lookup))
+        .route("/api/v1/dictionary/feedback", post(feedback))
         .route("/api/v1/dictionary/entries/{id}", get(detail))
         .route(
             "/api/v1/dictionary/entries/{id}/audio/{asset_id}",
             get(audio),
         )
+}
+
+#[utoipa::path(post, path="/api/v1/dictionary/lookup", tag="dictionary",
+    security(("bearer_auth"=[])), request_body=LookupRequest,
+    responses((status=200, body=LookupResponse), (status=400), (status=401), (status=403)))]
+pub async fn lookup(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    ApiJson(query): ApiJson<LookupRequest>,
+) -> Result<(HeaderMap, Json<LookupResponse>), AppError> {
+    Ok((
+        private_headers(),
+        Json(service::lookup(&state.pool, query).await?),
+    ))
+}
+
+#[utoipa::path(post, path="/api/v1/dictionary/feedback", tag="dictionary",
+    security(("bearer_auth"=[])), request_body=LookupFeedbackRequest,
+    params(("X-TSZ-Voice-Models"=Option<String>,Header,description="v1 允许反馈当前发布中支持的模型音频")),
+    responses((status=202, body=LookupFeedbackReceipt), (status=400), (status=401), (status=403), (status=404), (status=409), (status=429)))]
+pub async fn feedback(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    ApiJson(request): ApiJson<LookupFeedbackRequest>,
+) -> Result<(StatusCode, HeaderMap, Json<LookupFeedbackReceipt>), AppError> {
+    let receipt = service::feedback(
+        &state.pool,
+        auth.subject,
+        request,
+        crate::lexicon::voice_versions::models_supported(&headers),
+    )
+    .await?;
+    Ok((StatusCode::ACCEPTED, private_headers(), Json(receipt)))
 }
 fn reading_response<T: serde::Serialize>(
     headers: &HeaderMap,

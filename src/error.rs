@@ -65,6 +65,8 @@ pub enum ErrorCode {
     PhoneBindingRequired,
     PhoneUnbindForbidden,
     OtpRateLimited,
+    DictionaryFeedbackRateLimited,
+    DictionaryFeedbackConflict,
     OtpUnavailable,
     ClassCodeRateLimited,
     ClassNameSuggestionsRateLimited,
@@ -171,7 +173,7 @@ pub struct ErrorDescriptor {
 }
 
 impl ErrorCode {
-    pub const ALL: [Self; 149] = [
+    pub const ALL: [Self; 151] = [
         Self::NotFound,
         Self::InvalidJson,
         Self::InvalidRequestBody,
@@ -225,6 +227,8 @@ impl ErrorCode {
         Self::PhoneBindingRequired,
         Self::PhoneUnbindForbidden,
         Self::OtpRateLimited,
+        Self::DictionaryFeedbackRateLimited,
+        Self::DictionaryFeedbackConflict,
         Self::OtpUnavailable,
         Self::ClassCodeRateLimited,
         Self::ClassNameSuggestionsRateLimited,
@@ -589,6 +593,16 @@ impl ErrorCode {
                 "otp_rate_limited",
                 "Too many verification attempts",
                 StatusCode::TOO_MANY_REQUESTS,
+            ),
+            Self::DictionaryFeedbackRateLimited => (
+                "dictionary_feedback_rate_limited",
+                "Too many dictionary feedback requests",
+                StatusCode::TOO_MANY_REQUESTS,
+            ),
+            Self::DictionaryFeedbackConflict => (
+                "dictionary_feedback_conflict",
+                "Dictionary feedback conflict",
+                StatusCode::CONFLICT,
             ),
             Self::OtpUnavailable => (
                 "otp_unavailable",

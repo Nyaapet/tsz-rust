@@ -172,6 +172,8 @@ pub fn title(code: ErrorCode, locale: Locale) -> &'static str {
             "笔迹识别过于频繁，请稍后重试",
             "筆跡辨識過於頻繁，請稍後重試",
         ),
+        DictionaryFeedbackRateLimited => ("词典反馈过于频繁", "詞典回報過於頻繁"),
+        DictionaryFeedbackConflict => ("词典反馈发生冲突", "詞典回報發生衝突"),
         InternalError => ("服务发生错误", "服務發生錯誤"),
     };
     match locale {

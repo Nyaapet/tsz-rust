@@ -149,6 +149,16 @@ pub const ROUTE_POLICIES: &[(&str, &str, RoutePolicy)] = &[
     ),
     (
         "GET",
+        "/lexicon-next/lookup-issues",
+        RoutePolicy::All(&["words.access"]),
+    ),
+    (
+        "PATCH",
+        "/lexicon-next/lookup-issues/{id}",
+        RoutePolicy::All(&["words.access", "words.edit"]),
+    ),
+    (
+        "GET",
         "/lexicon-next/workspace/entries",
         RoutePolicy::All(&["words.access"]),
     ),

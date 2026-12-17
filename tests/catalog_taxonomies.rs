@@ -385,6 +385,10 @@ async fn migration_can_be_reversed_and_reapplied_without_changing_parts(pool: Pg
             .unwrap();
     let mut receipt_rollback = pool.begin().await.unwrap();
     sqlx::raw_sql(concat!(
+        include_str!("../migrations/20261217120100_dictionary_lookup_surfaces.down.sql"),
+        "\n",
+        include_str!("../migrations/20261217120000_dictionary_lookup_feedback.down.sql"),
+        "\n",
         include_str!("../migrations/20261216110000_choice_preview_catalogue_version.down.sql"),
         "\n",
         include_str!("../migrations/20261216090000_teaching_review_receipts.down.sql"),
@@ -533,6 +537,10 @@ async fn migration_can_be_reversed_and_reapplied_without_changing_parts(pool: Pg
         include_str!("../migrations/20261216090000_teaching_review_receipts.up.sql"),
         "\n",
         include_str!("../migrations/20261216110000_choice_preview_catalogue_version.up.sql"),
+        "\n",
+        include_str!("../migrations/20261217120000_dictionary_lookup_feedback.up.sql"),
+        "\n",
+        include_str!("../migrations/20261217120100_dictionary_lookup_surfaces.up.sql"),
     ))
     .execute(&pool)
     .await

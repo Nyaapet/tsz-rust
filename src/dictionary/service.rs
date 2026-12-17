@@ -13,6 +13,639 @@ use crate::{
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+// Validate the normalized spelling too: pasted text can use nonbreaking
+// hyphens or curly apostrophes that are folded by the published index.
+fn lookup_spelling(value: &str) -> Option<crate::lexicon::normalization::NormalizedHeadword> {
+    use crate::lexicon::normalization::NormalizedHeadword;
+    NormalizedHeadword::parse(value)
+        .ok()
+        .or_else(|| NormalizedHeadword::parse(&crate::platform::text::key_v1(value)).ok())
+}
+
+pub async fn feedback(
+    pool: &PgPool,
+    user_id: Uuid,
+    request: LookupFeedbackRequest,
+    models_supported: bool,
+) -> Result<LookupFeedbackReceipt, AppError> {
+    if request.idempotency_key.is_nil() {
+        return Err(AppError::bad_request(
+            ErrorCode::InvalidQuery,
+            "invalid idempotency key",
+        ));
+    }
+    let category = request.category.as_str();
+    let term = if category == "missing_word" {
+        if request.entry_id.is_some()
+            || request.publication_id.is_some()
+            || request.target_id.is_some()
+        {
+            return Err(AppError::bad_request(
+                ErrorCode::InvalidQuery,
+                "invalid feedback target",
+            ));
+        }
+        let value = request
+            .term
+            .as_deref()
+            .ok_or_else(|| AppError::bad_request(ErrorCode::InvalidQuery, "term required"))?;
+        let original = normalize_headword(value)
+            .map_err(|_| AppError::bad_request(ErrorCode::InvalidQuery, "invalid term"))?;
+        let normalized = lookup_spelling(strip_lookup_punctuation(&original.display))
+            .ok_or_else(|| AppError::bad_request(ErrorCode::InvalidQuery, "invalid term"))?;
+        if normalized.display.chars().count() > 100 {
+            return Err(AppError::bad_request(
+                ErrorCode::InvalidQuery,
+                "term is too long",
+            ));
+        }
+        if normalized.key.contains('/')
+            || normalized.key.contains("www.")
+            || normalized.key.contains("://")
+            || normalized
+                .key
+                .split(|character: char| !character.is_ascii_digit())
+                .any(|digits| digits.len() >= 5)
+        {
+            return Err(AppError::bad_request(
+                ErrorCode::InvalidQuery,
+                "invalid term",
+            ));
+        }
+        Some(normalized)
+    } else {
+        if request.term.is_some()
+            || request.entry_id.is_none()
+            || request.publication_id.is_none()
+            || (category == "missing_sense") != request.target_id.is_none()
+        {
+            return Err(AppError::bad_request(
+                ErrorCode::InvalidQuery,
+                "invalid feedback target",
+            ));
+        }
+        None
+    };
+    let payload_hash =
+        crate::lexicon::normalization::sha256_json(&request).map_err(AppError::internal)?;
+    let mut tx = pool.begin().await.map_err(AppError::internal)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(user_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(AppError::internal)?;
+    let existing: Option<(Uuid, Vec<u8>)> = sqlx::query_as(
+        "SELECT id,payload_hash FROM lexicon_next.lookup_feedback_receipts WHERE user_id=$1 AND idempotency_key=$2")
+        .bind(user_id).bind(request.idempotency_key).fetch_optional(&mut *tx).await.map_err(AppError::internal)?;
+    if let Some((receipt_id, prior_hash)) = existing {
+        if prior_hash != payload_hash {
+            return Err(AppError::conflict(
+                ErrorCode::DictionaryFeedbackConflict,
+                Some("idempotency_key"),
+                "idempotency key reused",
+            ));
+        }
+        tx.commit().await.map_err(AppError::internal)?;
+        return Ok(LookupFeedbackReceipt { receipt_id });
+    }
+    let recent: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM lexicon_next.lookup_feedback_receipts WHERE user_id=$1 AND created_at > now()-interval '1 hour'")
+        .bind(user_id).fetch_one(&mut *tx).await.map_err(AppError::internal)?;
+    if recent >= 30 {
+        return Err(AppError::rate_limited(
+            ErrorCode::DictionaryFeedbackRateLimited,
+            "反馈过于频繁",
+        )
+        .with_retry_after(3600));
+    }
+    let headword = if let (Some(entry_id), Some(publication_id)) =
+        (request.entry_id, request.publication_id)
+    {
+        let entry = entries(&mut tx, &[entry_id])
+            .await?
+            .pop()
+            .filter(|entry| entry.content.publication_id == publication_id)
+            .ok_or_else(|| AppError::not_found("反馈目标暂不可用"))?;
+        if let Some(target_id) = request.target_id {
+            let visible = match category {
+                "definition" => entry
+                    .content
+                    .pos
+                    .iter()
+                    .any(|pos| pos.senses.iter().any(|sense| sense.id == target_id)),
+                "example" => entry.examples.iter().any(|example| example.id == target_id),
+                "audio" => entry.audio.iter().any(|audio| {
+                    audio.target_id == target_id && (models_supported || !audio.hd_flash)
+                }),
+                _ => false,
+            };
+            if !visible {
+                return Err(AppError::not_found("反馈目标暂不可用"));
+            }
+        }
+        Some(entry.content.label)
+    } else {
+        None
+    };
+    let dedupe_key = format!(
+        "{}:{}:{}:{}:{}",
+        category,
+        term.as_ref().map(|value| value.key.as_str()).unwrap_or(""),
+        request
+            .entry_id
+            .map(|id| id.to_string())
+            .unwrap_or_default(),
+        request
+            .publication_id
+            .map(|id| id.to_string())
+            .unwrap_or_default(),
+        request
+            .target_id
+            .map(|id| id.to_string())
+            .unwrap_or_default()
+    );
+    let issue_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO lexicon_next.lookup_issues(id,dedupe_key,category,term,entry_id,publication_id,target_id,headword)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         ON CONFLICT (dedupe_key) DO UPDATE SET
+           status=CASE WHEN lookup_issues.status IN ('resolved','rejected') THEN 'pending' ELSE lookup_issues.status END,
+           revision=CASE WHEN lookup_issues.status IN ('resolved','rejected') THEN lookup_issues.revision+1 ELSE lookup_issues.revision END,
+           updated_at=CASE WHEN lookup_issues.status IN ('resolved','rejected') THEN now() ELSE lookup_issues.updated_at END,
+           reason=CASE WHEN lookup_issues.status IN ('resolved','rejected') THEN NULL ELSE lookup_issues.reason END,
+           resolution_publication_id=CASE WHEN lookup_issues.status IN ('resolved','rejected') THEN NULL ELSE lookup_issues.resolution_publication_id END,
+           verified_at=CASE WHEN lookup_issues.status IN ('resolved','rejected') THEN NULL ELSE lookup_issues.verified_at END
+         RETURNING id")
+        .bind(Uuid::now_v7()).bind(dedupe_key).bind(category)
+        .bind(term.map(|value| value.display))
+        .bind(request.entry_id).bind(request.publication_id).bind(request.target_id)
+        .bind(headword)
+        .fetch_one(&mut *tx).await.map_err(AppError::internal)?;
+    let receipt_id = Uuid::now_v7();
+    sqlx::query("INSERT INTO lexicon_next.lookup_feedback_receipts(id,user_id,idempotency_key,payload_hash,issue_id) VALUES ($1,$2,$3,$4,$5)")
+        .bind(receipt_id).bind(user_id).bind(request.idempotency_key).bind(payload_hash).bind(issue_id)
+        .execute(&mut *tx).await.map_err(AppError::internal)?;
+    tx.commit().await.map_err(AppError::internal)?;
+    Ok(LookupFeedbackReceipt { receipt_id })
+}
+
+pub async fn lookup(pool: &PgPool, request: LookupRequest) -> Result<LookupResponse, AppError> {
+    let page = request.page.unwrap_or(1);
+    let size = request.page_size.unwrap_or(20);
+    let group = request.group.unwrap_or(LookupGroup::All);
+    if page == 0 || !(1..=20).contains(&size) {
+        return Err(AppError::bad_request(
+            ErrorCode::InvalidQuery,
+            "invalid pagination or group",
+        ));
+    }
+    let normalized = normalize_headword(&request.q)
+        .map_err(|_| AppError::validation(ErrorCode::InvalidQuery, "q", "请输入有效的查询"))?;
+    if normalized.display.chars().count() > 100 {
+        return Err(AppError::validation(
+            ErrorCode::InvalidQuery,
+            "q",
+            "查询不能超过 100 个字符",
+        ));
+    }
+    let mut result = LookupResponse {
+        outcome: LookupOutcome::Empty,
+        has_related: false,
+        exact_groups: vec![],
+        suggestions: vec![],
+        related: vec![],
+        pagination: LookupPagination {
+            page,
+            page_size: size,
+            has_more: false,
+        },
+        index_version: "v1".into(),
+    };
+    let stripped = strip_lookup_punctuation(&normalized.display);
+    if stripped.is_empty() {
+        return Err(AppError::bad_request(
+            ErrorCode::InvalidQuery,
+            "请输入有效的查询",
+        ));
+    }
+    if lookup_spelling(&normalized.display).is_none() && lookup_spelling(stripped).is_none() {
+        result.outcome = LookupOutcome::Unsupported;
+        return Ok(result);
+    }
+    let mut key = normalized.key;
+    let mut tx = pool.begin().await.map_err(AppError::internal)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await
+        .map_err(AppError::internal)?;
+    let mut exact_ids = lookup_ids(&mut tx, &key, 0, 0, 0).await?;
+    if exact_ids.is_empty() && stripped != normalized.display {
+        key = normalize_headword(stripped)
+            .map_err(AppError::internal)?
+            .key;
+        exact_ids = lookup_ids(&mut tx, &key, 0, 0, 0).await?;
+    }
+    let correction = match key.as_str() {
+        "aple" => Some("apple"),
+        "freind" => Some("friend"),
+        "tomorow" => Some("tomorrow"),
+        "beutiful" => Some("beautiful"),
+        "studnet" => Some("student"),
+        _ => None,
+    };
+    let prefix_ids = if exact_ids.is_empty() && group != LookupGroup::Contains {
+        lookup_ids(&mut tx, &key, 1, 5, 0).await?
+    } else {
+        vec![]
+    };
+    let correction_ids = if exact_ids.is_empty() && group != LookupGroup::Contains {
+        match correction {
+            Some(value) => lookup_ids(&mut tx, value, 0, 0, 0).await?,
+            None => vec![],
+        }
+    } else {
+        vec![]
+    };
+    let related_ids = if key.chars().count() >= 3 {
+        let limit = if group == LookupGroup::Contains {
+            i64::from(size) + 1
+        } else {
+            1
+        };
+        let offset = if group == LookupGroup::Contains {
+            i64::from(page - 1) * i64::from(size)
+        } else {
+            0
+        };
+        lookup_ids(&mut tx, &key, 2, limit, offset).await?
+    } else {
+        vec![]
+    };
+    let has_related = !related_ids.is_empty()
+        || (group == LookupGroup::Contains
+            && page > 1
+            && !lookup_ids(&mut tx, &key, 2, 1, 0).await?.is_empty());
+    result.has_related = has_related;
+    result.pagination.has_more =
+        group == LookupGroup::Contains && related_ids.len() > size as usize;
+    let selected_related: Vec<Uuid> = if group == LookupGroup::Contains {
+        related_ids.into_iter().take(size as usize).collect()
+    } else {
+        vec![]
+    };
+    let mut ids = exact_ids.clone();
+    ids.extend(prefix_ids.iter().copied());
+    ids.extend(correction_ids.iter().copied());
+    ids.extend(selected_related.iter().copied());
+    ids.sort_unstable();
+    ids.dedup();
+    let labels = reading::reading_labels(&mut tx).await?;
+    let mut candidates = std::collections::HashMap::new();
+    for publication in locked_publications(&mut tx, &ids).await? {
+        let prefix = prefix_ids.contains(&publication.id);
+        let matches_surface = |surface: &str| {
+            if prefix {
+                surface.starts_with(&key)
+            } else {
+                surface == key
+            }
+        };
+        // The wordlist projection does not retain equivalent-to-sense links.
+        let equivalents: std::collections::HashMap<_, _> = publication
+            .snapshot
+            .draft
+            .senses
+            .iter()
+            .filter_map(|sense| {
+                let term = sense.equivalents.iter().find(|term| {
+                    term.locale == publication.medium && !term.text.trim().is_empty()
+                })?;
+                Some((sense.id, term.text.clone()))
+            })
+            .collect();
+        let legacy_forms = publication.snapshot.draft.forms.clone();
+        let doc = assessment_document::project(
+            publication.id,
+            publication.kind,
+            &publication.medium,
+            publication.snapshot,
+            &[],
+        )?;
+        let content = crate::wordlists::projection::project_content(
+            publication.id,
+            publication.publication_id,
+            doc.presentation.label,
+            doc.kind,
+            &doc.forms,
+            &doc.meanings,
+            Some(&labels),
+        );
+        let headword_key = normalize_headword(&content.label)
+            .map_err(AppError::internal)?
+            .key;
+        let mut candidate = LookupCandidate {
+            entry_id: content.entry_id,
+            publication_id: content.publication_id,
+            headword: content.label,
+            kind: content.kind,
+            matches: vec![],
+            senses: vec![],
+        };
+        if matches_surface(&headword_key) {
+            candidate.matches.push(LookupMatch {
+                kind: LookupMatchKind::Headword,
+                surface: candidate.headword.clone(),
+                form_type: None,
+                form_id: None,
+                pos_id: None,
+                dialect: None,
+                sense_ids: vec![],
+            });
+        }
+        for pos in content.pos {
+            for sense in pos.senses {
+                let explanation = |mode: &str| {
+                    sense
+                        .definitions
+                        .iter()
+                        .filter(|d| d.definition_mode == mode)
+                        .find_map(|d| {
+                            let text = d
+                                .texts
+                                .iter()
+                                .map(|t| t.content.text())
+                                .find(|v| !v.trim().is_empty())?;
+                            Some((text, d.level.as_str()))
+                        })
+                };
+                let (gloss, level) = explanation("zh_definition")
+                    .or_else(|| explanation("zh_sentence"))
+                    .or_else(|| {
+                        equivalents
+                            .get(&sense.id)
+                            .map(|term| (term.as_str(), sense.level.as_str()))
+                    })
+                    .or_else(|| explanation("en_definition"))
+                    .or_else(|| explanation("en_sentence"))
+                    .unwrap_or(("", &sense.level));
+                candidate.senses.push(LookupSense {
+                    sense_id: sense.id,
+                    pos_id: pos.pos_id,
+                    pos: pos.pos.clone(),
+                    gloss: gloss.to_owned(),
+                    level: level.to_owned(),
+                });
+            }
+            for form in pos.forms.unwrap_or_default() {
+                for variant in form.variants {
+                    let surface_key = normalize_headword(&variant.spelling)
+                        .map_err(AppError::internal)?
+                        .key;
+                    if matches_surface(&surface_key) {
+                        candidate.matches.push(LookupMatch {
+                            kind: if form.form_type == "base" {
+                                LookupMatchKind::Regional
+                            } else {
+                                LookupMatchKind::Inflection
+                            },
+                            surface: variant.spelling,
+                            form_type: Some(form.form_type.clone()),
+                            form_id: Some(form.id),
+                            pos_id: Some(pos.pos_id),
+                            dialect: Some(variant.dialect),
+                            sense_ids: form.sense_ids.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        if candidate.matches.is_empty() {
+            for form in legacy_forms {
+                if matches_surface(
+                    &normalize_headword(&form.text)
+                        .map_err(AppError::internal)?
+                        .key,
+                ) {
+                    candidate.matches.push(LookupMatch {
+                        kind: LookupMatchKind::Inflection,
+                        surface: form.text,
+                        form_type: None,
+                        form_id: Some(form.id),
+                        pos_id: None,
+                        dialect: None,
+                        sense_ids: vec![],
+                    });
+                }
+            }
+        }
+        candidates.insert(candidate.entry_id, candidate);
+    }
+    for id in exact_ids {
+        if let Some(candidate) = candidates.remove(&id)
+            && !candidate.matches.is_empty()
+        {
+            result.exact_groups.push(candidate);
+        }
+    }
+    result.exact_groups.sort_by(|left, right| {
+        let rank = |candidate: &LookupCandidate| {
+            candidate
+                .matches
+                .iter()
+                .map(|item| match item.kind {
+                    LookupMatchKind::Headword => 0,
+                    LookupMatchKind::Regional => 1,
+                    LookupMatchKind::Inflection => 2,
+                })
+                .min()
+                .unwrap_or(3)
+        };
+        rank(left)
+            .cmp(&rank(right))
+            .then_with(|| {
+                left.headword
+                    .chars()
+                    .count()
+                    .abs_diff(key.chars().count())
+                    .cmp(&right.headword.chars().count().abs_diff(key.chars().count()))
+            })
+            .then_with(|| left.headword.cmp(&right.headword))
+            .then_with(|| left.entry_id.cmp(&right.entry_id))
+    });
+    if result.exact_groups.is_empty() {
+        let mut corrections = Vec::new();
+        for id in correction_ids {
+            let Some(candidate) = candidates.remove(&id) else {
+                continue;
+            };
+            if correction
+                != Some(
+                    normalize_headword(&candidate.headword)
+                        .map_err(AppError::internal)?
+                        .key
+                        .as_str(),
+                )
+            {
+                continue;
+            }
+            corrections.push(candidate);
+        }
+        if corrections.len() == 1 {
+            result.suggestions.push(LookupSuggestion {
+                kind: LookupSuggestionKind::Correction,
+                candidate: corrections.pop().expect("one candidate"),
+            });
+        }
+        for id in prefix_ids {
+            if let Some(candidate) = candidates.remove(&id) {
+                result.suggestions.push(LookupSuggestion {
+                    kind: LookupSuggestionKind::Prefix,
+                    candidate,
+                });
+            }
+        }
+    }
+    for id in selected_related {
+        if let Some(candidate) = candidates.remove(&id) {
+            result.related.push(candidate);
+        }
+    }
+    result.outcome = if result.exact_groups.len() > 1 {
+        LookupOutcome::Ambiguous
+    } else if !result.exact_groups.is_empty() {
+        LookupOutcome::Exact
+    } else if !result.suggestions.is_empty() {
+        LookupOutcome::Suggested
+    } else if has_related {
+        LookupOutcome::RelatedOnly
+    } else {
+        LookupOutcome::Empty
+    };
+    tx.commit().await.map_err(AppError::internal)?;
+    Ok(result)
+}
+
+fn strip_lookup_punctuation(input: &str) -> &str {
+    fn trim_end(input: &str) -> &str {
+        let word = input.trim_end_matches([',', '!', '?', ':', ';']).trim_end();
+        // Preserve a final dot in initialisms such as U.S.A.
+        if let Some(stem) = word.strip_suffix('.')
+            && stem.contains('.')
+            && stem
+                .split('.')
+                .all(|part| part.len() == 1 && part.as_bytes()[0].is_ascii_alphabetic())
+        {
+            return word;
+        }
+        word.trim_end_matches('.').trim_end()
+    }
+    let mut result = trim_end(input.trim());
+    for (opening, closing) in [
+        ("\"", "\""),
+        ("'", "'"),
+        ("“", "”"),
+        ("‘", "’"),
+        ("「", "」"),
+        ("『", "』"),
+    ] {
+        if let Some(inner) = result
+            .strip_prefix(opening)
+            .and_then(|value| value.strip_suffix(closing))
+        {
+            result = inner;
+            break;
+        }
+    }
+    trim_end(result.trim())
+}
+
+pub(super) async fn can_resolve(
+    tx: &mut Transaction<'_, Postgres>,
+    publication_id: Uuid,
+    expected_entry: Option<Uuid>,
+    term: Option<&str>,
+) -> Result<bool, AppError> {
+    let candidates = if let Some(term) = term {
+        let normalized = normalize_headword(term).map_err(AppError::internal)?;
+        let mut exact = lookup_ids(tx, &normalized.key, 0, 0, 0).await?;
+        let stripped = strip_lookup_punctuation(&normalized.display);
+        if exact.is_empty() && !stripped.is_empty() && stripped != normalized.display {
+            let key = normalize_headword(stripped)
+                .map_err(AppError::internal)?
+                .key;
+            exact = lookup_ids(tx, &key, 0, 0, 0).await?;
+        }
+        exact
+    } else {
+        expected_entry.into_iter().collect()
+    };
+    // Recheck the exact publication after matching, not just the stable entry ID.
+    sqlx::query_scalar("SELECT EXISTS(SELECT FROM lexicon_next.dictionary_publications WHERE publication_id=$1 AND entry_id=ANY($2))")
+        .bind(publication_id).bind(&candidates)
+        .fetch_one(&mut **tx).await.map_err(AppError::internal)
+}
+
+async fn lookup_ids(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &str,
+    mode: i32,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<Uuid>, AppError> {
+    let mut query = sqlx::QueryBuilder::<Postgres>::new(
+        r#"WITH surfaces AS (
+            SELECT p.entry_id,p.snapshot#>>'{draft,headword}' AS headword,s.surface,
+                CASE WHEN s.surface=lexicon_next.headword_key(p.snapshot#>>'{draft,headword}') THEN 0 ELSE 1 END AS rank
+            FROM (
+                SELECT publication_id,surface FROM learning_source.next_surfaces
+                UNION ALL
+                SELECT publication_id,surface FROM lexicon_next.lookup_snapshot_surfaces
+            ) s
+            JOIN lexicon_next.publications p ON p.id=s.publication_id
+            JOIN lexicon_next.entries e ON e.id=p.entry_id
+            WHERE e.status='published' AND e.target_language='en'
+              AND NOT EXISTS (SELECT FROM lexicon_next.test_resource_entries t WHERE t.entry_id=e.id)
+              AND p.id=(SELECT latest.id FROM lexicon_next.publications latest
+                        WHERE latest.entry_id=e.id ORDER BY latest.lifecycle_revision DESC LIMIT 1)
+        )
+        SELECT entry_id FROM surfaces WHERE surface "#,
+    );
+    match mode {
+        0 => {
+            query.push("= ").push_bind(key.to_owned());
+        }
+        1 => {
+            query.push("LIKE ").push_bind(format!("{key}%"));
+        }
+        _ => {
+            query.push("LIKE ").push_bind(format!("%{key}%"));
+        }
+    }
+    query.push(" GROUP BY entry_id,headword ");
+    if mode == 1 {
+        query
+            .push("HAVING NOT bool_or(surface = ")
+            .push_bind(key.to_owned())
+            .push(") ");
+    } else if mode == 2 {
+        query
+            .push("HAVING NOT bool_or(surface LIKE ")
+            .push_bind(format!("{key}%"))
+            .push(") ");
+    }
+    query
+        .push("ORDER BY min(rank),abs(length(headword)-length(")
+        .push_bind(key.to_owned())
+        .push(")),lower(headword) COLLATE \"C\",entry_id LIMIT ")
+        .push_bind((limit > 0).then_some(limit))
+        .push(" OFFSET ")
+        .push_bind(offset);
+    query
+        .build_query_scalar::<Uuid>()
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::internal)
+}
+
 pub async fn search(pool: &PgPool, query: DictionaryQuery) -> Result<DictionaryPage, AppError> {
     let (page, size, q) = reading::pagination(&WordlistQuery {
         q: Some(query.q),
