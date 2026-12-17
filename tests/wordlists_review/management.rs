@@ -413,8 +413,12 @@ async fn management_permissions_and_migration_rollback_guard(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../../migrations/20261214020000_class_learning.down.sql"
+    sqlx::raw_sql(concat!(
+        include_str!("../../migrations/20261217131100_class_task_question_types.down.sql"),
+        "\n",
+        include_str!("../../migrations/20261217131000_class_task_daily_count.down.sql"),
+        "\n",
+        include_str!("../../migrations/20261214020000_class_learning.down.sql"),
     ))
     .execute(&pool)
     .await
@@ -469,8 +473,12 @@ async fn management_permissions_and_migration_rollback_guard(pool: PgPool) {
         error.message(),
         "wordlist management data requires explicit migration before rollback"
     );
-    sqlx::raw_sql(include_str!(
-        "../../migrations/20261214020000_class_learning.up.sql"
+    sqlx::raw_sql(concat!(
+        include_str!("../../migrations/20261214020000_class_learning.up.sql"),
+        "\n",
+        include_str!("../../migrations/20261217131000_class_task_daily_count.up.sql"),
+        "\n",
+        include_str!("../../migrations/20261217131100_class_task_question_types.up.sql"),
     ))
     .execute(&pool)
     .await
