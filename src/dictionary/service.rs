@@ -13,6 +13,15 @@ use crate::{
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+// Validate the normalized spelling too: pasted text can use nonbreaking
+// hyphens or curly apostrophes that are folded by the published index.
+fn lookup_spelling(value: &str) -> Option<crate::lexicon::normalization::NormalizedHeadword> {
+    use crate::lexicon::normalization::NormalizedHeadword;
+    NormalizedHeadword::parse(value)
+        .ok()
+        .or_else(|| NormalizedHeadword::parse(&crate::platform::text::key_v1(value)).ok())
+}
+
 pub async fn feedback(
     pool: &PgPool,
     user_id: Uuid,
@@ -42,10 +51,8 @@ pub async fn feedback(
             .ok_or_else(|| AppError::bad_request(ErrorCode::InvalidQuery, "term required"))?;
         let original = normalize_headword(value)
             .map_err(|_| AppError::bad_request(ErrorCode::InvalidQuery, "invalid term"))?;
-        let normalized = crate::lexicon::normalization::NormalizedHeadword::parse(
-            strip_lookup_punctuation(&original.display),
-        )
-        .map_err(|_| AppError::bad_request(ErrorCode::InvalidQuery, "invalid term"))?;
+        let normalized = lookup_spelling(strip_lookup_punctuation(&original.display))
+            .ok_or_else(|| AppError::bad_request(ErrorCode::InvalidQuery, "invalid term"))?;
         if normalized.display.chars().count() > 100 {
             return Err(AppError::bad_request(
                 ErrorCode::InvalidQuery,
@@ -220,9 +227,7 @@ pub async fn lookup(pool: &PgPool, request: LookupRequest) -> Result<LookupRespo
             "请输入有效的查询",
         ));
     }
-    if crate::lexicon::normalization::NormalizedHeadword::parse(&normalized.display).is_err()
-        && crate::lexicon::normalization::NormalizedHeadword::parse(stripped).is_err()
-    {
+    if lookup_spelling(&normalized.display).is_none() && lookup_spelling(stripped).is_none() {
         result.outcome = LookupOutcome::Unsupported;
         return Ok(result);
     }
@@ -304,6 +309,19 @@ pub async fn lookup(pool: &PgPool, request: LookupRequest) -> Result<LookupRespo
                 surface == key
             }
         };
+        // The wordlist projection does not retain equivalent-to-sense links.
+        let equivalents: std::collections::HashMap<_, _> = publication
+            .snapshot
+            .draft
+            .senses
+            .iter()
+            .filter_map(|sense| {
+                let term = sense.equivalents.iter().find(|term| {
+                    term.locale == publication.medium && !term.text.trim().is_empty()
+                })?;
+                Some((sense.id, term.text.clone()))
+            })
+            .collect();
         let legacy_forms = publication.snapshot.draft.forms.clone();
         let doc = assessment_document::project(
             publication.id,
@@ -345,21 +363,37 @@ pub async fn lookup(pool: &PgPool, request: LookupRequest) -> Result<LookupRespo
         }
         for pos in content.pos {
             for sense in pos.senses {
-                let definition = sense
-                    .definitions
-                    .iter()
-                    .find(|definition| definition.definition_mode == "zh_definition");
-                if let Some(definition) = definition
-                    && let Some(text) = definition.texts.first()
-                {
-                    candidate.senses.push(LookupSense {
-                        sense_id: sense.id,
-                        pos_id: pos.pos_id,
-                        pos: pos.pos.clone(),
-                        gloss: text.content.text().to_owned(),
-                        level: definition.level.clone(),
-                    });
-                }
+                let explanation = |mode: &str| {
+                    sense
+                        .definitions
+                        .iter()
+                        .filter(|d| d.definition_mode == mode)
+                        .find_map(|d| {
+                            let text = d
+                                .texts
+                                .iter()
+                                .map(|t| t.content.text())
+                                .find(|v| !v.trim().is_empty())?;
+                            Some((text, d.level.as_str()))
+                        })
+                };
+                let (gloss, level) = explanation("zh_definition")
+                    .or_else(|| explanation("zh_sentence"))
+                    .or_else(|| {
+                        equivalents
+                            .get(&sense.id)
+                            .map(|term| (term.as_str(), sense.level.as_str()))
+                    })
+                    .or_else(|| explanation("en_definition"))
+                    .or_else(|| explanation("en_sentence"))
+                    .unwrap_or(("", &sense.level));
+                candidate.senses.push(LookupSense {
+                    sense_id: sense.id,
+                    pos_id: pos.pos_id,
+                    pos: pos.pos.clone(),
+                    gloss: gloss.to_owned(),
+                    level: level.to_owned(),
+                });
             }
             for form in pos.forms.unwrap_or_default() {
                 for variant in form.variants {

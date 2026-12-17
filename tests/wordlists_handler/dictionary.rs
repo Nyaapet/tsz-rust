@@ -1265,3 +1265,67 @@ async fn prefix_suggestions_explain_an_inflected_or_regional_spelling(pool: PgPo
     );
     assert_eq!(result["exact_groups"], json!([]));
 }
+
+#[sqlx::test]
+async fn lookup_supports_typographic_hyphens_and_feedback(pool: PgPool) {
+    let (state, auth) = setup_bound(&pool).await;
+    let entry_id = entry(&pool, "well-known").await;
+    let (status, result) = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/dictionary/lookup",
+        json!({"q":"well‑known"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        result["exact_groups"][0]["entry_id"],
+        entry_id.to_string(),
+        "{result}"
+    );
+    let (status, result) = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/dictionary/feedback",
+        json!({"category":"missing_word","term":"well‑read","idempotency_key":Uuid::new_v4()}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{result}");
+}
+
+#[sqlx::test]
+async fn lookup_keeps_sentence_style_and_equivalent_only_senses(pool: PgPool) {
+    let (state, auth) = setup_bound(&pool).await;
+    let entry_id = wordlists_support::next::published_entry(&pool, "bank", &["银行", "河岸"]).await;
+    wordlists_support::next::republish(&pool, entry_id, |draft| {
+        let senses = draft["senses"].as_array_mut().unwrap();
+        let explanation = senses[0]["definitions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|d| d["locale"] == "zh-Hans")
+            .unwrap();
+        explanation["style"] = json!("sentence");
+        explanation["text"] = json!("人们在这里存钱。");
+        senses[1]["definitions"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|d| d["locale"] != "zh-Hans");
+    })
+    .await;
+    let (status, result) = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/dictionary/lookup",
+        json!({"q":"bank"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let senses = result["exact_groups"][0]["senses"].as_array().unwrap();
+    assert_eq!(senses.len(), 2, "{result}");
+    assert_eq!(senses[0]["gloss"], "人们在这里存钱。");
+    assert_eq!(senses[1]["gloss"], "河岸");
+}
