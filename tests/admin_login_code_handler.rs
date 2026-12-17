@@ -77,6 +77,24 @@ async fn active_admin_gets_202_and_code_lands(pool: PgPool) {
         store.code_exists(PHONE, Purpose::AdminLogin).await.unwrap(),
         "active admin 应真正落码（purpose=admin_login）"
     );
+    assert!(
+        !store
+            .verify_code(PHONE, Purpose::AdminLogin, "000000", 5)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .verify_code(PHONE, Purpose::AdminLogin, "00000", 5)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .verify_code(PHONE, Purpose::AdminLogin, "00000", 5)
+            .await
+            .unwrap()
+    );
 }
 
 // ============================== 静默压平分支 ==============================

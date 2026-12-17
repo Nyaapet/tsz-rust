@@ -44,6 +44,7 @@ pub enum ErrorCode {
     FollowAlongAttemptInProgress,
     LearningRunUnavailable,
     LearningSettingsRequired,
+    LearningSettingsAlreadyInitialized,
     LearningInsufficientQuestions,
     LearningAlreadyAnswered,
     HandwritingRateLimited,
@@ -170,7 +171,7 @@ pub struct ErrorDescriptor {
 }
 
 impl ErrorCode {
-    pub const ALL: [Self; 148] = [
+    pub const ALL: [Self; 149] = [
         Self::NotFound,
         Self::InvalidJson,
         Self::InvalidRequestBody,
@@ -204,6 +205,7 @@ impl ErrorCode {
         Self::FollowAlongAttemptInProgress,
         Self::LearningRunUnavailable,
         Self::LearningSettingsRequired,
+        Self::LearningSettingsAlreadyInitialized,
         Self::LearningInsufficientQuestions,
         Self::LearningAlreadyAnswered,
         Self::WordListConflict,
@@ -492,6 +494,11 @@ impl ErrorCode {
             Self::LearningSettingsRequired => (
                 "learning_settings_required",
                 "learning_settings_required",
+                StatusCode::CONFLICT,
+            ),
+            Self::LearningSettingsAlreadyInitialized => (
+                "learning_settings_already_initialized",
+                "learning_settings_already_initialized",
                 StatusCode::CONFLICT,
             ),
             Self::LearningInsufficientQuestions => (

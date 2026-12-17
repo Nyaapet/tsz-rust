@@ -1,10 +1,10 @@
 use crate::otp::model::{Channel, Purpose};
 
 /// 内部联调使用的统一验证码。只对 [`OtpSender::Mock`] 生效；真实短信通道不得复用。
-const MOCK_CODE: &str = "000000";
+const MOCK_CODE: &str = "00000";
 
 pub enum OtpSender {
-    /// 当前开发/测试环境 sender；所有用途暂时统一使用固定验证码 000000。
+    /// 当前开发/测试环境 sender；所有用途暂时统一使用固定验证码 00000。
     Mock,
     // Aliyun(AliyunSender),
 }

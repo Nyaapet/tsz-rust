@@ -111,8 +111,13 @@ pub struct LoginOtpRequest {
     /// 登录标识：手机号或邮箱
     #[schema(example = "13800138000")]
     pub identifier: String,
-    /// 收到的 6 位验证码
-    #[schema(example = "123456")]
+    /// 真实通道为 6 位，模拟通道临时使用 00000。
+    #[schema(
+        example = "123456",
+        min_length = 5,
+        max_length = 6,
+        pattern = "^(00000|[0-9]{6})$"
+    )]
     pub code: String,
 }
 
@@ -175,8 +180,13 @@ pub struct RegisterRequest {
     /// 15–128 个 Unicode 字符，区分大小写，支持符号与空格；拒绝弱密码和已知泄露密码。
     #[schema(min_length = 15, max_length = 128, example = "Violet!River7294Cloud")]
     password: String,
-    /// 注册验证码（6 位）
-    #[schema(example = "123456")]
+    /// 真实通道为 6 位，模拟通道临时使用 00000。
+    #[schema(
+        example = "123456",
+        min_length = 5,
+        max_length = 6,
+        pattern = "^(00000|[0-9]{6})$"
+    )]
     code: String,
 }
 

@@ -30,6 +30,11 @@ pub struct OtpService {
 /// 日限窗口固定 24h（滚动）。
 const DAILY_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 impl OtpService {
+    pub(crate) fn accepts_code_format(&self, code: &str) -> bool {
+        self.sender.fixed_code() == Some(code)
+            || (code.len() == 6 && code.bytes().all(|c| c.is_ascii_digit()))
+    }
+
     pub fn new(
         store: OtpStore,
         sender: OtpSender,
@@ -81,7 +86,7 @@ impl OtpService {
             return Err(OtpServiceError::RateLimited);
         }
 
-        // 3) Mock 通道固定为 000000，方便内部联调；真实短信通道仍生成 6 位 CSPRNG 码。
+        // 3) Mock 通道固定为 00000，方便内部联调；真实短信通道仍生成 6 位 CSPRNG 码。
         let code = self
             .sender
             .fixed_code()

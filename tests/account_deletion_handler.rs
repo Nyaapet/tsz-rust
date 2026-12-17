@@ -9,6 +9,46 @@ use tsz_rust::{
     otp::model::Purpose,
 };
 use uuid::Uuid;
+
+#[sqlx::test]
+async fn preferences_waiting_on_user_lock_cannot_cross_deadline(pool: PgPool) {
+    let (state, auth) = setup(&pool).await;
+    let request = apply(&state, &auth, "0").await;
+    deadline(&pool, request.id, 1500).await;
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
+        .bind(auth.subject)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let request_state = state.clone();
+    let request_auth = tsz_rust::auth::extract::AuthUser {
+        subject: auth.subject,
+        role: auth.role.clone(),
+        security_version: auth.security_version,
+    };
+    let task = tokio::spawn(async move {
+        call(
+            &request_state,
+            &request_auth,
+            "PATCH",
+            "/api/v1/me/preferences",
+            json!({"interface_locale":"zh-Hans"}),
+        )
+        .await
+    });
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    tx.commit().await.unwrap();
+    let (status, _) = task.await.unwrap();
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let locale: Option<String> =
+        sqlx::query_scalar("SELECT interface_locale FROM users WHERE id=$1")
+            .bind(auth.subject)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(locale, None);
+}
 #[sqlx::test]
 async fn consent_exact_balance_and_legacy_client_cannot_bypass_wait(pool: PgPool) {
     let (state, auth) = setup(&pool).await;
@@ -270,7 +310,7 @@ async fn cancel_preserves_balance_and_new_application_gets_new_deadline(pool: Pg
         .save_code(
             &format!("{}@example.test", auth.subject),
             Purpose::AccountDeletion,
-            "000000",
+            "00000",
             std::time::Duration::from_secs(300),
         )
         .await

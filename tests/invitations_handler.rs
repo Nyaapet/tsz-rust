@@ -21,7 +21,7 @@ async fn register(state: &AppState, email: &str, code: &str) -> (StatusCode, Val
                 .uri("/api/v1/auth/register")
                 .header("Content-Type", "application/json")
                 .body(Body::from(
-                    json!({"email":email,"code":"000000","password":PASSWORD,"invite_code":code})
+                    json!({"email":email,"code":"00000","password":PASSWORD,"invite_code":code})
                         .to_string(),
                 ))
                 .unwrap(),

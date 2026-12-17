@@ -17,6 +17,22 @@ use tsz_rust::{
 use uuid::Uuid;
 
 #[sqlx::test]
+async fn public_avatar_is_unavailable_after_deletion_deadline(pool: PgPool) {
+    let (state, auth, store) = setup(&pool).await;
+    let source = upload(&state, &auth, store.as_ref()).await;
+    service::confirm(&state, &auth, &source).await.unwrap();
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM avatar_uploads WHERE source_key=$1")
+        .bind(&source)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(service::read_public(&state, id).await.is_ok());
+    sqlx::query("INSERT INTO account_deletion_requests (id,user_id,status,requested_at,effective_at,confirmed_balance,waive_balance,confirm_deletion,consent_version,consent_text,signed_at,verification_channel,idempotency_key,request_hash) SELECT $1,$2,'pending',now()-interval '73 hours',now()-interval '1 hour',0,false,true,'v','consent',now()-interval '73 hours','email',$3,decode(repeat('00',32),'hex')")
+        .bind(Uuid::now_v7()).bind(auth.subject).bind(Uuid::now_v7()).execute(&pool).await.unwrap();
+    assert!(service::read_public(&state, id).await.is_err());
+}
+
+#[sqlx::test]
 async fn candidate_late_write_is_reclaimed_after_initial_successful_delete(pool: PgPool) {
     let (state, auth, store) = setup(&pool).await;
     let source = upload(&state, &auth, store.as_ref()).await;

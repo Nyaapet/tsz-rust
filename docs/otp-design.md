@@ -24,7 +24,7 @@
 |---|---|---|---|
 | 1 | 发送抽象 | **enum `Sender { Mock }`，service 持有** | 封闭 provider 集，enum 躲开 async-trait/dyn/泛型传染；接阿里云=加 variant。见 §3 |
 | 2 | 持久化抽象 | **具体 `OtpRepository{pool}` + `#[sqlx::test]`，无 trait/fake** | 真库可测，沿用 user/session 惯例（**与 go 的 `Store` interface 相反**）。见 §11 |
-| 3 | code 生成 | **Mock 固定 `000000`；真实通道为 6 位 CSPRNG** | 固定码仅供内部测试；真实安全凭证必须 CSPRNG（复用 session 的 `getrandom`，**非** `generate_display_name` 的 ThreadRng）。见 §4 |
+| 3 | code 生成 | **Mock 固定 `00000`；真实通道为 6 位 CSPRNG** | 固定码仅供内部测试；真实安全凭证必须 CSPRNG（复用 session 的 `getrandom`，**非** `generate_display_name` 的 ThreadRng）。见 §4 |
 | 4 | code 存储 | **明文存**（不哈希） | 6 位=10⁶ 低熵，哈希对脱库者≈无用；防线是 TTL+attempts+单次。**与 refresh token 故意相反**。见 §5 |
 | 5 | 限流 | 每 target+purpose **冷却**（两码最小间隔）+ **日限**（滚动 24h 上限），**生成前**先查 | 控短信成本、防刷；派生自 `created_at`，不加列。见 §8 |
 | 6 | attempts | 单条码**错 5 次即锁**（`max_attempts`，可配） | 6 位码在线爆破概率 ≤ 5/10⁶，与 TTL 无关。见 §7 |
@@ -75,10 +75,10 @@ pub enum Purpose { Login, PasswordReset, AccountDeletion, ContactBind }
 **决策：`Sender` 是 enum，`OtpService` 直接持有它。** 这是本域唯一「抽象一个外部依赖」的地方——因为真 provider（阿里云）现在没有、以后测试也不该真发。**和 repository 反着来**（repo 是具体类型 + 真库测，因为真库就在手边）。
 
 ```rust
-const MOCK_CODE: &str = "000000";
+const MOCK_CODE: &str = "00000";
 
 pub enum Sender {
-    Mock,                              // 现在：固定码 000000，打日志、不真发
+    Mock,                              // 现在：固定码 00000，打日志、不真发
     // Aliyun(AliyunSmsClient),        // 以后：加这一 variant + 一个 match 分支即可
 }
 
@@ -109,7 +109,7 @@ impl Sender {
 
 ## 4. 生成：Mock 固定码 / 真实通道 CSPRNG 6 位码
 
-内部测试环境使用 `Sender::Mock` 时统一生成 `000000`，免去查日志取码；此固定码不得用于真实短信通道。
+内部测试环境使用 `Sender::Mock` 时统一生成 `00000`，免去查日志取码；此固定码不得用于真实短信通道。
 
 ```
 code = 从 CSPRNG 取 [0, 1_000_000) 的无偏整数，零填充成 6 位字符串

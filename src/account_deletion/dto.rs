@@ -44,7 +44,7 @@ pub struct AccountDeletionState {
 #[serde(deny_unknown_fields)]
 pub struct CreateAccountDeletionRequest {
     pub channel: AccountDeletionChannel,
-    #[schema(min_length = 6, max_length = 6, pattern = "^[0-9]{6}$")]
+    #[schema(min_length = 5, max_length = 6, pattern = "^(00000|[0-9]{6})$")]
     pub code: String,
     #[schema(pattern = "^(0|[1-9][0-9]{0,18})$")]
     pub expected_coin_balance: String,

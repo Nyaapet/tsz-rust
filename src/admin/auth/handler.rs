@@ -265,8 +265,13 @@ pub struct AdminLoginRequest {
     /// 登录标识：手机号
     #[schema(example = "13800138000")]
     pub phone: String,
-    /// 短信验证码（6 位；`login-code` 端点发出）
-    #[schema(example = "123456")]
+    /// 真实通道为 6 位，模拟通道临时使用 00000。
+    #[schema(
+        example = "123456",
+        min_length = 5,
+        max_length = 6,
+        pattern = "^(00000|[0-9]{6})$"
+    )]
     pub code: String,
     /// 登录密码
     #[schema(example = "password123")]

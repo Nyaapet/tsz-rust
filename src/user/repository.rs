@@ -39,8 +39,18 @@ pub enum SaveLearningSettingsError {
     StudentRequired,
     #[error("CEFR level cannot be changed")]
     LevelLocked,
+    #[error("learning settings already initialized")]
+    AlreadyInitialized,
+    #[error("learning settings required")]
+    SettingsRequired,
     #[error(transparent)]
     Db(#[from] sqlx::Error),
+}
+
+pub enum LearningSettingsWrite {
+    Initialize(LearningSettings),
+    UpdateVariant(EnglishVariant),
+    Legacy(LearningSettings),
 }
 
 #[derive(Debug, PartialEq)]
@@ -165,11 +175,11 @@ impl UserRepository {
         .map_err(UserError::Db)
     }
 
-    pub async fn save_learning_settings(
+    pub async fn write_learning_settings(
         &self,
         user_id: Uuid,
         security_version: i64,
-        settings: LearningSettings,
+        write: LearningSettingsWrite,
     ) -> Result<LearningSettings, SaveLearningSettingsError> {
         let mut tx = self.pool.begin().await?;
         // Lock the user because a first-time learner may not have a profile row yet.
@@ -200,21 +210,60 @@ impl UserRepository {
         .bind(user_id)
         .fetch_optional(&mut *tx)
         .await?;
-        if current.is_some_and(|current| current.cefr_level != settings.cefr_level) {
-            return Err(SaveLearningSettingsError::LevelLocked);
-        }
-        let saved = sqlx::query_as::<_, LearningSettings>(
-            "INSERT INTO student_profiles (user_id, cefr_level, english_variant) \
-             VALUES ($1, $2, $3) \
-             ON CONFLICT (user_id) DO UPDATE SET \
-             cefr_level = EXCLUDED.cefr_level, english_variant = EXCLUDED.english_variant \
-             RETURNING cefr_level, english_variant",
-        )
-        .bind(user_id)
-        .bind(settings.cefr_level)
-        .bind(settings.english_variant)
-        .fetch_one(&mut *tx)
-        .await?;
+        let saved = match (current, write) {
+            (None, LearningSettingsWrite::UpdateVariant(_)) => {
+                return Err(SaveLearningSettingsError::SettingsRequired);
+            }
+            (
+                None,
+                LearningSettingsWrite::Initialize(settings)
+                | LearningSettingsWrite::Legacy(settings),
+            ) => {
+                sqlx::query_as::<_, LearningSettings>(
+                    "INSERT INTO student_profiles (user_id, cefr_level, english_variant) \
+                     VALUES ($1, $2, $3) \
+                     ON CONFLICT (user_id) DO UPDATE SET \
+                     cefr_level = EXCLUDED.cefr_level, english_variant = EXCLUDED.english_variant \
+                     WHERE student_profiles.cefr_level IS NULL \
+                     RETURNING cefr_level, english_variant",
+                )
+                .bind(user_id)
+                .bind(settings.cefr_level)
+                .bind(settings.english_variant)
+                .fetch_one(&mut *tx)
+                .await?
+            }
+            (Some(current), write) => {
+                let variant = match write {
+                    LearningSettingsWrite::Initialize(settings)
+                    | LearningSettingsWrite::Legacy(settings)
+                        if current.cefr_level != settings.cefr_level =>
+                    {
+                        return Err(SaveLearningSettingsError::LevelLocked);
+                    }
+                    LearningSettingsWrite::Initialize(settings)
+                        if current.english_variant != settings.english_variant =>
+                    {
+                        return Err(SaveLearningSettingsError::AlreadyInitialized);
+                    }
+                    LearningSettingsWrite::Initialize(_) => current.english_variant,
+                    LearningSettingsWrite::Legacy(settings) => settings.english_variant,
+                    LearningSettingsWrite::UpdateVariant(variant) => variant,
+                };
+                if current.english_variant == variant {
+                    current
+                } else {
+                    sqlx::query_as::<_, LearningSettings>(
+                        "UPDATE student_profiles SET english_variant=$2 WHERE user_id=$1 \
+                         RETURNING cefr_level, english_variant",
+                    )
+                    .bind(user_id)
+                    .bind(variant)
+                    .fetch_one(&mut *tx)
+                    .await?
+                }
+            }
+        };
         tx.commit().await?;
         Ok(saved)
     }

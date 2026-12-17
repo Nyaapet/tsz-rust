@@ -11,8 +11,8 @@ use crate::{
     error::{AppError, ErrorCode},
     state::AppState,
     user::{
-        model::{DisplayName, LearningSettings, UserRole, UserStatus},
-        repository::{SaveLearningSettingsError, UserError, UserRepository},
+        model::{DisplayName, EnglishVariant, LearningSettings, UserRole, UserStatus},
+        repository::{LearningSettingsWrite, SaveLearningSettingsError, UserError, UserRepository},
         service::UserService,
     },
 };
@@ -79,6 +79,48 @@ pub struct MeResponse {
 pub struct LearningSettingsResponse {
     pub learning_settings: LearningSettings,
     pub onboarded: bool,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateLearningVariant {
+    #[serde(deserialize_with = "crate::user::model::deserialize_string_enum")]
+    pub english_variant: EnglishVariant,
+}
+
+#[utoipa::path(post, path = "/api/v1/me/learning-settings", tag = "user",
+    security(("bearer_auth" = [])), request_body = LearningSettings,
+    responses((status = 200, body = LearningSettingsResponse),
+        (status = 401, description = "invalid_token"),
+        (status = 403, description = "student or phone binding required"),
+        (status = 409, description = "cefr_level_locked or learning_settings_already_initialized"),
+        (status = 422, description = "invalid request body")))]
+pub async fn initialize_learning_settings(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiJson(settings): ApiJson<LearningSettings>,
+) -> Result<Json<LearningSettingsResponse>, AppError> {
+    write_learning_settings(state, auth, LearningSettingsWrite::Initialize(settings)).await
+}
+
+#[utoipa::path(patch, path = "/api/v1/me/learning-settings", tag = "user",
+    security(("bearer_auth" = [])), request_body = UpdateLearningVariant,
+    responses((status = 200, body = LearningSettingsResponse),
+        (status = 401, description = "invalid_token"),
+        (status = 403, description = "student or phone binding required"),
+        (status = 409, description = "learning_settings_required"),
+        (status = 422, description = "invalid request body")))]
+pub async fn update_learning_variant(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiJson(settings): ApiJson<UpdateLearningVariant>,
+) -> Result<Json<LearningSettingsResponse>, AppError> {
+    write_learning_settings(
+        state,
+        auth,
+        LearningSettingsWrite::UpdateVariant(settings.english_variant),
+    )
+    .await
 }
 
 #[utoipa::path(
@@ -150,8 +192,16 @@ pub async fn update_learning_settings(
     auth: AuthUser,
     ApiJson(settings): ApiJson<LearningSettings>,
 ) -> Result<Json<LearningSettingsResponse>, AppError> {
+    write_learning_settings(state, auth, LearningSettingsWrite::Legacy(settings)).await
+}
+
+async fn write_learning_settings(
+    state: AppState,
+    auth: AuthUser,
+    settings: LearningSettingsWrite,
+) -> Result<Json<LearningSettingsResponse>, AppError> {
     let learning_settings = UserRepository::new(state.pool.clone())
-        .save_learning_settings(auth.subject, auth.security_version, settings)
+        .write_learning_settings(auth.subject, auth.security_version, settings)
         .await
         .map_err(|error| match error {
             SaveLearningSettingsError::InvalidSession => {
@@ -165,6 +215,16 @@ pub async fn update_learning_settings(
                 ErrorCode::CefrLevelLocked,
                 Some("cefr_level"),
                 "CEFR level cannot be changed after initial setup",
+            ),
+            SaveLearningSettingsError::AlreadyInitialized => AppError::conflict(
+                ErrorCode::LearningSettingsAlreadyInitialized,
+                None,
+                "learning settings already initialized",
+            ),
+            SaveLearningSettingsError::SettingsRequired => AppError::conflict(
+                ErrorCode::LearningSettingsRequired,
+                None,
+                "learning settings required",
             ),
             other => AppError::internal(other),
         })?;
