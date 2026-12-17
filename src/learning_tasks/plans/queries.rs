@@ -496,14 +496,17 @@ async fn page_rows(
     p: u32,
     s: u32,
     filter: &PlanFilter,
+    view: batch::View,
 ) -> Result<Vec<(Uuid, Vec<Uuid>)>, AppError> {
+    // The home page can resume wordlist practice, but it must not take up a personal task slot.
     sqlx::query_as(
         "SELECT id,wordlist_ids FROM learning_tasks
          WHERE user_id=$1 AND state=$2 AND private_practice.readable(user_id,wordlist_ids)
             AND question_type <> ALL($3::text[]) AND ($4 OR generation_policy<>'mastery_v1')
             AND ($5 OR choice_policy IS DISTINCT FROM 'mixed_tiered_v1')
             AND ($6 OR follow_along_mode IS NULL) AND ($7 OR translation_mode IS NULL)
-         ORDER BY created_at DESC,id DESC LIMIT $8 OFFSET $9",
+            AND ($8 OR direct_practice_key IS NULL)
+         ORDER BY created_at DESC,id DESC LIMIT $9 OFFSET $10",
     )
     .bind(auth.subject)
     .bind(state)
@@ -512,6 +515,7 @@ async fn page_rows(
     .bind(filter.include_configured)
     .bind(filter.include_follow_along)
     .bind(filter.include_translation)
+    .bind(view == batch::View::Featured)
     .bind(i64::from(s))
     .bind(i64::from(p - 1) * i64::from(s))
     .fetch_all(&mut **tx)
@@ -525,7 +529,16 @@ pub(super) async fn featured(
     filter: PlanFilter,
 ) -> Result<Option<LearningPlan>, AppError> {
     let mut tx = begin_plan_read(pool, auth, &[]).await?;
-    let rows = page_rows(&mut tx, auth, LearningTaskState::Active, 1, 20, &filter).await?;
+    let rows = page_rows(
+        &mut tx,
+        auth,
+        LearningTaskState::Active,
+        1,
+        20,
+        &filter,
+        batch::View::Featured,
+    )
+    .await?;
     tx.commit().await.map_err(AppError::internal)?;
     // Only adjacent plans can be batched without changing the home page's priority.
     let mut first = None;
@@ -559,6 +572,7 @@ pub async fn list(
     let mut total: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM learning_tasks
          WHERE user_id=$1 AND state=$2 AND private_practice.readable(user_id,wordlist_ids)
+            AND direct_practice_key IS NULL
             AND question_type <> ALL($3::text[]) AND ($4 OR generation_policy<>'mastery_v1')
             AND ($5 OR choice_policy IS DISTINCT FROM 'mixed_tiered_v1')
             AND ($6 OR follow_along_mode IS NULL) AND ($7 OR translation_mode IS NULL)",
@@ -573,7 +587,7 @@ pub async fn list(
     .fetch_one(&mut *tx)
     .await
     .map_err(AppError::internal)?;
-    let page_rows = page_rows(&mut tx, auth, state, p, s, &filter).await?;
+    let page_rows = page_rows(&mut tx, auth, state, p, s, &filter, batch::View::Full).await?;
     tx.commit().await.map_err(AppError::internal)?;
     let pagination_ms = started.elapsed().as_millis() as u64;
     // A private practice grant changes the transaction-local publication view.
