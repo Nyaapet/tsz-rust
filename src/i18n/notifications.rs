@@ -43,6 +43,16 @@ impl UserNotification {
                 "教師資格已撤銷",
                 "Teacher qualification revoked",
             ),
+            "wordlist_approved" => t(
+                "词表公开申请已通过",
+                "詞表公開申請已通過",
+                "Word list publication approved",
+            ),
+            "wordlist_rejected" => t(
+                "词表公开申请已驳回",
+                "詞表公開申請已駁回",
+                "Word list publication rejected",
+            ),
             "wordlist_liked" => t("词表收到点赞", "詞表收到讚", "Word list liked"),
             "wordlist_tipped" => t("词表收到投币", "詞表收到投幣", "Word list tipped"),
             "wordlist_deleted" => t(
@@ -88,6 +98,11 @@ impl UserNotification {
         });
         let body = match self.kind.as_str() {
             "teacher_approved" => t("你已获得教师身份，可在账号菜单中切换工作台，原有学生身份保持不变。", "你已獲得教師身分，可在帳號選單中切換工作臺，原有學生身分保持不變。", "You now have a teacher role. Switch workspaces in the account menu; your student role is unchanged.").to_owned(),
+            "wordlist_approved" | "wordlist_rejected" => match locale {
+                Locale::ZhHans => format!("词表「{wordlist}」的公开申请已审核。"),
+                Locale::ZhHant => format!("詞表「{wordlist}」的公開申請已審核。"),
+                Locale::EnGb | Locale::EnUs => format!("The publication request for “{wordlist}” has been reviewed."),
+            },
             "wordlist_liked" => match locale {
                 Locale::ZhHans => format!("{actor}赞了你的词表「{wordlist}」。"),
                 Locale::ZhHant => format!("{actor}讚了你的詞表「{wordlist}」。"),
@@ -176,6 +191,8 @@ mod tests {
                 "teacher_approved",
                 "teacher_rejected",
                 "teacher_revoked",
+                "wordlist_approved",
+                "wordlist_rejected",
                 "wordlist_liked",
                 "wordlist_deleted",
             ] {

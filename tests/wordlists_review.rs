@@ -89,6 +89,18 @@ async fn review_snapshot_notes_publication_and_disabled_author_withdraw(pool: Pg
     .await;
     assert_eq!(published.0, StatusCode::OK, "{}", published.1);
     assert_eq!(published.1["state"], "published");
+    let notices = call(
+        &state,
+        &auth,
+        "GET",
+        "/api/v1/me/notifications",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(notices.0, StatusCode::OK);
+    assert_eq!(notices.1["unread_count"], 1);
+    assert_eq!(notices.1["items"][0]["kind"], "wordlist_approved");
+    assert_eq!(notices.1["items"][0]["wordlist_id"], id);
     let legacy = admin_call(&state, reviewer, "GET", &history_path, Value::Null).await;
     assert_eq!(legacy.0, StatusCode::OK);
     assert!(legacy.1["items"][0].get("reviewer_id").is_none());

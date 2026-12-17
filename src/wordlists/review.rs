@@ -151,6 +151,15 @@ pub async fn decision(
     }
     sqlx::query("UPDATE wordlists SET state=$2,review_state=CASE WHEN $2='published' THEN 'approved' ELSE 'rejected' END,revision=revision+1,updated_at=clock_timestamp() WHERE id=$1").bind(id).bind(if input.approve{"published"}else{"rejected"}).execute(&mut *tx).await.map_err(AppError::internal)?;
     sqlx::query("UPDATE wordlist_review_requests SET state=$2,reviewer_id=$3,reason=$4,decided_at=clock_timestamp() WHERE id=$1").bind(request).bind(if input.approve{"approved"}else{"rejected"}).bind(auth.subject).bind(explanation).execute(&mut *tx).await.map_err(AppError::internal)?;
+    if let Some(owner) = list.owner_user_id {
+        sqlx::query("INSERT INTO user_notifications(id,user_id,kind,wordlist_id,reason) VALUES($1,$2,$3,$4,$5)")
+            .bind(Uuid::now_v7())
+            .bind(owner)
+            .bind(if input.approve { "wordlist_approved" } else { "wordlist_rejected" })
+            .bind(id)
+            .bind(explanation)
+            .execute(&mut *tx).await.map_err(AppError::internal)?;
+    }
     permissions::service::audit(&mut tx,auth.subject,Uuid::now_v7(),if input.approve{"wordlist.approve"}else{"wordlist.reject"},"wordlist",id,serde_json::json!({"review_request_id":request,"submitted_revision":pending.submitted_revision})).await?;
     let result = service::meta(&mut tx, id).await?;
     if input.approve {
