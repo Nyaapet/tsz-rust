@@ -352,6 +352,21 @@ pub(super) async fn validate_batch(
     contents: &[&BankQuestionContent],
     profile: &str,
 ) -> Result<(), AppError> {
+    if batch_validity(tx, contents, profile)
+        .await?
+        .into_iter()
+        .all(|valid| valid)
+    {
+        return Ok(());
+    }
+    Err(source_changed())
+}
+
+pub(crate) async fn batch_validity(
+    tx: &mut Tx<'_>,
+    contents: &[&BankQuestionContent],
+    profile: &str,
+) -> Result<Vec<bool>, AppError> {
     let mut ids = Vec::new();
     for content in contents {
         validate_content(content)?;
@@ -363,14 +378,15 @@ pub(super) async fn validate_batch(
     ids.sort_unstable();
     ids.dedup();
     let current = candidates(tx, &ids, "C2", profile).await?;
-    for content in contents {
-        for option in &content.options {
-            if !current.contains(&option.candidate) {
-                return Err(source_changed());
-            }
-        }
-    }
-    Ok(())
+    Ok(contents
+        .iter()
+        .map(|content| {
+            content
+                .options
+                .iter()
+                .all(|option| current.contains(&option.candidate))
+        })
+        .collect())
 }
 
 fn validate_content(content: &BankQuestionContent) -> Result<(), AppError> {

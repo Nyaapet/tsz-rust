@@ -1438,6 +1438,43 @@ impl Pool {
         candidate.answer = next;
         Ok(Ok(()))
     }
+    // A class assignment snapshots its final questions at publication, without
+    // opening a personal run. The private membership ID keeps both previews of
+    // the same inputs stable; the public option IDs are still randomized later.
+    pub(crate) async fn freeze_assignment(
+        &mut self,
+        tx: &mut Tx<'_>,
+        candidate: &mut Candidate,
+        ctx: &LearningContext,
+    ) -> Result<bool, AppError> {
+        let (Some(id), Some(publication), Some(sense)) = (
+            candidate.entry_id,
+            candidate.publication_id,
+            candidate.sense_id,
+        ) else {
+            return Ok(false);
+        };
+        let target = Target {
+            key: (candidate.source_wordlist_id, id),
+            publication,
+            sense,
+            membership: candidate.source_membership_id,
+            direction: if candidate.answer.multi_select.is_some() {
+                Direction::Multi
+            } else {
+                Direction::Meaning
+            },
+        };
+        let sources = correct_sources(&candidate.answer);
+        let Ok(_) = self
+            .assemble(tx, &target, ctx, target.membership, &mut candidate.answer)
+            .await?
+        else {
+            return Ok(false);
+        };
+        Ok(sources == correct_sources(&candidate.answer))
+    }
+
     async fn refresh(
         &mut self,
         tx: &mut Tx<'_>,
@@ -1491,7 +1528,7 @@ fn correct_sources(a: &AnswerSnapshot) -> HashSet<super::dto::QuestionSource> {
         .chain(a.choice.iter().map(|c| c.content.target.source.clone()))
         .collect()
 }
-fn is_list(a: &AnswerSnapshot) -> bool {
+pub(crate) fn is_list(a: &AnswerSnapshot) -> bool {
     a.multi_select.as_ref().is_some_and(|m| m.list_scoped)
         || a.choice
             .as_ref()

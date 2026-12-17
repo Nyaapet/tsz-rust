@@ -21,6 +21,7 @@ struct Row {
     total: i64,
     answered: i64,
     correct: i64,
+    graded: i64,
     today_answered: i64,
 }
 impl Row {
@@ -37,7 +38,7 @@ impl Row {
                 total: self.total,
                 covered: self.answered,
                 answered: self.answered,
-                graded: self.answered,
+                graded: self.graded,
                 correct: self.correct,
             },
         }
@@ -46,7 +47,7 @@ impl Row {
 const FIELDS: &str =
     "m.id,m.class_id,u.display_name student_name,COALESCE(u.avatar_url,'') avatar_url,m.joined_at,
     s.cefr_level,s.english_variant,COALESCE(v.total,0) total,COALESCE(v.answered,0) answered,
-    COALESCE(v.correct,0) correct,COALESCE(v.today_answered,0) today_answered";
+    COALESCE(v.correct,0) correct,COALESCE(v.graded,0) graded,COALESCE(v.today_answered,0) today_answered";
 pub(super) async fn members(
     state: &AppState,
     owner: Uuid,
@@ -63,7 +64,7 @@ pub(super) async fn members(
     let (term, limit, offset) = search.params()?;
     let sort = match q.sort.as_deref().unwrap_or("progress") {
         "progress" => "v.answered::numeric/nullif(v.total,0) DESC NULLS LAST,",
-        "accuracy" => "v.correct::numeric/nullif(v.answered,0) DESC NULLS LAST,",
+        "accuracy" => "v.correct::numeric/nullif(v.graded,0) DESC NULLS LAST,",
         "answered" => "COALESCE(v.answered,0) DESC,",
         "joined" => "",
         _ => return Err(invalid("未知的排序方式")),
@@ -97,6 +98,8 @@ pub(super) struct Task {
     pub name: String,
     pub kind: String,
     pub question_type: String,
+    pub question_types:
+        Option<sqlx::types::Json<Vec<crate::learning_tasks::plans::dto::PracticeQuestionType>>>,
     pub daily_count: Option<i32>,
     pub start_date: Option<NaiveDate>,
     pub end_date: Option<NaiveDate>,
@@ -138,7 +141,7 @@ fn metrics(
     let expired = task.expired(day);
     let mut progress = Vec::new();
     let mut daily = Vec::new();
-    let (mut correct, mut answered, mut completed, mut started) = (0, 0, 0, 0);
+    let (mut correct, mut graded, mut completed, mut started) = (0, 0, 0, 0);
     for r in rows {
         if let Some(value) = ratio(r.answered, r.total) {
             progress.push(value);
@@ -148,7 +151,7 @@ fn metrics(
                 started += 1
             }
             correct += r.correct;
-            answered += r.answered;
+            graded += r.graded;
             if !scheduled
                 && !expired
                 && let Some(p) = ratio(
@@ -179,6 +182,7 @@ fn metrics(
         name: task.name,
         kind: task.kind,
         question_type: task.question_type,
+        question_types: task.question_types.map(|value| value.0),
         classes,
         item_count,
         wordlist_count,
@@ -189,7 +193,7 @@ fn metrics(
         average: mean(&progress),
         median: median(&mut progress),
         today: mean(&daily),
-        accuracy: ratio(correct, answered),
+        accuracy: ratio(correct, graded),
         participating,
         completed,
         started,
@@ -418,32 +422,49 @@ async fn units(
     let mut progress = ClassProgress::default();
     let mut units = Vec::new();
     if source.available {
-        let rows:Vec<(String,String,String,i64,i64,i64)>=sqlx::query_as(
-            "WITH evidence AS (SELECT g.unit_key,g.position,g.profile,g.exercise,w.id AS recipient,a.correct,a.question_type
+        #[derive(FromRow)]
+        struct Unit {
+            word: String,
+            definition: String,
+            question_type: String,
+            answered: i64,
+            correct: i64,
+            graded: i64,
+            total: i64,
+        }
+        let rows: Vec<Unit> = sqlx::query_as(
+            "WITH evidence AS (SELECT g.unit_key,g.position,g.profile,g.exercise,w.id AS recipient,a.correct,a.graded,a.question_type
                FROM class_goals g LEFT JOIN class_works w ON w.task_id=g.task_id AND w.profile=g.profile
                  AND ($2::uuid IS NULL OR w.id=$2) AND EXISTS(SELECT FROM class_recipients r JOIN class_members m ON m.id=r.member_id WHERE r.work_id=w.id AND m.status='approved')
                LEFT JOIN class_answers a ON a.work_id=w.id AND a.goal_id=g.id
                WHERE g.task_id=$1 AND $3=ANY(g.sources) AND ($2 IS NULL OR w.id=$2)
                  AND (g.entry_id IS NULL OR EXISTS (SELECT FROM learning_source.current_publications p
                   WHERE p.entry_id=g.entry_id AND p.teaching_eligible AND p.wordlist_archive_generation=g.archive_generation)))
-             SELECT (array_agg(exercise#>>'{answer,answers,0}' ORDER BY recipient IS NULL,profile))[1],
-               (array_agg(exercise#>>'{prompt,definition}' ORDER BY recipient IS NULL,profile))[1],
-               CASE WHEN bool_or(COALESCE(question_type='choice',exercise->'answer' ? 'choice')) THEN 'choice' ELSE 'spelling' END,
-               count(correct),count(*) FILTER(WHERE correct),count(recipient)
+             SELECT COALESCE((array_agg(COALESCE(exercise#>>'{answer,translation,target_word}',exercise#>>'{answer,follow_along,snapshot,word}',exercise#>>'{answer,answers,0}') ORDER BY recipient IS NULL,profile))[1],'') AS word,
+               COALESCE((array_agg(exercise#>>'{prompt,definition}' ORDER BY recipient IS NULL,profile))[1],'') AS definition,
+               CASE
+                 WHEN bool_or(COALESCE(question_type='translation',exercise->'answer' ? 'translation')) THEN 'translation'
+                 WHEN bool_or(COALESCE(question_type='follow_along',exercise->'answer' ? 'follow_along')) THEN 'follow_along'
+                 WHEN bool_or(COALESCE(question_type='multi_select',exercise->'answer' ? 'multi_select')) THEN 'multi_select'
+                 WHEN bool_or(COALESCE(question_type='choice',exercise->'answer' ? 'choice')) THEN 'choice'
+                 ELSE 'spelling' END AS question_type,
+               count(correct) AS answered,count(*) FILTER(WHERE correct) AS correct,
+               count(*) FILTER(WHERE graded) AS graded,count(recipient) AS total
              FROM evidence GROUP BY unit_key ORDER BY min(position)")
             .bind(task).bind(work).bind(source.id).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
-        for (word, definition, question_type, answered, correct, total) in rows {
-            progress.total += total;
-            progress.covered += answered;
-            progress.answered += answered;
-            progress.correct += correct;
-            progress.graded += answered;
+        for unit in rows {
+            progress.total += unit.total;
+            progress.covered += unit.answered;
+            progress.answered += unit.answered;
+            progress.correct += unit.correct;
+            progress.graded += unit.graded;
             units.push(ClassUnit {
-                word,
-                definition,
-                question_type,
-                answered,
-                correct,
+                word: unit.word,
+                definition: unit.definition,
+                question_type: unit.question_type,
+                answered: unit.answered,
+                correct: unit.correct,
+                graded: (unit.graded != unit.answered).then_some(unit.graded),
             });
         }
     }
@@ -533,6 +554,7 @@ mod tests {
                 name: "任务".into(),
                 kind: "daily".into(),
                 question_type: "choice".into(),
+                question_types: None,
                 daily_count: Some(2),
                 start_date,
                 end_date,
@@ -550,6 +572,7 @@ mod tests {
                 total: 4,
                 answered,
                 correct: answered,
+                graded: answered,
                 today_answered: 1,
             };
             let report = metrics(task, day, &[row], Vec::new(), 4, wordlist_count, false);

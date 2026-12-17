@@ -2,13 +2,14 @@ mod common;
 pub mod handler;
 mod join;
 pub mod model;
-mod practice;
+pub(crate) mod practice;
 mod publish;
 mod reports;
 mod service;
 mod sources;
 mod student;
 mod suggestions;
+pub(crate) mod translation;
 
 use crate::state::AppState;
 use axum::{
@@ -96,11 +97,19 @@ pub fn router() -> Router<AppState> {
             "/api/v1/teacher/tasks",
             get(handler::tasks).post(handler::publish),
         )
+        .route(
+            "/api/v1/teacher/task-question-types",
+            get(handler::task_question_types),
+        )
         .route("/api/v1/teacher/tasks/{id}", get(handler::task))
         .route("/api/v1/teacher/tasks/preview", post(handler::preview_task))
         .route("/api/v1/me/class-tasks", get(handler::work))
         .route("/api/v1/me/class-tasks/{id}/next", get(handler::next))
         .route("/api/v1/me/class-tasks/{id}/answers", post(handler::answer))
+        .route(
+            "/api/v1/me/class-tasks/{work_id}/questions/{question_id}/translation",
+            get(translation::get).post(translation::submit),
+        )
         .route(
             "/api/v1/teacher/classes",
             get(handler::classes).post(handler::create_class),

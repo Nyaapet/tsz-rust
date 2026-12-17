@@ -229,10 +229,12 @@ async fn answer_counts(
               AND NOT (a.grading_version=$4 AND a.normalized_answer='skipped')
               AND NOT (a.grading_version=$5 AND a.submitted_answer='')
             UNION ALL
-            SELECT s.membership,a.unit_key,CASE WHEN a.question_type='choice' THEN 'choice_id_v1' ELSE 'spelling_exact_v1' END,a.correct
+            SELECT s.membership,CASE WHEN a.question_type='follow_along' THEN NULL ELSE a.unit_key END,
+                   CASE a.question_type WHEN 'choice' THEN $7 WHEN 'multi_select' THEN $6
+                        WHEN 'follow_along' THEN $4 WHEN 'translation' THEN $5 ELSE 'spelling_exact_v1' END,a.correct
             FROM class_progress_sources s JOIN class_answers a ON a.id=s.answer_id
             JOIN class_works w ON w.id=a.work_id
-            WHERE w.student_id=$1 AND s.wordlist_id=$2 AND s.public_generation IS NOT DISTINCT FROM $3
+            WHERE w.student_id=$1 AND s.wordlist_id=$2 AND s.public_generation IS NOT DISTINCT FROM $3 AND a.graded
               AND (s.custom_word IS NULL OR EXISTS (SELECT FROM wordlist_items i WHERE i.wordlist_id=$2
                 AND i.learning_membership_id=s.membership AND i.custom_word=s.custom_word))
             UNION ALL
@@ -253,6 +255,8 @@ async fn answer_counts(
     .bind(generation)
     .bind(follow_along::GRADING_VERSION)
     .bind(translation::GRADING)
+    .bind(mastery::SET_GRADING)
+    .bind(crate::question_bank::learning::GRADING)
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::internal)

@@ -61,6 +61,136 @@ async fn edit(f: &Fixture, id: &Value) -> Value {
 }
 
 #[sqlx::test]
+async fn class_single_choice_grades_the_frozen_option_id(pool: PgPool) {
+    use wordlists_support::classroom::{assignment, request};
+    let f = fixture(&pool).await;
+    let (_, work) = assignment(&f.state, &f.auth, &json!(f.list), &["single_choice"]).await;
+    let (status, turn) = request(
+        &f.state,
+        &f.auth,
+        "GET",
+        &format!("{work}/next"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200, "{turn}");
+    let question = &turn["question"];
+    assert_eq!(question["question_type"], "single_choice");
+    assert_eq!(question["meaning_choice"]["spelling"], "apple");
+    let options = question["meaning_choice"]["options"].as_array().unwrap();
+    assert_eq!(options.len(), 4);
+    let correct = options
+        .iter()
+        .find(|option| option["definition"] == "苹果")
+        .unwrap();
+    let path = format!("{work}/answers");
+    let mut input =
+        json!({"question_id":question["id"],"answer":"苹果","idempotency_key":Uuid::now_v7()});
+    let (status, _) = request(&f.state, &f.auth, "POST", &path, input.clone()).await;
+    assert!(status.is_client_error());
+    input["answer"] = correct["option_id"].clone();
+    let (status, result) = request(&f.state, &f.auth, "POST", &path, input).await;
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["correct"], true);
+    assert_eq!(result["answer"], "苹果");
+}
+
+#[sqlx::test]
+async fn class_multiselect_uses_selected_meanings_without_leaking_keys(pool: PgPool) {
+    use wordlists_support::classroom::{assignment_from_lists, request};
+    let (f, _, _, mut body) = example(&pool).await;
+    let (status, list) = call(&f, "POST", "/api/v1/me/wordlists", body.clone()).await;
+    assert_eq!(status, 200, "{list}");
+    body["name"] = json!("相同词义的另一份词表");
+    body["idempotency_key"] = json!(Uuid::now_v7());
+    let (status, alternate) = call(&f, "POST", "/api/v1/me/wordlists", body).await;
+    assert_eq!(status, 200, "{alternate}");
+    let (task, work) = assignment_from_lists(
+        &f.state,
+        &f.auth,
+        &[list["id"].clone(), alternate["id"].clone()],
+        &["multi_select"],
+    )
+    .await;
+    let (status, turn) = request(
+        &f.state,
+        &f.auth,
+        "GET",
+        &format!("{work}/next"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200, "{turn}");
+    assert_eq!(turn["question"]["question_type"], "multi_select");
+    let options = turn["question"]["multi_select"]["options"]
+        .as_array()
+        .unwrap();
+    assert_eq!(options.len(), 4);
+    assert!(options.iter().all(|o| o.as_object().unwrap().len() == 2));
+    let selected: Vec<_> = options
+        .iter()
+        .filter(|o| matches!(o["definition"].as_str(), Some("银行" | "河岸")))
+        .map(|o| &o["option_id"])
+        .collect();
+    let input = json!({"question_id":turn["question"]["id"],"answer":"","selected_option_ids":selected,"idempotency_key":Uuid::now_v7()});
+    let path = format!("{work}/answers");
+    let (status, answer) = request(&f.state, &f.auth, "POST", &path, input.clone()).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["correct"], true);
+    let (_, detail) = request(
+        &f.state,
+        &f.auth,
+        "GET",
+        &format!("/api/v1/teacher/tasks/{task}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(detail["members"][0]["progress"]["correct"], 1, "{detail}");
+    sqlx::query(
+        "UPDATE wordlists SET classroom_generation=classroom_generation+1 WHERE id=$1::uuid",
+    )
+    .bind(list["id"].as_str().unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, replay) = request(&f.state, &f.auth, "POST", &path, input).await;
+    assert_eq!(
+        status, 409,
+        "第二份词表未撤销，不应允许回放第一份词表的题目：{replay}"
+    );
+}
+
+#[sqlx::test]
+async fn class_multiselect_with_stale_distractor_does_not_block_spelling(pool: PgPool) {
+    use wordlists_support::classroom::{assignment, request};
+    let (f, _, _, body) = example(&pool).await;
+    let (status, list) = call(&f, "POST", "/api/v1/me/wordlists", body).await;
+    assert_eq!(status, 200, "{list}");
+    let (task, work) = assignment(
+        &f.state,
+        &f.auth,
+        &list["id"],
+        &["multi_select", "spelling"],
+    )
+    .await;
+    // Mark one frozen option as referring to a superseded publication.
+    let changed = sqlx::query("UPDATE class_goals SET exercise=jsonb_set(exercise,'{answer,multi_select,options,0,source,publication_id}',to_jsonb(gen_random_uuid())) WHERE task_id=$1::uuid AND exercise->'answer' ? 'multi_select'")
+        .bind(task).execute(&pool).await.unwrap();
+    assert!(changed.rows_affected() > 0);
+    let (status, turn) = request(
+        &f.state,
+        &f.auth,
+        "GET",
+        &format!("{work}/next"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200, "{turn}");
+    assert_eq!(turn["question"]["question_type"], "spelling");
+    assert_eq!(turn["work"]["blocked"], true);
+}
+
+#[sqlx::test]
 async fn selected_definitions_are_persisted_and_are_the_exact_answer(pool: PgPool) {
     let (f, entry, ids, body) = example(&pool).await;
     let (code, list) = call(&f, "POST", "/api/v1/me/wordlists", body.clone()).await;

@@ -191,7 +191,7 @@ async fn change_membership(mut tx: Tx<'_>, id: Uuid, member: Uuid, status: &str)
     if status == "removed" {
         // Snapshot only when the last class grant ends. Continuing students keep one live execution.
         sqlx::query("UPDATE class_works cw SET closed_revision=t.revision,closed_progress=jsonb_build_object(
-            'total',v.total,'covered',v.answered,'answered',v.answered,'graded',v.answered,'correct',v.correct)
+            'total',v.total,'covered',v.answered,'answered',v.answered,'graded',v.graded,'correct',v.correct)
             FROM class_coverage v,class_tasks t,class_recipients old
             WHERE cw.task_id=t.id AND v.work_id=cw.id AND old.work_id=cw.id AND old.member_id=$1
              AND NOT EXISTS(SELECT FROM class_recipients r JOIN class_members m ON m.id=r.member_id

@@ -4,9 +4,12 @@ use super::{
     common::*,
     model::*,
     reports,
-    sources::{self, Scope},
+    sources::{self, QuestionMode, Scope},
 };
-use crate::{error::AppError, platform::hash_json, state::AppState};
+use crate::{
+    error::AppError, learning_tasks::plans::dto::PracticeQuestionType, platform::hash_json,
+    state::AppState,
+};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
@@ -108,7 +111,7 @@ async fn fixed_scope(
         &edit.wordlist_ids,
         &edit.refresh_ids,
         &profiles,
-        false,
+        QuestionMode::Spelling,
     )
     .await?;
     let sizes = counts(&scope);
@@ -194,7 +197,16 @@ pub(super) async fn save_sources(
     tx.commit().await.map_err(AppError::internal)
 }
 
+pub(super) fn type_available(state: &AppState, kind: PracticeQuestionType) -> bool {
+    match kind {
+        PracticeQuestionType::FollowAlong => state.follow_along_speech.is_some(),
+        PracticeQuestionType::Translation => state.translation_reviewer.is_some(),
+        _ => true,
+    }
+}
+
 async fn assignment(
+    state: &AppState,
     tx: &mut Tx<'_>,
     owner: Uuid,
     d: &TaskDraft,
@@ -206,14 +218,30 @@ async fn assignment(
         || !(1..=5).contains(&d.wordlist_ids.len())
         || !(1..=50).contains(&d.name.trim().chars().count())
         || d.name.chars().any(char::is_control)
-        || !matches!(d.question_type.as_str(), "spelling" | "mixed")
     {
         return Err(invalid("请检查任务名称、班级、词表和题型"));
     }
+    let available: Vec<_> = d
+        .question_types
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|kind| type_available(state, *kind))
+        .collect();
+    let mode = match (d.question_type.as_str(), d.question_types.as_deref()) {
+        ("spelling", None) => QuestionMode::Spelling,
+        ("mixed", None) => QuestionMode::LegacyMixed,
+        ("configured", Some(kinds))
+            if !kinds.is_empty() && kinds.iter().collect::<BTreeSet<_>>().len() == kinds.len() =>
+        {
+            QuestionMode::Configured(&available)
+        }
+        _ => return Err(invalid("请选择至少一种不重复的题型")),
+    };
     let day = today(tx).await?;
     match d.kind.as_str() {
         "daily"
-            if d.daily_count.is_some_and(|n| (1..=200).contains(&n))
+            if d.daily_count.is_some_and(|n| (1..=999).contains(&n))
                 && match (d.start_date, d.end_date) {
                     (Some(a), Some(b)) => a >= day && b >= a,
                     (None, None) => true,
@@ -241,16 +269,7 @@ async fn assignment(
         .map(|r| (r.student_id, r.profile.as_ref()))
         .collect();
     let profiles = learners.values().filter_map(|p| p.cloned()).collect();
-    let scope = sources::prepare(
-        tx,
-        owner,
-        None,
-        &d.wordlist_ids,
-        &[],
-        &profiles,
-        d.question_type == "mixed",
-    )
-    .await?;
+    let scope = sources::prepare(tx, owner, None, &d.wordlist_ids, &[], &profiles, mode).await?;
     let sizes = counts(&scope);
     let eligible: Vec<_> = learners
         .values()
@@ -261,7 +280,20 @@ async fn assignment(
         (Some(a), Some(b), Some(n)) => ((b - a).num_days() + 1) * n < max_questions,
         _ => false,
     };
+    let missing_question_types = d.question_types.as_ref().map(|kinds| {
+        let available: BTreeSet<_> = scope
+            .goals
+            .iter()
+            .map(|g| g.exercise.question_type())
+            .collect();
+        kinds
+            .iter()
+            .copied()
+            .filter(|kind| !available.contains(kind))
+            .collect()
+    });
     let preview = TaskPreview {
+        missing_question_types,
         fingerprint: fingerprint(&(d, &people, &scope.digest, day))?,
         classes,
         participating: eligible.len() as i64,
@@ -284,7 +316,7 @@ pub(super) async fn preview_task(
     draft: TaskDraft,
 ) -> Result<TaskPreview> {
     let mut tx = teacher(state, owner).await?;
-    Ok(assignment(&mut tx, owner, &draft, false).await?.0)
+    Ok(assignment(state, &mut tx, owner, &draft, false).await?.0)
 }
 pub(super) async fn publish(
     state: &AppState,
@@ -301,6 +333,7 @@ pub(super) async fn publish(
             name: input.name,
             kind: input.kind,
             question_type: input.question_type,
+            question_types: input.question_types,
             wordlist_ids: input.wordlist_ids,
             class_ids: input.class_ids,
             daily_count: input.daily_count,
@@ -310,7 +343,7 @@ pub(super) async fn publish(
         if d.kind == "daily" {
             publication_day = Some(today(&mut tx).await?);
         }
-        let (preview, scope, people) = assignment(&mut tx, owner, d, true).await?;
+        let (preview, scope, people) = assignment(state, &mut tx, owner, d, true).await?;
         if input.fingerprint != preview.fingerprint {
             return Err(changed());
         }
@@ -318,10 +351,11 @@ pub(super) async fn publish(
             return Err(invalid("请检查接收学生和可用学习日"));
         }
         let id = Uuid::now_v7();
-        sqlx::query("INSERT INTO class_tasks(id,teacher_id,name,kind,question_type,daily_count,start_date,end_date)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+        sqlx::query("INSERT INTO class_tasks(id,teacher_id,name,kind,question_type,daily_count,start_date,end_date,question_types)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
             .bind(id).bind(owner).bind(d.name.trim()).bind(&d.kind).bind(&d.question_type)
             .bind(d.daily_count.map(|n|n as i32)).bind(d.start_date).bind(d.end_date)
+            .bind(d.question_types.as_ref().map(sqlx::types::Json))
             .execute(&mut *tx).await.map_err(AppError::internal)?;
         sqlx::query("INSERT INTO class_targets(task_id,class_id) SELECT $1,unnest($2::uuid[])")
             .bind(id)

@@ -1245,6 +1245,196 @@ async fn shared_senses_and_revised_grants(pool: PgPool) {
     assert_eq!(memory, 1);
 }
 
+async fn class_task_fixture(pool: PgPool) -> (Uuid, Uuid, Uuid, Uuid) {
+    let owner = user(&pool).await;
+    let learner = user(&pool).await;
+    let class = Uuid::now_v7();
+    let list = Uuid::now_v7();
+    sqlx::query("INSERT INTO teacher_profiles(user_id,verified) VALUES($1,true)")
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO student_profiles(user_id,cefr_level,english_variant) VALUES($1,'A1','BrE')",
+    )
+    .bind(learner)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO teacher_classes(id,name,code,teacher_id) VALUES($1,'一班','COUNT9',$2)",
+    )
+    .bind(class)
+    .bind(owner)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO class_members(id,class_id,student_id,status,joined_at) VALUES(gen_random_uuid(),$1,$2,'approved',now())")
+        .bind(class).bind(learner).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO wordlists(id,name,owner_user_id,state,create_key,create_hash) VALUES($1,'数字',$2,'published',$1,'hash')")
+        .bind(list).bind(owner).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,position,custom_word) VALUES($1,gen_random_uuid(),0,$2)")
+        .bind(list).bind(json!({"word":"one","definition":"一"})).execute(&pool).await.unwrap();
+    (owner, learner, class, list)
+}
+
+#[sqlx::test]
+async fn daily_task_accepts_999_and_rejects_out_of_range_counts(pool: PgPool) {
+    let state = AppState::for_test(pool.clone());
+    let (owner, _, class, list) = class_task_fixture(pool).await;
+    let teacher = state.token_manager.generate(owner, "student").unwrap();
+    let tasks = "/api/v1/teacher/tasks";
+    let preview_url = format!("{tasks}/preview");
+    let mut draft = json!({"class_ids":[class],"name":"数字练习","kind":"daily","question_type":"spelling","wordlist_ids":[list],"start_date":null,"end_date":null,"daily_count":999});
+    let (status, preview) = send(&state, "POST", &preview_url, &teacher, draft.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["participating"], 1, "{preview}");
+    for count in [0, 1000] {
+        let mut invalid = draft.clone();
+        invalid["daily_count"] = json!(count);
+        assert_eq!(
+            send(&state, "POST", &preview_url, &teacher, invalid)
+                .await
+                .0,
+            422
+        );
+    }
+    draft["fingerprint"] = preview["fingerprint"].clone();
+    draft["idempotency_key"] = json!(Uuid::now_v7());
+    let (status, published) = send(&state, "POST", tasks, &teacher, draft).await;
+    assert_eq!(status, StatusCode::CREATED, "{published}");
+    let detail = format!("{tasks}/{}", published["id"].as_str().unwrap());
+    let (status, body) = get(state.clone(), &detail, Some(teacher)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["task"]["daily_count"], 999, "{body}");
+}
+
+#[sqlx::test]
+async fn configured_assignment_previews_only_selected_question_types(pool: PgPool) {
+    let (owner, _, class, list) = class_task_fixture(pool.clone()).await;
+    let state = AppState::for_test(pool);
+    let teacher = state.token_manager.generate(owner, "student").unwrap();
+    let (status, capabilities) = get(
+        state.clone(),
+        "/api/v1/teacher/task-question-types",
+        Some(teacher.clone()),
+    )
+    .await;
+    assert_eq!(status, 200, "{capabilities}");
+    assert_eq!(
+        capabilities["question_types"],
+        json!(["single_choice", "multi_select", "spelling"])
+    );
+    let path = "/api/v1/teacher/tasks/preview";
+    let mut draft = json!({"class_ids":[class],"name":"组合练习","kind":"longterm","question_type":"configured","wordlist_ids":[list],"start_date":null,"end_date":null,"daily_count":null});
+    draft["question_types"] = json!([
+        "single_choice",
+        "multi_select",
+        "spelling",
+        "follow_along",
+        "translation"
+    ]);
+    let (status, body) = send(&state, "POST", path, &teacher, draft.clone()).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["max_questions"], 1, "{body}");
+    assert_eq!(
+        body["missing_question_types"],
+        json!([
+            "single_choice",
+            "multi_select",
+            "follow_along",
+            "translation"
+        ])
+    );
+
+    draft["question_types"] = json!(["multi_select"]);
+    let (status, body) = send(&state, "POST", path, &teacher, draft.clone()).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["participating"], 0, "{body}");
+    assert_eq!(body["missing_question_types"], json!(["multi_select"]));
+
+    for invalid in [json!([]), json!(["spelling", "spelling"])] {
+        draft["question_types"] = invalid;
+        assert_eq!(
+            send(&state, "POST", path, &teacher, draft.clone()).await.0,
+            422
+        );
+    }
+}
+
+#[sqlx::test]
+async fn configured_assignment_requires_a_capable_student_and_preserves_class_progress(
+    pool: PgPool,
+) {
+    let (owner, learner, class, list) = class_task_fixture(pool.clone()).await;
+    let state = AppState::for_test(pool);
+    let teacher = state.token_manager.generate(owner, "student").unwrap();
+    let student = state.token_manager.generate(learner, "student").unwrap();
+    let tasks = "/api/v1/teacher/tasks";
+    let mut draft = json!({"class_ids":[class],"name":"班级拼写","kind":"longterm","question_type":"configured","question_types":["spelling"],"wordlist_ids":[list],"start_date":null,"end_date":null,"daily_count":null});
+    let (status, preview) = send(
+        &state,
+        "POST",
+        &format!("{tasks}/preview"),
+        &teacher,
+        draft.clone(),
+    )
+    .await;
+    assert_eq!(status, 200, "{preview}");
+    draft["fingerprint"] = preview["fingerprint"].clone();
+    draft["idempotency_key"] = json!(Uuid::now_v7());
+    let (status, task) = send(&state, "POST", tasks, &teacher, draft).await;
+    assert_eq!(status, 201, "{task}");
+    assert_eq!(task["question_types"], json!(["spelling"]));
+    let board = get(
+        state.clone(),
+        "/api/v1/me/class-tasks",
+        Some(student.clone()),
+    )
+    .await
+    .1;
+    let work = board["items"][0]["id"].as_str().unwrap();
+    let path = format!("/api/v1/me/class-tasks/{work}/next");
+    assert_eq!(
+        get(state.clone(), &path, Some(student.clone())).await.0,
+        409
+    );
+    let response = tsz_rust::router(state.clone())
+        .oneshot(
+            Request::builder()
+                .uri(&path)
+                .header(header::AUTHORIZATION, format!("Bearer {student}"))
+                .header("x-tsz-class-task-types", "v1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["question"]["question_type"], "spelling", "{body}");
+    assert_eq!(body["question"]["definition"], "一", "{body}");
+    let input = json!({"idempotency_key":Uuid::now_v7(),"question_id":body["question"]["id"],"answer":"one"});
+    let path = format!("/api/v1/me/class-tasks/{work}/answers");
+    for _ in 0..2 {
+        let (status, answer) = send(&state, "POST", &path, &student, input.clone()).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["correct"], true, "{answer}");
+    }
+    let detail = get(
+        state.clone(),
+        &format!("{tasks}/{}", task["id"].as_str().unwrap()),
+        Some(teacher),
+    )
+    .await
+    .1;
+    assert!(detail["task"].get("question_types").is_none());
+    assert_eq!(detail["members"][0]["progress"]["answered"], 1, "{detail}");
+    assert_eq!(detail["task"]["accuracy"], 100.0, "{detail}");
+}
+
 #[sqlx::test]
 async fn publication_grants_do_not_follow_privacy_or_roster_changes(pool: PgPool) {
     let owner = user(&pool).await;

@@ -3,7 +3,7 @@ mod review;
 mod source;
 pub(crate) mod steps;
 
-pub(crate) use review::Reviewer;
+pub(crate) use review::{ReviewAdmission, Reviewer};
 pub(super) use source::{candidates, choice_example, rotate_review_examples};
 pub use steps::submit;
 
@@ -183,7 +183,7 @@ impl TranslationProgress {
         }
     }
 
-    pub(super) fn view(
+    pub(crate) fn view(
         &self,
         example: &TranslationExample,
         now: DateTime<Utc>,

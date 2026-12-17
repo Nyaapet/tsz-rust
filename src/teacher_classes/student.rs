@@ -332,7 +332,7 @@ pub(super) async fn student_class_members(
             SELECT m.id,m.joined_at,m.id=$2 is_me,u.display_name student_name,
                 COALESCE(u.avatar_url,'') avatar_url,s.cefr_level,s.english_variant,
                 v.answered::numeric/nullif(v.total,0) progress,
-                v.correct::numeric/nullif(v.answered,0) accuracy
+                v.correct::numeric/nullif(v.graded,0) accuracy
             FROM class_members m JOIN users u ON u.id=m.student_id
             LEFT JOIN student_profiles s ON s.user_id=m.student_id
             LEFT JOIN class_recipients r ON r.member_id=m.id AND r.task_id=$1 AND $7

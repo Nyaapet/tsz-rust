@@ -574,7 +574,7 @@ pub async fn materialize(
     Ok(())
 }
 
-fn freeze_options(choice: &mut ChoiceSnapshot) {
+pub(crate) fn freeze_options(choice: &mut ChoiceSnapshot) {
     choice.options = choice
         .content
         .options
