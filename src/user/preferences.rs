@@ -62,8 +62,25 @@ pub async fn update(
     state
         .interface_languages
         .require_supported(InterfaceSurface::Web, request.interface_locale)?;
-    let locale = sqlx::query_scalar::<_, Option<InterfaceLocaleV1>>("UPDATE users SET interface_locale=$3,updated_at=NOW() WHERE id=$1 AND status='active' AND security_version=$2 RETURNING interface_locale")
-        .bind(auth.subject).bind(auth.security_version).bind(request.interface_locale).fetch_optional(&state.pool).await.map_err(AppError::internal)?.ok_or_else(invalid_session)?;
+    let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
+    let user = sqlx::query_scalar::<_, uuid::Uuid>(
+        "SELECT id FROM users WHERE id=$1 AND status='active' AND security_version=$2 FOR UPDATE",
+    )
+    .bind(auth.subject)
+    .bind(auth.security_version)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(AppError::internal)?;
+    if user.is_none()
+        || crate::account_deletion::is_effective_in(&mut tx, auth.subject)
+            .await
+            .map_err(AppError::internal)?
+    {
+        return Err(invalid_session());
+    }
+    let locale = sqlx::query_scalar::<_, Option<InterfaceLocaleV1>>("UPDATE users SET interface_locale=$2,updated_at=NOW() WHERE id=$1 RETURNING interface_locale")
+        .bind(auth.subject).bind(request.interface_locale).fetch_one(&mut *tx).await.map_err(AppError::internal)?;
+    tx.commit().await.map_err(AppError::internal)?;
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         Json(UserInterfacePreferencesResponse {

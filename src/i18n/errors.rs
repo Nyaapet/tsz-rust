@@ -39,6 +39,7 @@ pub fn title(code: ErrorCode, locale: Locale) -> &'static str {
         LearningTaskConflict => ("学习任务已变化", "學習任務已變更"),
         LearningRunUnavailable => ("学习轮次不可继续", "學習回合無法繼續"),
         LearningSettingsRequired => ("请先完成学习设置", "請先完成學習設定"),
+        LearningSettingsAlreadyInitialized => ("学习设置已确认", "學習設定已確認"),
         LearningInsufficientQuestions => ("可用题目不足", "可用題目不足"),
         LearningAlreadyAnswered => ("已记录首次作答", "已記錄首次作答"),
         WordListConflict => ("词表状态已变化", "詞表狀態已變更"),

@@ -259,6 +259,8 @@ use utoipa::{
         crate::user::handler::me,
         crate::user::handler::update_profile,
         crate::user::handler::update_learning_settings,
+        crate::user::handler::initialize_learning_settings,
+        crate::user::handler::update_learning_variant,
         // auth 域
         crate::auth::handler::login,
         crate::auth::handler::login_otp,
@@ -591,6 +593,7 @@ use utoipa::{
             crate::user::preferences::UserInterfacePreferencesResponse,
             crate::user::preferences::UpdateUserInterfacePreferences,
             crate::user::handler::LearningSettingsResponse,
+            crate::user::handler::UpdateLearningVariant,
             crate::user::model::LearningSettings,
             crate::user::model::CefrLevel,
             crate::user::model::EnglishVariant,

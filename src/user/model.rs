@@ -75,7 +75,7 @@ pub struct LearningSettings {
 }
 
 // Unit enums otherwise accept externally tagged JSON objects as well as strings.
-fn deserialize_string_enum<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+pub(crate) fn deserialize_string_enum<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,

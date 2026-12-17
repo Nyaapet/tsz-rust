@@ -83,6 +83,172 @@ async fn learning_request(
     (status, body)
 }
 
+async fn learning_write(
+    state: &AppState,
+    token: &str,
+    method: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let response = tsz_rust::router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri("/api/v1/me/learning-settings")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[sqlx::test]
+async fn first_confirmation_retry_cannot_overwrite_later_variant(pool: PgPool) {
+    let id = create_user(&pool, UserRole::Student).await;
+    let state = AppState::for_test(pool);
+    let token = state.token_manager.generate(id, "student").unwrap();
+    let initial = json!({"cefr_level": "B1", "english_variant": "BrE"});
+    let (status, body) =
+        learning_write(&state, &token, "PATCH", json!({"english_variant":"AmE"})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "learning_settings_required");
+    assert_eq!(
+        learning_write(&state, &token, "POST", initial.clone())
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let (status, body) = learning_write(
+        &state,
+        &token,
+        "POST",
+        json!({"cefr_level":"B2","english_variant":"AmE"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "cefr_level_locked");
+    for invalid in [
+        json!({}),
+        json!({"english_variant":null}),
+        json!({"english_variant":"unknown"}),
+        json!({"english_variant":{"BrE":null}}),
+    ] {
+        assert_eq!(
+            learning_write(&state, &token, "PATCH", invalid).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    assert_eq!(
+        learning_write(&state, &token, "POST", initial.clone())
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        learning_write(&state, &token, "PATCH", json!({"english_variant":"AmE"}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let (status, body) = learning_write(&state, &token, "POST", initial).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "learning_settings_already_initialized");
+    let (status, _) = learning_write(
+        &state,
+        &token,
+        "PATCH",
+        json!({"cefr_level":"B2","english_variant":"BrE"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (_, me) = learning_request(&state, Some(&token), None).await;
+    assert_eq!(
+        me["learning_settings"],
+        json!({"cefr_level":"B1","english_variant":"AmE"})
+    );
+}
+
+#[sqlx::test]
+async fn simultaneous_first_confirmations_preserve_one_complete_choice(pool: PgPool) {
+    let id = create_user(&pool, UserRole::Student).await;
+    let state = AppState::for_test(pool);
+    let token = state.token_manager.generate(id, "student").unwrap();
+    let (first, second) = tokio::join!(
+        learning_write(
+            &state,
+            &token,
+            "POST",
+            json!({"cefr_level":"B1","english_variant":"BrE"})
+        ),
+        learning_write(
+            &state,
+            &token,
+            "POST",
+            json!({"cefr_level":"B1","english_variant":"AmE"})
+        ),
+    );
+    assert!(matches!(
+        (first.0, second.0),
+        (StatusCode::OK, StatusCode::CONFLICT) | (StatusCode::CONFLICT, StatusCode::OK)
+    ));
+    let winner = if first.0 == StatusCode::OK {
+        first.1
+    } else {
+        second.1
+    };
+    let (_, me) = learning_request(&state, Some(&token), None).await;
+    assert_eq!(me["learning_settings"], winner["learning_settings"]);
+}
+
+#[sqlx::test]
+async fn unchanged_variant_does_not_update_student_profile(pool: PgPool) {
+    let id = create_user(&pool, UserRole::Student).await;
+    let state = AppState::for_test(pool.clone());
+    let token = state.token_manager.generate(id, "student").unwrap();
+    let initial = json!({"cefr_level":"B1","english_variant":"BrE"});
+    assert_eq!(
+        learning_write(&state, &token, "POST", initial.clone())
+            .await
+            .0,
+        StatusCode::OK
+    );
+    sqlx::query("UPDATE student_profiles SET updated_at='2000-01-01 00:00:00+00' WHERE user_id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let before: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT updated_at FROM student_profiles WHERE user_id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        learning_write(&state, &token, "PATCH", json!({"english_variant":"BrE"}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        learning_write(&state, &token, "PUT", initial).await.0,
+        StatusCode::OK
+    );
+    let after: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT updated_at FROM student_profiles WHERE user_id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(before, after);
+}
+
 #[sqlx::test]
 async fn learning_first_save_locks_level_but_variant_remains_editable(pool: PgPool) {
     let id = create_user(&pool, UserRole::Student).await;

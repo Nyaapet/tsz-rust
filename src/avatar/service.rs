@@ -224,7 +224,7 @@ pub async fn confirm(
 }
 
 pub async fn read_public(state: &AppState, id: Uuid) -> Result<Vec<u8>, AppError> {
-    let query = "SELECT a.canonical_key FROM avatar_uploads a JOIN users u ON u.id=a.user_id AND u.avatar_upload_id=a.id WHERE a.id=$1 AND a.state='confirmed'";
+    let query = "SELECT a.canonical_key FROM avatar_uploads a JOIN users u ON u.id=a.user_id AND u.avatar_upload_id=a.id WHERE a.id=$1 AND a.state='confirmed' AND NOT EXISTS (SELECT 1 FROM account_deletion_requests d WHERE d.user_id=u.id AND d.status='pending' AND d.effective_at<=clock_timestamp())";
     let key: String = sqlx::query_scalar(query)
         .bind(id)
         .fetch_optional(&state.pool)

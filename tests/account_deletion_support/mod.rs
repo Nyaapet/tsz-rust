@@ -51,7 +51,7 @@ pub async fn setup_bound(pool: &PgPool) -> (AppState, AuthUser) {
     (state, auth)
 }
 pub fn input(key: Uuid, balance: &str) -> Value {
-    json!({"channel":"email","code":"000000","expected_coin_balance":balance,"waive_balance":balance!="0","confirm_deletion":true,"consent_version":service::CONSENT_VERSION,"idempotency_key":key})
+    json!({"channel":"email","code":"00000","expected_coin_balance":balance,"waive_balance":balance!="0","confirm_deletion":true,"consent_version":service::CONSENT_VERSION,"idempotency_key":key})
 }
 pub async fn code(state: &AppState, auth: &AuthUser) {
     state

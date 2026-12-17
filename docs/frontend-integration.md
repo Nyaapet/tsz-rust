@@ -89,6 +89,10 @@ Agent 按 1048576 token 的上下文窗口估算输入，在达到 90% 时自动
 
 `PUT /api/v1/me/learning-settings` 成对提交 `cefr_level`（A1–C2）和 `english_variant`（BrE/AmE）。首次保存创建或更新学生资料并固定难度；后续只允许相同难度下切换英美偏好。同载荷可重试，修改难度返回 `409 cefr_level_locked` 且两项均不变；没有学生身份返回 403。
 
+新客户端首次确认使用 `POST /api/v1/me/learning-settings`，两项均与现有设置相同时重试成功，等级不同时返回 `409 cefr_level_locked`，仅口音不同时返回 `409 learning_settings_already_initialized`。日常修改使用 `PATCH /api/v1/me/learning-settings`，只接受 `english_variant`，尚未首次确认时返回 `409 learning_settings_required`。三个写接口均返回 `{ learning_settings, onboarded }`，要求学生身份及已绑定手机。旧 PUT 仅供兼容，无法区分旧首次请求重放和用户主动修改口音。
+
+当前服务装配的模拟验证码通道临时使用 `00000`，仍需先申请并遵循用途、过期、次数和单次消费限制。真实通道使用六位随机码，接入和开放前须验证真实投递。
+
 前端用真实读取结果驱动登录、会话恢复与引导。已完成账号不能通过引导页、测评结果或查询参数重新定级；个人资料页只读难度、可修改英美偏好。无数据库迁移，先发布后端再切换前端读取 `/me`；旧 `/auth/me` 保留兼容，新前端不能先部署到没有 GET `/me` 的旧后端。配置持久化不代表尚未提供的学习内容下发接口已经接入。
 
 ## 词表阅读（WL-03）

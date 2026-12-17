@@ -151,6 +151,8 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/v1/me/learning-settings",
             axum::routing::put(user::handler::update_learning_settings)
+                .post(user::handler::initialize_learning_settings)
+                .patch(user::handler::update_learning_variant)
                 .layer(axum::extract::DefaultBodyLimit::max(2 * 1024)),
         )
         .nest(
@@ -333,7 +335,7 @@ pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> a
 
     let otp_service = Arc::new(OtpService::new(
         OtpStore::new(redis.clone()),
-        // 当前约定：所有 OTP（包括 account_deletion）暂用固定码 000000；
+        // 当前所有 OTP（包括 account_deletion）使用 Mock 通道的临时固定码。
         // sender 日志不得包含验证码或联系方式，真实 provider 后续替换此装配点。
         OtpSender::Mock,
         StdDuration::from_secs(config.otp_cooldown_seconds), // cooldown
