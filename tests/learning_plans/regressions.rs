@@ -31,6 +31,67 @@ async fn featured_plan_matches_the_first_startable_visible_card(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn wordlist_practice_is_resumable_but_not_a_personal_task(pool: PgPool) {
+    let (state, auth, list) = fixture(&pool, 2).await;
+    let (manual, mut body) = create_plan(&state, &auth, list, None).await;
+    // Same name, wordlist and settings as the manually created long-term task.
+    body["idempotency_key"] = json!(Uuid::now_v7());
+    body["reuse_active"] = json!(true);
+    let path = "/api/v1/me/learning-plans";
+    let (status, practice) = request(&state, &auth, "POST", path, body).await;
+    assert_eq!(status, 200, "{practice}");
+    assert_ne!(practice["task"]["id"], manual["task"]["id"]);
+    let run = open(&state, &auth, &practice).await;
+    answer_n(&state, &auth, &run, 1).await;
+
+    let (status, page) = request(
+        &state,
+        &auth,
+        "GET",
+        &format!("{path}?state=active&page_size=1"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["pagination"]["total"], 1);
+    assert_eq!(page["items"][0]["task"]["id"], manual["task"]["id"]);
+
+    let (status, home) = request(
+        &state,
+        &auth,
+        "GET",
+        &format!("{path}/featured"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200, "{home}");
+    assert_eq!(home["plan"]["current_run"]["id"], run["id"]);
+    assert_eq!(home["plan"]["current_run"]["answered_count"], 1);
+
+    let id = practice["task"]["id"].as_str().unwrap();
+    let (status, archived) = request(
+        &state,
+        &auth,
+        "POST",
+        &format!("{path}/{id}/archive"),
+        json!({"expected_revision":practice["task"]["revision"]}),
+    )
+    .await;
+    assert_eq!(status, 200, "{archived}");
+    let (status, page) = request(
+        &state,
+        &auth,
+        "GET",
+        &format!("{path}?state=archived"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["pagination"]["total"], 0);
+    assert_eq!(page["items"], json!([]));
+}
+
+#[sqlx::test]
 async fn featured_skips_a_plan_archived_after_page_selection(pool: PgPool) {
     let (mut state, auth, list) = fixture(&pool, 2).await;
     let (plan, _) = create_plan(&state, &auth, list, None).await;
