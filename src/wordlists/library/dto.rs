@@ -120,6 +120,10 @@ pub struct LibrarySelectionInput {
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LibrarySelection {
+    /// 仅教师展开时提供；仅对本次新增的来源判定分享资格。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
+    pub unshareable_wordlist_ids: Vec<Uuid>,
     pub version: String,
     pub wordlists: Vec<Wordlist>,
 }

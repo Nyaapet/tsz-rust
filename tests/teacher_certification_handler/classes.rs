@@ -531,6 +531,18 @@ async fn teaching_lifecycle(pool: PgPool) {
     let (status, selected) = send(&state, "POST", expand, &teacher, selection.clone()).await;
     assert_eq!(status, 200, "{selected}");
     assert_eq!(selected["wordlists"].as_array().unwrap().len(), 8);
+    // Renaming a rejected list restores draft state but leaves the rejection in place.
+    let review = Uuid::now_v7();
+    sqlx::query("INSERT INTO wordlist_review_requests(id,wordlist_id,submitted_revision,name,entry_ids,state,submit_key,request_hash) VALUES($1,$2,1,'old',ARRAY[gen_random_uuid()],'rejected',gen_random_uuid(),'hash')")
+        .bind(review).bind(lists[0]).execute(&pool).await.unwrap();
+    let (status, blocked) = send(&state, "POST", expand, &teacher, selection.clone()).await;
+    assert_eq!(status, 200, "{blocked}");
+    assert_eq!(blocked["unshareable_wordlist_ids"], json!([lists[0]]));
+    sqlx::query("DELETE FROM wordlist_review_requests WHERE id=$1")
+        .bind(review)
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query(
         "INSERT INTO student_profiles(user_id,cefr_level,english_variant) VALUES ($1,'A1','BrE')",
     )

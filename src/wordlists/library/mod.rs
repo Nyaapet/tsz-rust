@@ -673,6 +673,7 @@ pub(crate) async fn teaching_selection(
         return Err(conflict("包含不可用来源，请逐份选择可用词表"));
     }
     Ok(LibrarySelection {
+        unshareable_wordlist_ids: Vec::new(),
         version: input.expected_version,
         wordlists,
     })
@@ -715,5 +716,9 @@ pub async fn expand_selection(
     .map_err(AppError::internal)?;
     let version = version(&nodes)?;
     commit(tx, auth).await?;
-    Ok(LibrarySelection { version, wordlists })
+    Ok(LibrarySelection {
+        version,
+        wordlists,
+        unshareable_wordlist_ids: Vec::new(),
+    })
 }

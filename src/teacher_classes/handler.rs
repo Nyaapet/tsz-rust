@@ -26,7 +26,10 @@ pub async fn wordlist_selection(
     ApiJson(input): ApiJson<LibrarySelectionInput>,
 ) -> Result<Json<LibrarySelection>, AppError> {
     let mut tx = super::common::teacher(&state, auth.subject).await?;
-    let result = library::teaching_selection(&mut tx, auth.subject, input).await?;
+    let mut result = library::teaching_selection(&mut tx, auth.subject, input).await?;
+    let ids: Vec<_> = result.wordlists.iter().map(|w| w.id).collect();
+    result.unshareable_wordlist_ids =
+        super::sources::unshareable_ids(&mut tx, auth.subject, &ids).await?;
     tx.commit().await.map_err(AppError::internal)?;
     Ok(Json(result))
 }
