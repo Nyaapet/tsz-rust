@@ -59,6 +59,21 @@ class SummaryTests(unittest.TestCase):
         self.assertIsNone(budget(no_latency))
         self.assertNotIn("Wall-clock budget", markdown(no_latency))
 
+    def test_pr_feedback_is_timed_before_full_gate_and_skips_unknown_results(self):
+        run = dict(self.run, event="pull_request")
+        quality = dict(self.job, name="Quality")
+        units = dict(self.job, id=2, name="Unit and doc tests", completed_at="2026-11-03T00:06:01Z")
+        full = dict(self.job, id=3, name="Format, lint and test", completed_at="2026-11-03T00:09:30Z")
+        report = summarize(run, [full, units, quality])
+        self.assertEqual(report["feedback_seconds"], 361)
+        self.assertEqual(report["measured_latency_seconds"], 570)
+        self.assertIn("361 s", markdown(report))
+        self.assertIn("360 s", markdown(report))
+        for absent in (dict(units, conclusion="skipped"), dict(units, completed_at=None),
+                       dict(units, started_at="2026-11-02T23:01:00Z")):
+            self.assertIsNone(summarize(run, [quality, absent, full])["feedback_seconds"])
+        self.assertIsNone(summarize(self.run, [quality, units, full])["feedback_seconds"])
+
     def test_reused_attempt_and_duplicate_job_are_rejected(self):
         for change in ({"run_attempt": 1}, {"run_id": 11}):
             with self.assertRaises(ValueError):

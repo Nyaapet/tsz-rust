@@ -42,7 +42,8 @@ class IntegrationShardsTests(unittest.TestCase):
                 self.assertEqual(covered, set(discovered))
 
     def test_rebalanced_companions_run_whole_targets_once_with_ignored_preserved(self):
-        companions = {"wordlists_handler": "lexicon-pagination", "question_bank_handler": "lexicon-learning", "shared_sentences": "lexicon-other"}
+        companions = {"wordlists_handler": "lexicon-pagination", "question_bank_handler": "lexicon-learning",
+                      "shared_sentences": "lexicon-pagination", "learning_tasks_handler": "lexicon-pagination"}
         self.grouped["lexicon"] += tuple(companions)
         for target, shard in companions.items():
             owner = next(r for r in self.reports if r["shard"] == shard)
@@ -52,7 +53,7 @@ class IntegrationShardsTests(unittest.TestCase):
             self.assertEqual(filters_for(shard, target, ["ordinary", "ignored"]), [])
             self.assertEqual(selected_cases(shard, target, ["ordinary", "ignored"]), ["ordinary", "ignored"])
             self.assertEqual([s for s in SHARD_MODULES if target in targets_for(s, self.grouped)], [shard])
-        self.assertEqual(verify_manifests(self.reports, self.grouped, "exact-sha"), {"targets": 9, "cases": 14, "shards": 8})
+        self.assertEqual(verify_manifests(self.reports, self.grouped, "exact-sha"), {"targets": 10, "cases": 16, "shards": 8})
 
     def test_target_relocation_cannot_keep_an_old_or_duplicate_owner(self):
         self.grouped["lexicon"] += ("question_bank_handler",)
@@ -119,11 +120,33 @@ class IntegrationShardsTests(unittest.TestCase):
 
     def test_build_uses_locked_all_feature_target_and_records_real_executable(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch("ci_test_shards.subprocess.run") as runner:
-            runner.return_value.stdout = "\n".join(json.dumps({"reason": "compiler-artifact", "target": {"name": target}, "executable": f"/{target}"}) for target in ("lexicon_handler", "learning_runs_handler"))
+            runner.return_value.stdout = "\n".join(json.dumps({"reason": "compiler-artifact", "target": {"name": target, "kind": ["test"]}, "executable": f"/{target}"}) for target in ("lexicon_handler", "learning_runs_handler"))
             for shard, target in [("lexicon-pagination", "lexicon_handler"), ("lexicon-learning", "learning_runs_handler")]:
                 build(shard, self.grouped, Path(directory))
                 self.assertEqual(runner.call_args.args[0], ["cargo", "test", "--locked", "--all-features", "--test", target, "--no-run", "--message-format=json"])
                 self.assertEqual(json.loads((Path(directory) / f"{shard}-executables.json").read_text()), {target: f"/{target}"})
+
+    def test_one_build_selects_normal_helper_and_test_binaries(self):
+        def artifact(kind, name, executable, test):
+            return json.dumps({"reason": "compiler-artifact", "target": {"name": name, "kind": [kind]},
+                               "profile": {"test": test}, "executable": executable})
+
+        test = artifact("test", "identity_test", "/target/test", True)
+        helper = artifact("bin", "ci-identity-template", "/target/helper", False)
+        harness = artifact("bin", "ci-identity-template", "/target/harness", True)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("ci_test_shards.subprocess.run") as runner:
+            directory = Path(tmp)
+            output = directory / "helper.json"
+            runner.return_value.stdout = "\n".join([test, harness, helper])
+            runner.return_value.returncode = 0
+            build("identity", self.grouped, directory, helper=output)
+            runner.assert_called_once()
+            self.assertEqual(runner.call_args.args[0][:2], ["cargo", "test"])
+            self.assertEqual(json.loads(output.read_text()), "/target/helper")
+            for rows in ([test, harness], [test, helper, helper], [test, test, helper], [helper]):
+                runner.return_value.stdout = "\n".join(rows)
+                with self.assertRaises(ClassificationError):
+                    build("identity", self.grouped, directory, helper=output)
 
     def test_malformed_list_is_rejected(self):
         with mock.patch("ci_test_shards.subprocess.run") as runner:

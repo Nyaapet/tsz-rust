@@ -12,6 +12,7 @@ SUMMARY_JOB = "CI timing summary"
 # PR/main 关键路径的目标值。只用于报告偏差，不改变任何门禁：这个 job 在任何
 # depends_on 之外，且 continue-on-error，保持无授权改变质量检查结果。
 WALL_CLOCK_BUDGET_SECONDS = 900
+PR_FEEDBACK_BUDGET_SECONDS = 360
 
 
 def seconds(start, end):
@@ -73,9 +74,17 @@ def summarize(run, jobs):
     finished = [r for r in rows if r["conclusion"] != "skipped" and r["wall_seconds"] is not None]
     last = max(finished, key=lambda r: r["completed_at"]) if finished else None
     longest = max(finished, key=lambda r: r["wall_seconds"]) if finished else None
+    # Only compare feedback from the same attempt. Docs, reuse and partial
+    # reruns can legitimately have no unit-test result for this attempt.
+    feedback_jobs = {"Quality", "Unit and doc tests"}
+    feedback = [r for r in finished if r["name"] in feedback_jobs]
+    feedback_seconds = None
+    if run["event"] == "pull_request" and {r["name"] for r in feedback} == feedback_jobs:
+        feedback_seconds = seconds(run["run_started_at"], max(r["completed_at"] for r in feedback))
     return {"schema_version": 1, "run_id": run["id"], "attempt": run["run_attempt"],
             "head_sha": run["head_sha"], "event": run["event"], "jobs": rows, "reused_jobs": reused,
             "all_measured_jobs_completed": all(r["status"] == "completed" for r in rows),
+            "feedback_seconds": feedback_seconds,
             "measured_latency_seconds": seconds(run["run_started_at"], last["completed_at"]) if last else None,
             "last_completed_job": last["name"] if last else None,
             "longest_job": longest["name"] if longest else None,
@@ -98,6 +107,9 @@ def markdown(report):
              f"Evaluated workflow SHA: {report.get('workflow_sha') or 'unknown (historical API does not identify the PR merge checkout)'}",
              f"Measured latency: {report['measured_latency_seconds']} s; completed runner time: {report['completed_runner_minutes']} min.",
              f"Last completed: {report['last_completed_job']}; longest job: {report['longest_job']}."]
+    if report.get("feedback_seconds") is not None:
+        lines.append(f"PR quality and unit/doc results available in {report['feedback_seconds']:g} s "
+                     f"(target {PR_FEEDBACK_BUDGET_SECONDS} s). Full integration results are reported separately.")
     limit = budget(report)
     if limit:
         verdict = "over" if limit["over_budget"] else "within"

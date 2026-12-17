@@ -17,13 +17,13 @@ class CiWorkflowTests(unittest.TestCase):
     def test_backup_restore_safety_checks_run_in_quality(self) -> None:
         self.assertIn(
             "python3 -m unittest discover -s ops -p 'test_backup_restore_drill.py'",
-            self._job("quality-checks"),
+            self._job("tooling"),
         )
 
     def test_git_hook_regressions_run_in_quality(self) -> None:
         self.assertIn(
             "python3 -m unittest ops/test_rule_doc_hook.py ops/test_pre_push_hook.py",
-            self._job("quality-checks"),
+            self._job("tooling"),
         )
 
     def test_ci07_integration_matrix_is_parallel_and_complete(self) -> None:
@@ -89,6 +89,19 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertIn("if: (matrix.module == 'lexicon-handler') && needs.change-scope.outputs.docs_only != 'true'", self._job("integration"))
         self.assertIn("name: lexicon-handler-phase-measurements", self._job("integration"))
 
+    def test_pr_feedback_needs_real_quality_and_unit_results_before_integration_finishes(self):
+        feedback = self._job("pr-feedback")
+        self.assertIn("github.event_name == 'pull_request'", feedback)
+        self.assertIn("needs.change-scope.outputs.docs_only != 'true'", feedback)
+        self.assertIn("needs: [change-scope, quality, unit-doc]", feedback)
+        self.assertNotIn("tested ${{ github.sha }}", feedback)
+        script = feedback.split("        run: |\n", 1)[1]
+        for quality, units in (("success", "success"), ("failure", "success"),
+                               ("success", "skipped"), ("success", "failure")):
+            env = {**os.environ, "QUALITY_RESULT": quality, "UNIT_DOC_RESULT": units}
+            result = subprocess.run(["bash", "-e", "-c", script], env=env)
+            self.assertEqual(result.returncode == 0, quality == units == "success")
+
     def test_main_can_skip_runtime_jobs_only_with_a_verified_pr_run(self):
         reuse = self._job("pr-test-reuse")
         self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", reuse)
@@ -129,17 +142,21 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertIn('cron: "23 3 * * 1"', self.workflow)
         self.assertIn("github.event_name == 'schedule' && 'scheduled-audit'", self.workflow)
         quality = self._job("quality")
-        self.assertIn("needs: [dependency-audit, quality-checks]", quality)
+        self.assertIn("needs: [dependency-audit, quality-checks, tooling]", quality)
         self.assertIn("always()", quality)
         self.assertIn("needs['dependency-audit'].result", quality)
         self.assertIn("needs['quality-checks'].result", quality)
         self.assertNotIn("dependency-audit", self._job("quality-checks"))
         script = quality.split("        run: |\n", 1)[1]
-        for audit, checks in (("success", "success"), ("failure", "success"), ("success", "failure"),
-                              ("cancelled", "success"), ("success", "skipped")):
-            result = subprocess.run(["bash", "-e", "-c", script], env={**os.environ, "AUDIT_RESULT": audit, "CHECKS_RESULT": checks})
-            self.assertEqual(result.returncode == 0, audit == checks == "success")
-        for name in ("quality", "quality-checks", "unit-doc", "integration", "lexicon-summary", "ci-summary"):
+        for audit, checks, tooling in (("success", "success", "success"), ("failure", "success", "success"),
+                                       ("success", "failure", "success"), ("success", "success", "failure"),
+                                       ("cancelled", "success", "success"), ("success", "skipped", "success")):
+            env = {**os.environ, "AUDIT_RESULT": audit, "CHECKS_RESULT": checks, "TOOLING_RESULT": tooling}
+            result = subprocess.run(["bash", "-e", "-c", script], env=env)
+            self.assertEqual(result.returncode == 0, audit == checks == tooling == "success")
+        self.assertNotIn("needs:", self._job("tooling"))
+        self.assertNotIn("Run Clippy", self._job("tooling"))
+        for name in ("quality", "quality-checks", "tooling", "unit-doc", "integration", "lexicon-summary", "ci-summary"):
             self.assertIn("github.event_name != 'schedule'", self._job(name))
 
     def test_ci10_release_artifact_is_exact_main_and_auditable(self) -> None:
@@ -184,10 +201,34 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertNotIn("ssh ", smoke)
         self.assertNotIn("secrets.", smoke)
         self.assertNotIn("workflow_run:", self.workflow)
-        quality = self._job("quality-checks")
+        quality = self._job("tooling")
         self.assertIn("test_release_artifact_smoke.py", quality)
         self.assertIn("test_migration_compatibility.py", quality)
         self.assertIn("test_deployed_baseline.py", quality)
+
+    def test_test_dependencies_are_warmed_even_when_main_reuses_pr_tests(self):
+        seed = self._job("test-dependencies")
+        self.assertIn("github.event_name == 'push'", seed)
+        self.assertIn("github.repository_id == '1330509180'", seed)
+        self.assertIn("github.ref == 'refs/heads/main'", seed)
+        self.assertNotIn("needs:", seed)
+        self.assertIn("cargo test --locked --all-features --lib --no-run", seed)
+        miss_steps = [step for step in seed.split("      - name: ") if "steps.cargo-cache.outputs.cache-hit != 'true'" in step]
+        self.assertEqual(len(miss_steps), 2)
+        self.assertIn("python3 ops/ci_cargo_fetch.py", miss_steps[0])
+        self.assertIn("cargo test --locked", miss_steps[1])
+        self.assertEqual(miss_steps[1].splitlines()[0], "Compile test dependencies")
+        self.assertIn("needs: [ci-summary, release-smoke, test-dependencies]", self._job("ci-timing-summary"))
+        self.assertNotIn("test-dependencies", self._job("ci-summary"))
+        for job in (seed, self._job("unit-doc"), self._job("integration")):
+            self.assertIn("--profile test --features all --sqlx-offline true", job)
+            self.assertIn("shared-key: ${{ steps.ci-fingerprint.outputs.cache_key }}", job)
+            self.assertIn("prefix-key: v2-test-dependencies", job)
+            self.assertIn("cache-workspace-crates: false", job)
+            self.assertIn("cache-all-crates: false", job)
+            self.assertIn("cache-targets: true", job)
+        for name in ("unit-doc", "integration"):
+            self.assertIn("save-if: false", self._job(name))
 
     def test_ci11_caches_are_explicit_restore_only_outside_trusted_main(self) -> None:
         jobs = [
@@ -203,18 +244,20 @@ class CiWorkflowTests(unittest.TestCase):
                 self.assertLess(job.index("id: ci-fingerprint"), job.index("id: cargo-cache"))
                 self.assertIn("continue-on-error: true", job)
                 self.assertIn("cache-bin: false", job)
-                if job == self._job("unit-doc"):
+                if job == self._job("release-artifact"):
+                    self.assertIn("cache-targets: false", job)
+                else:
                     self.assertIn("cache-targets: true", job)
-                    self.assertIn("prefix-key: v1-unit-dependencies", job)
                     self.assertIn("cache-workspace-crates: false", job)
                     self.assertIn("cache-all-crates: false", job)
-                else:
-                    self.assertIn("cache-targets: false", job)
                 self.assertIn("cache-on-failure: false", job)
                 self.assertIn("steps.ci-fingerprint.outputs.cache_key", job)
-                self.assertIn("github.event_name == 'push'", job)
-                self.assertIn("github.ref == 'refs/heads/main'", job)
-                self.assertIn("github.repository_id == '1330509180'", job)
+                if job in (self._job("integration"), self._job("unit-doc")):
+                    self.assertIn("save-if: false", job)
+                else:
+                    self.assertIn("github.event_name == 'push'", job)
+                    self.assertIn("github.ref == 'refs/heads/main'", job)
+                    self.assertIn("github.repository_id == '1330509180'", job)
                 self.assertIn("ops/ci_cargo_fetch.py", job)
 
     def test_ci13_phase_zero_metrics_cover_every_cargo_gate(self) -> None:
@@ -287,7 +330,7 @@ class CiWorkflowTests(unittest.TestCase):
             self.assertNotEqual(verify(), 0)
 
     def test_ci12_quality_and_unit_doc_keep_every_original_gate(self) -> None:
-        quality = self._job("quality-checks")
+        quality = self._job("tooling")
         unit_doc = self._job("unit-doc")
 
         self.assertIn("cargo fmt --all -- --check", quality)
@@ -309,7 +352,7 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertIn("python3 -m unittest ops/test_deploy_skill.py", quality)
         self.assertIn(
             "cargo clippy --locked --all-targets --all-features -- -D warnings",
-            quality,
+            self._job("quality-checks"),
         )
         self.assertIn(
             "cargo test --locked --all-features --lib --bins", unit_doc

@@ -1,8 +1,60 @@
 # Rust 后端 CI/CD 对标评估与优化方案
 
-评估日期：2026-11-03（Asia/Singapore）。本项目基线：`4e13630c01aebc4833457e47605d5fe337c024e4`。
-当前阶段：#415 已合并为 main `2f62a14`，代码树与已测的 `4ca0ee4` 相同；PR CI 10m34s，合并后 main CI 10m45s，均全绿。本轮在复用 worktree 的新分支 `codex/ci-admin-template-batch4` 上评估 admin 选择性模板克隆与题库调度。本文是 CI 优化的唯一主记录，复用
-[集成测试分片设计](integration-sharding.md)和[部署控制器说明](deployment-controller.md)，不另建发布体系。
+本文记录 Rust CI 优化的对照、决策和验证。当前分片和部署流程见[集成测试分片设计](integration-sharding.md)与[部署控制器说明](deployment-controller.md)。
+
+## 2026-12-17 Rust 后端的 PR 反馈时间对照
+
+### 常规 PR 要等多久
+
+截至 12 月 17 日，每行取该工作流最近 15 个首次运行成功、实际执行对应后端测试的 PR 运行。按 GitHub Actions 的 `updated_at - created_at` 计算，含排队。P90 取排序后第 14 个样本，单位为分和秒。不同仓库的硬件、测试范围和合并规则有差异。各行只代表该工作流，分别链接到中位样本。
+
+| 工作流 | 中位数 | P90 | 6 分钟内 |
+| --- | ---: | ---: | ---: |
+| [crates.io · CI，包含 Backend / Test](https://github.com/rust-lang/crates.io/actions/runs/49524033097) | 5:58 | 6:59 | 8/15 |
+| [Quickwit · CI，实际执行 Rust nextest](https://github.com/quickwit-oss/quickwit/actions/runs/49267578039) | 6:19 | 7:25 | 7/15 |
+| [Svix · CI，实际执行 Server CI](https://github.com/svix/svix-webhooks/actions/runs/49546990755) | 8:04 | 12:17 | 0/15 |
+| [Qdrant · Integration tests](https://github.com/qdrant/qdrant/actions/runs/49866018200) | 8:45 | 11:53 | 0/15 |
+| [Qdrant · Rust tests](https://github.com/qdrant/qdrant/actions/runs/49941683492) | 16:33 | 20:51 | 0/15 |
+| [tsz-rust · CI，包含八个集成分片](https://github.com/Nyaapet/tsz-rust/actions/runs/49724265203) | 17:19 | 18:13 | 0/15 |
+| [Meilisearch · Test suite](https://github.com/meilisearch/meilisearch/actions/runs/49777680825) | 41:01 | 45:31 | 0/15 |
+
+### 这些项目如何分配工作
+
+- **crates.io** 按改动路径选择后端测试、迁移检查及前端工作。后端用 PostgreSQL，先将迁移应用到模板 schema，捕获 DDL，每个用例在独立 schema 中重放。中位样本里缓存步骤 43 秒，编译测试 113 秒，运行测试 145 秒。我们已有带指纹校验和隔离探针的 PostgreSQL 模板库，可直接检验扩大复用范围的收益。[路径规则](https://github.com/rust-lang/crates.io/blob/6f56b5426fb412650c93578b3bafe60822bffc19/.github/changed-files.yml) · [数据库准备](https://github.com/rust-lang/crates.io/blob/6f56b5426fb412650c93578b3bafe60822bffc19/crates/crates_io_test_db/src/lib.rs#L28) · [后端实测](https://github.com/rust-lang/crates.io/actions/runs/49524033097/job/152470956824)
+- **Quickwit** 的普通 CI 按路径选择 Rust 检查，两个 nextest 分片和两个 REST API 分片并行，配合共享依赖缓存、sccache 和 mold。合并队列另跑 `make test-all`、UI E2E 和覆盖率，最近 15 次成功且实际执行 `make test-all` 的完整工作流中位数为 **21:22**。[常规 CI](https://github.com/quickwit-oss/quickwit/blob/5e84479ca8971a7610fcf3b54d7129e361316d0a/.github/workflows/ci.yml) · [完整套件触发条件](https://github.com/quickwit-oss/quickwit/blob/5e84479ca8971a7610fcf3b54d7129e361316d0a/.github/workflows/full-tests.yml#L16) · [完整套件中位样本](https://github.com/quickwit-oss/quickwit/actions/runs/48596924711)
+- **Svix** 用路径过滤判断是否启动 Server CI，按 Rust 版本分缓存，集成测试用一个入口组织，覆盖七组队列和缓存配置。中位样本的 stable job 中，缓存步骤本身占 136 秒，评估缓存要计入下载与解压时间。[工作流](https://github.com/svix/svix-webhooks/blob/7e7bec637f4bad5bf57e88f3c5444be5f66fec78/.github/workflows/server-ci.yml#L56) · [测试入口](https://github.com/svix/svix-webhooks/blob/7e7bec637f4bad5bf57e88f3c5444be5f66fec78/server/svix-server/tests/it/main.rs) · [配置组合](https://github.com/svix/svix-webhooks/blob/7e7bec637f4bad5bf57e88f3c5444be5f66fec78/server/run-tests.sh)
+- **Qdrant** 通过 Cargo 包依赖图选出受影响包和反向依赖，无法归属的改动触发全工作区。多个集成任务下载同一次构建的服务二进制。当前 tsz-rust 只有一个 Cargo 包，103 个集成测试 target，直接按包筛选能省的工作有限。[受影响包算法](https://github.com/qdrant/qdrant/blob/f3b7a4fba9f7876d436d11018c106e1f2f14e926/tools/ci/affected_packages.py) · [集成测试构建](https://github.com/qdrant/qdrant/blob/f3b7a4fba9f7876d436d11018c106e1f2f14e926/.github/workflows/integration-tests.yml#L22)
+- **Meilisearch** 的 PR 测试包含 Linux x64、ARM、Windows、release 构建和多个功能组合。macOS 与更广泛的功能组合放在定时或手动工作流中。中位样本最后完成的是 Windows 测试。[工作流](https://github.com/meilisearch/meilisearch/blob/aec2b6e44b955f36916ebbdfe320531334d0b1e5/.github/workflows/test-suite.yml)
+
+### tsz-rust 的优先级
+
+[PR #610 的运行](https://github.com/Nyaapet/tsz-rust/actions/runs/49958395949) 全程 16:21，首个 runner 4 秒启动。八个集成分片都报告 Cargo 缓存未命中。共记录 1,707 条用例结果，其中 1,700 项通过、7 项按原清单忽略。[identity](https://github.com/Nyaapet/tsz-rust/actions/runs/49958395949/job/153987363084) 编译 6:18、执行 8:10。它先编译辅助程序，再编译集成测试，两个 Cargo 调用都编译了 `tsz-rust`。313 个数据库用例中 65 个克隆了模板，248 个从空库开始。自动迁移占 SQLx 用例累计耗时的 64%，并发重叠的部分不能直接折算成 CI 节省时间。
+
+近 15 次 PR 中，最后结束的集成分片分别为 `lexicon-other` 8 次、`lexicon-learning` 4 次、`identity` 2 次、`platform` 1 次。前两者仅运行测试的中位数就有 9:34 和 9:20。最后一个集成分片完成编译的中位时刻为触发后 8:15。取每次 Quality、单元与文档测试、审计中最晚完成的一项，中位时刻为 7:01。只调整 identity 无法兑现 6 分钟目标。
+
+#### 本地对照
+
+用 `61a0d406` 建隔离副本，Git tree 为 `b04b1ecfb8354e48597d791e944f1001c798eaf4`，与 PR #610 实际测试的 `39408fd9` 一致。两侧分别使用空的编译目录、PostgreSQL 16 / Redis 7 独立容器及四个测试线程，Rust 1.98.0，锁定依赖和全部功能。实验只在临时副本执行。
+
+| identity 分片 | 当前流程 | 试验流程 |
+| --- | ---: | ---: |
+| Cargo 冷编译 | 140 + 103 秒 | 约 170 秒 |
+| 复用模板 / 从空库开始 | 65 / 248 | 257 / 56 |
+| 33 个测试程序执行时间之和 | 131.6 秒 | 84.6 秒 |
+| 自动迁移累计耗时，含并行重叠 | 246.3 秒 | 56.2 秒 |
+| 实际结果 | 352 通过 | 352 通过 |
+
+编译试验直接从 `cargo test --locked --all-features --no-run --message-format=json` 取 33 个目标及非测试模式的 `ci-identity-template` 可执行文件，省去先行的 `cargo build --bin ci-identity-template`。数据库试验在原白名单上给 192 条自动迁移的业务用例启用独立克隆，保留指纹校验、迁移器执行、等价性、隔离和清理检查。每侧的发现清单、执行状态均与本次 GitHub 运行逐条匹配，八片原始报告通过现有执行审计。测试耗时以报告中的 `target_timings` 为准，两侧的测试发现和首次启动耗时有差异。结果为 macOS 本地各一次，GitHub Linux 的整条工作流收益仍待验证。
+
+#### 6 分钟目标
+
+1. **消除重复编译和重复迁移。** 模板辅助程序和测试由同一次 Cargo 调用生成。受信任的 main 推送独立预热测试依赖，单元和集成任务只读恢复，Clippy 使用独立的依赖缓存。PR 结果复用不再影响预热。各任务使用独立 PostgreSQL 和 Redis，测试用 PostgreSQL 数据存放在有容量上限的临时内存文件系统。混合测试目标的迁移与回退例外见 [ci_fresh_cases.json](../../ops/ci_fresh_cases.json)。
+2. **重新分配八个集成分片。** 将 `shared_sentences` 和 `learning_tasks_handler` 整体移入较轻的分页分片。按原始 #610 的 GitHub 报告逐例核对本地八片结果，103 个目标、1,700 项通过和 7 项既有忽略全部匹配。模板副本的等价性、独立性、连接排空、账本校验和清理均通过。
+3. **提前反馈。** 格式和 CI 工具测试与 Clippy 并行。`PR feedback (quality and unit tests)` 汇总依赖审计、格式、工具测试、Clippy、单元及文档测试结果。该层目标是 360 秒，计时摘要单列同次运行的两个上游检查最晚完成时间。完整 `Format, lint and test` 同时要求八个集成分片和逐例审计，只有完整检查能产生可供 main 复用的 PR 证明。纯文档、复用结果和部分重跑按实际可用数据报告。
+
+四核 Linux arm64 容器中，以锁定依赖和 `cargo test --lib --all-features --no-run` 比较 sccache 0.21.0，空缓存 161.89 秒、复用本地缓存并换空 target 后 130.62 秒。另一个测试目标交替使用默认链接器和 mold 3.0.0，含重新编译的两次总耗时分别为 89.14 / 76.52 秒和 75.60 / 83.66 秒。两组范围重叠，且 GitHub 使用 x86_64。本轮采用仓库已有的 rust-cache，先测量恢复耗时和命中率，再评估附加工具的净收益。
+
+以本次 PR 的实际 run/attempt 检查冷启动。合并后首次成功的 main 预热才会生成共享缓存，后续代码 PR 按命中状态分别比较反馈时间、完整工作流耗时与 runner 分钟。单次样本无法确定长期 P50 或 P90。
 
 ## 2026-12-16 PR CI 耗时优化方案
 

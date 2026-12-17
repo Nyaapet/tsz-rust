@@ -18,12 +18,35 @@ import tomllib
 import uuid
 
 from ci_test_modules import classify_targets, discover_targets
+from ci_test_shards import targets_for
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = {"sqlx-core", "sqlx-postgres"}
 PREFIX = "SQLX_CI_PHASE "
 # 这些分片会在一次性工作区里运行，并可以用预先迁移好的模板库克隆测试库。
-TEMPLATE_SHARDS = ("identity", "admin", "lexicon-handler", "lexicon-handler-b")
+BUSINESS_TARGETS = {
+    "identity": {
+        "account_deletion_handler", "account_security_handler", "auth_extract", "auth_login_handler",
+        "auth_login_otp_handler", "auth_refresh_handler", "avatar_handler", "avatar_lifecycle",
+        "invitations_handler", "otp_send_handler", "teacher_certification_handler",
+        "user_authenticate", "user_profile_handler", "user_register_handler",
+    },
+    "lexicon-other": {
+        "lexicon_next", "lexicon_audio_asset_references", "lexicon_audio_assets_handler",
+        "lexicon_surface_projection", "lexicon_v3_lifecycle",
+        "wordlists_review", "wordlists_tips",
+    },
+    "lexicon-learning": {
+        "question_bank_handler", "learning_runs_handler",
+        "learning_rewards_handler", "learning_memory_handler",
+    },
+    "lexicon-pagination": {"wordlists_handler", "shared_sentences", "learning_tasks_handler"},
+    "platform": {
+        "catalog_handler", "coins_handler", "coins_ledger", "coins_login_reward",
+        "speech_generated", "speech_library", "speech_preview_cleanup",
+        "speech_preview_faults", "speech_preview_handler", "speech_preview_service",
+    },
+}
 # Opt in known business targets only. Schema and migration/rollback-heavy
 # modules stay fresh; new targets require an explicit review before opting in.
 ADMIN_TEMPLATE_TARGETS = frozenset({
@@ -36,9 +59,9 @@ ADMIN_TEMPLATE_TARGETS = frozenset({
     "admin_session_repository", "admin_session_reuse_detection",
     "admin_session_service", "admin_user_detail_handler", "admin_user_list_handler",
 })
-# lexicon 分片没有按用例维护的白名单：模板由同一 migrator 建立并校验，
-# 克隆与“新建库 + 全量迁移”等价，因此全片启用比逐条列举更容易保持完整。
+# Every case on these two handler shards must clone the verified template.
 CLONE_ALL_SHARDS = ("lexicon-handler", "lexicon-handler-b")
+TEMPLATE_SHARDS = (*BUSINESS_TARGETS, "admin", *CLONE_ALL_SHARDS)
 
 TIMER = r'''
 /// Timing only: installed in a disposable CI source copy, never the registry.
@@ -132,15 +155,37 @@ def admin_template_targets(root):
     return sorted(ADMIN_TEMPLATE_TARGETS)
 
 
-def instrument_postgres(source, cases=(), fingerprint="", clone_all=False, targets=()):
+def shard_template_scope(root, shard):
+    if shard == "admin":
+        return admin_template_targets(root), []
+    if shard not in BUSINESS_TARGETS:
+        return [], []
+    targets = BUSINESS_TARGETS[shard]
+    grouped = classify_targets(discover_targets(root))
+    if not targets.issubset(targets_for(shard, grouped)):
+        raise ValueError("template target disappeared or changed shard")
+    # Mixed binaries contain explicit down/up and migration-ledger tests.
+    fresh = json.loads((root / "ops/ci_fresh_cases.json").read_text())
+    approved = set().union(*BUSINESS_TARGETS.values())
+    if not isinstance(fresh, list) or not fresh or len(fresh) != len(set(fresh)):
+        raise ValueError("invalid or duplicate fresh database cases")
+    for case in fresh:
+        if not re.fullmatch(r"\w+(?:::\w+)+", case) or case.partition("::")[0] not in approved:
+            raise ValueError(f"invalid fresh database case: {case}")
+    return sorted(targets), [case for case in fresh if case.partition("::")[0] in targets]
+
+
+def instrument_postgres(source, cases=(), fingerprint="", clone_all=False, targets=(), fresh=()):
     if cases or clone_all or targets:
         helper = fingerprint.replace("sqlx::migrate::", "sqlx_core::migrate::")
         helper += '\nconst CI_TEMPLATE_CASES: &[&str] = &[\n' + ",\n".join(json.dumps(c) for c in cases) + '\n];\n'
         helper += '\nconst CI_TEMPLATE_TARGETS: &[&str] = &[\n' + ",\n".join(json.dumps(t) for t in targets) + '\n];\n'
+        helper += '\nconst CI_FRESH_CASES: &[&str] = &[\n' + ",\n".join(json.dumps(c) for c in fresh) + '\n];\n'
         helper += "\nconst CI_TEMPLATE_ALL: bool = %s;\n" % ("true" if clone_all else "false")
         source = replace_once(source, "static MASTER_POOL:", helper + "\nstatic MASTER_POOL:")
         source = replace_once(source, '    let create_command = format!("create database {db_name:?}");', '''    let create_command = if CI_TEMPLATE_ALL || CI_TEMPLATE_CASES.contains(&args.test_path)
-        || (args.migrator.is_some() && CI_TEMPLATE_TARGETS.contains(&args.test_path.split("::").next().unwrap_or_default())) {
+        || (args.migrator.is_some() && CI_TEMPLATE_TARGETS.contains(&args.test_path.split("::").next().unwrap_or_default())
+            && !CI_FRESH_CASES.contains(&args.test_path)) {
         let template = std::env::var("SQLX_CI_TEMPLATE").expect("missing job-owned template");
         let suffix = template.strip_prefix("_tsz_ci_tpl_").expect("invalid template prefix");
         assert!(suffix.len() == 32 && suffix.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -350,7 +395,14 @@ def prepare(root, state, shard="identity"):
         if shard in TEMPLATE_SHARDS:
             helper_source = (root / "ops/ci_identity_template.rs").read_text()
             fingerprint = helper_source.split("// BEGIN MIGRATION FINGERPRINT\n")[1].split("// END MIGRATION FINGERPRINT")[0]
-        patched = instrument_core(upstream.decode()) if name == "sqlx-core" else instrument_postgres(upstream.decode(), template_cases(root) if shard == "identity" else (), fingerprint, shard in CLONE_ALL_SHARDS, admin_template_targets(root) if shard == "admin" else ())
+        if name == "sqlx-core":
+            patched = instrument_core(upstream.decode())
+        else:
+            targets, fresh = shard_template_scope(root, shard)
+            patched = instrument_postgres(
+                upstream.decode(), template_cases(root) if shard == "identity" else (),
+                fingerprint, shard in CLONE_ALL_SHARDS, targets, fresh,
+            )
         (copy / relative).write_text(patched)
         evidence[name] = {"version": "0.9.0", "upstream_sha256": hashlib.sha256(upstream).hexdigest(), "timed_sha256": hashlib.sha256(patched.encode()).hexdigest()}
         patches[name] = str(copy)
@@ -378,7 +430,7 @@ def audit_template_uses(report, cases, template):
     return {"cloned_cases": len(uses), "fresh_sqlx_cases": len({row["test"] for row in report["timings"] if row["phase"] == "db_create"}) - len(uses)}
 
 
-def summarize(report, unit_cases=()):
+def summarize(report, unit_cases=(), *, mixed=False):
     results = {(row["target"], row["name"]): row["status"] for row in report["executed"]}
     cases = defaultdict(dict)
     allowed = {"total", "db_setup", "db_create", "migration", "pool_connect", "body", "pool_close", "cleanup", "test_callback"}
@@ -395,7 +447,9 @@ def summarize(report, unit_cases=()):
     if not cases:
         raise ValueError("SQLx timing instrumentation produced no events")
     units = {(row["target"], row["name"]) for row in unit_cases}
-    if set(cases) != set(results) or not units <= set(results):
+    # In mixed binaries, plain libtest and ignored cases have no SQLx events.
+    # Any case with a database event still requires its full lifecycle below.
+    if (not mixed and set(cases) != set(results)) or not units <= set(cases):
         raise ValueError("an executed case lacks timing or unit inventory differs")
     for key, phases in cases.items():
         if key in units:
@@ -425,19 +479,20 @@ def audit_cloned_cases(report, template):
     return {"cloned_cases": len(uses), "fresh_sqlx_cases": 0}
 
 
-def audit_target_template_uses(report, targets, template):
+def audit_target_template_uses(report, targets, template, *, fresh=(), cases=()):
     """Only opted-in cases with an automatic migrator may use the template."""
     executed = {f"{row['target']}::{row['name']}": row["status"] for row in report["executed"]}
     sqlx_cases = {row["test"] for row in report["timings"] if row["phase"] == "db_create"}
     migrated = {row["test"] for row in report["timings"] if row["phase"] == "migration"}
     if not migrated <= sqlx_cases or any(executed.get(case) != "ok" for case in sqlx_cases):
         raise ValueError("template route has an absent or unsuccessful database case")
+    if not sqlx_cases or not set(fresh) <= sqlx_cases or set(cases).intersection(fresh):
+        raise ValueError("missing SQLx data or invalid fresh-database exceptions")
     expected = {case for case in migrated if case.partition("::")[0] in targets}
-    uses = report.get("template_uses", [])
-    if Counter(row["test"] for row in uses) != Counter(expected) or any(row["template"] != template for row in uses):
-        raise ValueError("missing, duplicate, ineligible or foreign target template use")
-    return {"cloned_cases": len(uses), "fresh_sqlx_cases": len(sqlx_cases) - len(uses),
-            "eligible_targets": sorted(targets)}
+    expected = expected.difference(fresh).union(cases)
+    if not expected <= migrated:
+        raise ValueError("template case lacks an automatic migration")
+    return {**audit_template_uses(report, expected, template), "eligible_targets": sorted(targets)}
 
 
 def main():
@@ -455,7 +510,11 @@ def main():
         subprocess.run(command, check=True)
         return
     snapshot = prepare(ROOT, args.state, args.shard) if args.action == "build" else args.state / "workspace"
-    env = {**os.environ, "CARGO_TARGET_DIR": str(args.state / "target"), "GITHUB_SHA": os.environ.get("GITHUB_SHA") or subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()}
+    # Each Actions runner has a private, restored target. Local profiles stay isolated.
+    target_dir = args.state / "target"
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        target_dir = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
+    env = {**os.environ, "CARGO_TARGET_DIR": str(target_dir), "GITHUB_SHA": os.environ.get("GITHUB_SHA") or subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()}
     command = [sys.executable, str(snapshot / "ops/ci_test_shards.py"), args.action, args.shard]
     if args.action == "run":
         if not args.report:
@@ -465,16 +524,7 @@ def main():
     template_report = args.state / "template-checks.json"
     template = "_tsz_ci_tpl_" + uuid.uuid4().hex
     if args.action == "build":
-        build = subprocess.run(["cargo", "build", "--locked", "--all-features", "--bin", "ci-identity-template", "--message-format=json"], cwd=snapshot, env=env, text=True, stdout=subprocess.PIPE)
-        items = [json.loads(line) for line in build.stdout.splitlines()]
-        for item in items:
-            if item.get("reason") == "compiler-message":
-                print(item["message"]["rendered"], file=sys.stderr, end="")
-        build.check_returncode()
-        paths = [item["executable"] for item in items if item.get("reason") == "compiler-artifact" and item.get("executable") and item["target"]["name"] == "ci-identity-template"]
-        if len(paths) != 1:
-            raise ValueError("template helper executable inventory differs")
-        helper.write_text(json.dumps(paths[0]))
+        command += ["--template-executable", str(helper)]
         subprocess.run(command, cwd=snapshot, env=env, check=True)
         return
     executable = json.loads(helper.read_text())
@@ -492,20 +542,20 @@ def main():
             checks["cleanup_ms"] = round((time.monotonic() - cleanup_started) * 1000, 3)
     report = json.loads(args.report.read_text())
     evidence = json.loads((args.state / "source-evidence.json").read_text())
-    summary = summarize(report, evidence.get("unit_cases", ()))
+    mixed = args.shard in BUSINESS_TARGETS and args.shard != "identity"
+    summary = summarize(report, evidence["unit_cases"], mixed=mixed)
     summary["source_evidence"] = evidence
-    if args.shard == "identity":
-        summary["template_pilot"] = {**checks, **audit_template_uses(report, template_cases(ROOT), template)}
-        output = args.report.parent / "identity-phases.json"
-    elif args.shard == "admin":
-        summary["template_pilot"] = {**checks, **audit_target_template_uses(report, admin_template_targets(ROOT), template)}
-        output = args.report.parent / "admin-phases.json"
+    output = args.report.parent / f"{args.shard}-phases.json"
+    if args.shard not in CLONE_ALL_SHARDS:
+        targets, fresh = shard_template_scope(ROOT, args.shard)
+        cases = template_cases(ROOT) if args.shard == "identity" else ()
+        audit = audit_target_template_uses(report, targets, template, fresh=fresh, cases=cases)
+        summary["template_pilot"] = {**checks, **audit}
     else:
         summary["template"] = {"template": template, "migration_fingerprint": checks["migration_fingerprint"], **audit_cloned_cases(report, template)}
         if args.shard == "lexicon-handler":
             summary["maximum_batch"] = summarize_maximum_batch(report)
             summary["router_pilot"] = audit_router_pilot(report)
-        output = args.report.parent / f"{args.shard}-phases.json"
     output.write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps({"profiled_sqlx_cases": summary["profiled_sqlx_cases"], "cumulative_phase_ms": summary["cumulative_phase_ms"], "template": summary.get("template") or summary.get("template_pilot")}), flush=True)
 
