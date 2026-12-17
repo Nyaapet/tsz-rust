@@ -1693,6 +1693,84 @@ async fn list_is_paginated_filtered_current_and_separate_from_legacy(pool: PgPoo
 }
 
 #[sqlx::test]
+async fn workspace_headword_search_ranks_matches_before_pagination(pool: PgPool) {
+    let actor = admin(&pool, EDIT).await;
+    let state = AppState::for_test(pool);
+
+    for headword in ["center", "centre", "centering", "centerpiece", "epicenter"] {
+        let (status, entry) = call(
+            &state,
+            Some(actor),
+            "POST",
+            "/entries",
+            json!({"target_language":"en","kind":"word","headword":headword}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{entry}");
+        if headword == "centre" {
+            let id = entry["id"].as_str().unwrap();
+            let (status, saved) = call(
+                &state,
+                Some(actor),
+                "PUT",
+                &format!("/entries/{id}"),
+                json!({"expected_revision":1,"draft":draft()}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{saved}");
+        }
+    }
+    let (status, other_medium) = call_scoped(
+        &state,
+        actor,
+        "POST",
+        "/entries",
+        json!({"target_language":"en","medium_locale":"zh-Hant","kind":"word","headword":"center"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{other_medium}");
+
+    let filters = "target_language=en&medium_locale=zh-Hans&status=draft";
+    for (query, expected) in [
+        (
+            "headword=%20CeNtEr%20&page_size=3",
+            vec!["center", "centre", "centerpiece"],
+        ),
+        (
+            "headword=center&page_size=3&page=2",
+            vec!["centering", "epicenter"],
+        ),
+        (
+            "headword=cente&page_size=4",
+            vec!["centerpiece", "centering", "centre", "center"],
+        ),
+        (
+            "headword=%20%20&page_size=2",
+            vec!["epicenter", "centerpiece"],
+        ),
+    ] {
+        let (status, result) = request(
+            &state,
+            actor,
+            "GET",
+            &format!("/workspace/entries?{filters}&{query}"),
+            &Value::Null,
+            &[("x-tsz-next-name-variants", "v1")],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["pagination"]["total"], 5, "{query}");
+        let headwords: Vec<_> = result["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["headword"].as_str().unwrap())
+            .collect();
+        assert_eq!(headwords, expected, "{query}");
+    }
+}
+
+#[sqlx::test]
 async fn workspace_filters_stats_and_language_drafts_stay_separate(pool: PgPool) {
     let owner = admin(&pool, EDIT).await;
     let state = AppState::for_test(pool.clone());
