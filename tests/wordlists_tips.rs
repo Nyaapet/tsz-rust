@@ -54,12 +54,19 @@ async fn approve_list(pool: &PgPool, state: &AppState, auth: &AuthUser, id: Uuid
 async fn balance(pool: &PgPool, user: Uuid) -> i64 {
     sqlx::query_scalar("SELECT COALESCE((SELECT balance FROM coin_wallets WHERE owner_type='user' AND owner_id=$1),0)").bind(user).fetch_one(pool).await.unwrap()
 }
+async fn notification_count(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM user_notifications")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
 #[sqlx::test]
 async fn fixed_amounts_cumulative_limit_atomic_like_and_replays(pool: PgPool) {
     let (state, author) = setup_bound(&pool).await;
     let (_, payer) = setup_bound(&pool).await;
     let e = entry(&pool, "tips").await;
     let id = publish_list(&pool, &state, &author, e).await;
+    let initial_notifications = notification_count(&pool).await;
     fund(&pool, &payer, 100).await;
     let path = format!("/api/v1/wordlists/{id}/tips");
     let input = liked(intent("2"));
@@ -94,7 +101,7 @@ async fn fixed_amounts_cumulative_limit_atomic_like_and_replays(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!((tips, notifications), (1, 2));
+    assert_eq!((tips, notifications), (1, initial_notifications + 2));
     for (field, value) in [("amount", json!("1")), ("like", json!(false))] {
         let mut changed = input.clone();
         changed[field] = value;
@@ -134,13 +141,7 @@ async fn fixed_amounts_cumulative_limit_atomic_like_and_replays(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(likes, 0);
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM user_notifications")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
-        2
-    );
+    assert_eq!(notification_count(&pool).await, initial_notifications + 2);
     assert_eq!(
         call(&state, &author, "POST", &path, intent("1")).await.0,
         StatusCode::FORBIDDEN
@@ -171,7 +172,7 @@ async fn fixed_amounts_cumulative_limit_atomic_like_and_replays(pool: PgPool) {
     )
     .await;
     assert_eq!(notifications.0, StatusCode::OK, "{}", notifications.1);
-    assert_eq!(notifications.1["total"], 2);
+    assert_eq!(notifications.1["total"], initial_notifications + 2);
     let items = notifications.1["items"].as_array().unwrap();
     assert_eq!(items[0]["kind"], "wordlist_tipped");
     assert_eq!(items[0]["amount"], "2");
@@ -193,20 +194,14 @@ async fn fixed_amounts_cumulative_limit_atomic_like_and_replays(pool: PgPool) {
         .0,
         StatusCode::OK
     );
-    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM user_notifications")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let before = notification_count(&pool).await;
     assert_eq!(
         call(&state, &payer, "POST", &second_path, liked(intent("1")))
             .await
             .0,
         StatusCode::OK
     );
-    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM user_notifications")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let after = notification_count(&pool).await;
     assert_eq!(after, before + 1);
     // Reversing the additive migration loses only social relationships, never financial facts.
     let mut migration_tx = pool.begin().await.unwrap();
@@ -461,6 +456,7 @@ async fn legacy_success_replays_with_original_hash_but_blocks_new_tips(pool: PgP
     sqlx::query("INSERT INTO wordlist_tips(event_id,wordlist_id,payer_user_id,author_user_id,amount,request_key,request_hash,operation_id) VALUES($1,$2,$3,$4,7,$5,$6,$7)").bind(old.event_id).bind(id).bind(payer.subject).bind(author.subject).bind(old.idempotency_key).bind(old_hash).bind(receipt.operation_id).execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();
     let path = format!("/api/v1/wordlists/{id}/tips");
+    let initial_notifications = notification_count(&pool).await;
     let replay = call(&state, &payer, "POST", &path, input.clone()).await;
     assert_eq!(replay.0, StatusCode::OK, "{}", replay.1);
     assert_eq!(replay.1["amount"], "7");
@@ -494,7 +490,7 @@ async fn legacy_success_replays_with_original_hash_but_blocks_new_tips(pool: PgP
     let counts: (i64,i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM wordlist_tips),(SELECT count(*) FROM wordlist_interactions),(SELECT count(*) FROM user_notifications)").fetch_one(&pool).await.unwrap();
     assert_eq!(
         counts,
-        (1, 0, 0),
+        (1, 0, initial_notifications),
         "historical facts must not create new side effects on replay"
     );
 }
@@ -567,10 +563,19 @@ async fn concurrent_amounts_respect_cap_and_interaction_lock_order(pool: PgPool)
     total += 1;
     assert_eq!(balance(&pool, payer.subject).await, 10 - total);
     assert_eq!(balance(&pool, author.subject).await, total);
-    let counts: (i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM wordlist_interactions WHERE wordlist_id=$1),(SELECT count(*) FROM user_notifications WHERE wordlist_id=$1)").bind(id).fetch_one(&pool).await.unwrap();
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM wordlist_interactions WHERE wordlist_id=$1 AND kind='like'),
+                count(*) FILTER (WHERE kind='wordlist_liked'),
+                count(*) FILTER (WHERE kind='wordlist_tipped')
+         FROM user_notifications WHERE wordlist_id=$1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(
         counts,
-        (1, 2),
+        (1, 1, 1),
         "simultaneous like intents must notify only once"
     );
 }
@@ -731,6 +736,7 @@ async fn insufficient_balance_and_like_failure_leave_no_partial_tip(pool: PgPool
     let (_, payer) = setup_bound(&pool).await;
     let e = entry(&pool, "tip rollback").await;
     let id = publish_list(&pool, &state, &author, e).await;
+    let initial_notifications = notification_count(&pool).await;
     fund(&pool, &payer, 1).await;
     let path = format!("/api/v1/wordlists/{id}/tips");
     let input = liked(intent("2"));
@@ -748,7 +754,7 @@ async fn insufficient_balance_and_like_failure_leave_no_partial_tip(pool: PgPool
     assert_eq!(balance(&pool, payer.subject).await, 2);
     assert_eq!(balance(&pool, author.subject).await, 0);
     let counts: (i64,i64,i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM wordlist_tips),(SELECT count(*) FROM wordlist_interactions),(SELECT count(*) FROM user_notifications),(SELECT count(*) FROM coin_operations WHERE source_type='wordlist_tip')").fetch_one(&pool).await.unwrap();
-    assert_eq!(counts, (0, 0, 0, 0));
+    assert_eq!(counts, (0, 0, initial_notifications, 0));
     sqlx::raw_sql("DROP TRIGGER reject_like ON wordlist_interactions")
         .execute(&pool)
         .await
@@ -834,6 +840,7 @@ async fn concurrent_lists_do_not_deadlock_and_fact_failure_rolls_back_wallets(po
     let e = entry(&pool, "parallel tips").await;
     let a = publish_list(&pool, &state, &author, e).await;
     let b = publish_list(&pool, &state, &author, e).await;
+    let initial_notifications = notification_count(&pool).await;
     fund(&pool, &payer, 10).await;
     let path_a = format!("/api/v1/wordlists/{a}/tips");
     let path_b = format!("/api/v1/wordlists/{b}/tips");
@@ -888,13 +895,7 @@ async fn concurrent_lists_do_not_deadlock_and_fact_failure_rolls_back_wallets(po
             .unwrap(),
         2
     );
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM user_notifications")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
-        3
-    );
+    assert_eq!(notification_count(&pool).await, initial_notifications + 3);
 }
 #[sqlx::test]
 async fn withdraw_serializes_with_tip_and_receipts_remain_owner_scoped(pool: PgPool) {
