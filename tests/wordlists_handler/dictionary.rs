@@ -8,6 +8,403 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 #[sqlx::test]
+async fn lookup_separates_exact_prefix_and_contains(pool: PgPool) {
+    let (state, auth) = setup_bound(&pool).await;
+    let exact = full_entry(&pool, "apple").await;
+    let prefix = entry(&pool, "applesauce").await;
+    let contains = entry(&pool, "pineapple").await;
+    let (status, body) = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/dictionary/lookup",
+        json!({"q":"apple"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["outcome"], "exact");
+    assert_eq!(body["exact_groups"][0]["entry_id"], exact.to_string());
+    assert!(body["exact_groups"].as_array().unwrap().iter().all(|item| {
+        item["entry_id"] != prefix.to_string() && item["entry_id"] != contains.to_string()
+    }));
+    let (_, unsupported) = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/dictionary/lookup",
+        json!({"q":"银行"}),
+    )
+    .await;
+    assert_eq!(unsupported["outcome"], "unsupported");
+}
+
+#[sqlx::test]
+async fn lookup_feedback_is_idempotent_per_user_and_rejects_key_reuse(pool: PgPool) {
+    let (state, auth) = setup_bound(&pool).await;
+    let body = json!({
+        "category": "missing_word",
+        "term": "apple",
+        "idempotency_key": Uuid::new_v4()
+    });
+    let first = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/dictionary/feedback",
+        body.clone(),
+    )
+    .await;
+    assert_eq!(first.0, StatusCode::ACCEPTED, "{}", first.1);
+    let retry = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/dictionary/feedback",
+        body.clone(),
+    )
+    .await;
+    assert_eq!(retry, first);
+    let mut changed = body;
+    changed["term"] = json!("pear");
+    assert_eq!(
+        call(
+            &state,
+            &auth,
+            "POST",
+            "/api/v1/dictionary/feedback",
+            changed
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[sqlx::test]
+async fn lookup_keeps_contains_separate_and_recovers_surrounding_punctuation(pool: PgPool) {
+    let (state, auth) = setup_bound(&pool).await;
+    let _exact = full_entry(&pool, "apple").await;
+    let contains = entry(&pool, "pineapple").await;
+    let quoted = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/dictionary/lookup",
+        json!({"q":"\"apple\""}),
+    )
+    .await;
+    assert_eq!(quoted.1["outcome"], "exact", "{}", quoted.1);
+    let normal = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/dictionary/lookup",
+        json!({"q":"apple","group":"all"}),
+    )
+    .await;
+    assert_eq!(normal.1["related"], json!([]));
+    assert_eq!(normal.1["has_related"], true);
+    let expanded = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/dictionary/lookup",
+        json!({"q":"apple","group":"contains","page":1,"page_size":1}),
+    )
+    .await;
+    assert_eq!(expanded.1["related"][0]["entry_id"], contains.to_string());
+    let short = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/dictionary/lookup",
+        json!({"q":"ap","group":"contains"}),
+    )
+    .await;
+    assert_eq!(short.1["related"], json!([]));
+}
+
+#[sqlx::test]
+async fn lookup_issue_queue_requires_revision_and_hides_reporters(pool: PgPool) {
+    let (state, student) = setup_bound(&pool).await;
+    let receipt = call(
+        &state,
+        &student,
+        "POST",
+        "/api/v1/dictionary/feedback",
+        json!({
+            "category":"missing_word","term":"apple","idempotency_key":Uuid::new_v4()
+        }),
+    )
+    .await;
+    assert_eq!(receipt.0, StatusCode::ACCEPTED, "{}", receipt.1);
+    let actor = admin(&pool).await;
+    let path = "/api/v1/admin/lexicon-next/lookup-issues";
+    let (status, page) = admin_call(&state, actor, "GET", path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(!page.to_string().contains(&student.subject.to_string()));
+    let issue = &page["items"][0];
+    let issue_path = format!("{path}/{}", issue["id"].as_str().unwrap());
+    let change = json!({"expected_revision":1,"status":"in_progress","reason":"开始核查"});
+    assert_eq!(
+        admin_call(&state, actor, "PATCH", &issue_path, change.clone())
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        admin_call(&state, actor, "PATCH", &issue_path, change)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[sqlx::test]
+async fn lookup_feedback_checks_target_against_current_public_senses(pool: PgPool) {
+    let (state, auth) = setup_bound(&pool).await;
+    let entry_id = full_entry(&pool, "apple").await;
+    let (_, entry) = call(
+        &state,
+        &auth,
+        "GET",
+        &format!("/api/v1/dictionary/entries/{entry_id}"),
+        Value::Null,
+    )
+    .await;
+    let sense = &entry["content"]["pos"][0]["senses"][0];
+    let request = json!({"category":"definition","idempotency_key":Uuid::new_v4(),
+        "entry_id":entry_id,"publication_id":entry["content"]["publication_id"],"target_id":sense["id"]});
+    assert_eq!(
+        call(
+            &state,
+            &auth,
+            "POST",
+            "/api/v1/dictionary/feedback",
+            request.clone()
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
+    let mut invalid = request;
+    invalid["idempotency_key"] = json!(Uuid::new_v4());
+    invalid["target_id"] = sense["definitions"][0]["id"].clone();
+    assert_eq!(
+        call(
+            &state,
+            &auth,
+            "POST",
+            "/api/v1/dictionary/feedback",
+            invalid
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[sqlx::test]
+async fn lookup_feedback_counts_daily_unique_reporters_and_reopens_resolved(pool: PgPool) {
+    let (state, student) = setup_bound(&pool).await;
+    let (_, another) = setup_bound(&pool).await;
+    let entry_id = full_entry(&pool, "apple").await;
+    let (_, detail) = call(
+        &state,
+        &student,
+        "GET",
+        &format!("/api/v1/dictionary/entries/{entry_id}"),
+        Value::Null,
+    )
+    .await;
+    for user in [&student, &student, &another] {
+        let response = call(
+            &state,
+            user,
+            "POST",
+            "/api/v1/dictionary/feedback",
+            json!({"category":"missing_word","term":"apple","idempotency_key":Uuid::new_v4()}),
+        )
+        .await;
+        assert_eq!(response.0, StatusCode::ACCEPTED, "{}", response.1);
+    }
+    let actor = admin(&pool).await;
+    let path = "/api/v1/admin/lexicon-next/lookup-issues";
+    let (_, page) = admin_call(&state, actor, "GET", path, Value::Null).await;
+    assert_eq!(page["items"][0]["report_count"], 2);
+    let issue_path = format!("{path}/{}", page["items"][0]["id"].as_str().unwrap());
+    let resolved = admin_call(
+        &state,
+        actor,
+        "PATCH",
+        &issue_path,
+        json!({
+            "expected_revision":1,"status":"resolved","reason":"已回查",
+            "publication_id":detail["content"]["publication_id"]
+        }),
+    )
+    .await;
+    assert_eq!(resolved.0, StatusCode::OK, "{}", resolved.1);
+    assert_eq!(
+        resolved.1["resolution_publication_id"],
+        detail["content"]["publication_id"]
+    );
+    let rereported = call(
+        &state,
+        &student,
+        "POST",
+        "/api/v1/dictionary/feedback",
+        json!({"category":"missing_word","term":"apple","idempotency_key":Uuid::new_v4()}),
+    )
+    .await;
+    assert_eq!(rereported.0, StatusCode::ACCEPTED, "{}", rereported.1);
+    let (_, page) = admin_call(&state, actor, "GET", path, Value::Null).await;
+    assert_eq!(page["items"][0]["status"], "pending");
+    assert!(page["items"][0]["resolution_publication_id"].is_null());
+    assert!(page["items"][0]["verified_at"].is_null());
+    assert_eq!(page["items"][0]["report_count"], 2);
+}
+
+#[sqlx::test]
+async fn rejected_issue_reopens_only_for_a_new_report(pool: PgPool) {
+    let (state, student) = setup_bound(&pool).await;
+    let original =
+        json!({"category":"missing_word","term":"apple","idempotency_key":Uuid::new_v4()});
+    let first = call(
+        &state,
+        &student,
+        "POST",
+        "/api/v1/dictionary/feedback",
+        original.clone(),
+    )
+    .await;
+    assert_eq!(first.0, StatusCode::ACCEPTED);
+    let actor = admin(&pool).await;
+    let path = "/api/v1/admin/lexicon-next/lookup-issues";
+    let (_, page) = admin_call(&state, actor, "GET", path, Value::Null).await;
+    let issue_path = format!("{path}/{}", page["items"][0]["id"].as_str().unwrap());
+    let rejected = admin_call(
+        &state,
+        actor,
+        "PATCH",
+        &issue_path,
+        json!({"expected_revision":1,"status":"rejected","reason":"暂不收录"}),
+    )
+    .await;
+    assert_eq!(rejected.0, StatusCode::OK);
+    assert_eq!(
+        call(
+            &state,
+            &student,
+            "POST",
+            "/api/v1/dictionary/feedback",
+            original
+        )
+        .await,
+        first
+    );
+    let (_, still_rejected) = admin_call(&state, actor, "GET", path, Value::Null).await;
+    assert_eq!(still_rejected["items"][0]["status"], "rejected");
+    let fresh = call(
+        &state,
+        &student,
+        "POST",
+        "/api/v1/dictionary/feedback",
+        json!({"category":"missing_word","term":"apple","idempotency_key":Uuid::new_v4()}),
+    )
+    .await;
+    assert_eq!(fresh.0, StatusCode::ACCEPTED);
+    let (_, reopened) = admin_call(&state, actor, "GET", path, Value::Null).await;
+    assert_eq!(reopened["items"][0]["status"], "pending");
+    assert!(reopened["items"][0]["reason"].is_null());
+}
+
+#[sqlx::test]
+async fn lookup_uses_snapshot_index_when_learning_projection_is_missing(pool: PgPool) {
+    let (state, auth) = setup_bound(&pool).await;
+    let entry_id = wordlists_support::next::published_entry_with_alias(
+        &pool,
+        "color",
+        &["颜色"],
+        Some("colour"),
+    )
+    .await;
+    let publication_id: Uuid = sqlx::query_scalar(
+        "SELECT publication_id FROM lexicon_next.dictionary_publications WHERE entry_id=$1",
+    )
+    .bind(entry_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM learning_source.next_surfaces WHERE publication_id=$1")
+        .bind(publication_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, body) = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/dictionary/lookup",
+        json!({"q":"colour"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["exact_groups"][0]["entry_id"], entry_id.to_string());
+    assert!(
+        body["exact_groups"][0]["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["kind"] == "regional")
+    );
+}
+
+#[sqlx::test]
+async fn lookup_only_suggests_reviewed_spelling_when_no_exact_match(pool: PgPool) {
+    let (state, auth) = setup_bound(&pool).await;
+    for (misspelling, headword) in [
+        ("aple", "apple"),
+        ("freind", "friend"),
+        ("tomorow", "tomorrow"),
+        ("beutiful", "beautiful"),
+        ("studnet", "student"),
+    ] {
+        let target = entry(&pool, headword).await;
+        let (status, result) = call(
+            &state,
+            &auth,
+            "POST",
+            "/api/v1/dictionary/lookup",
+            json!({"q":misspelling}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["outcome"], "suggested");
+        assert_eq!(result["suggestions"][0]["kind"], "correction");
+        assert_eq!(
+            result["suggestions"][0]["candidate"]["entry_id"],
+            target.to_string()
+        );
+    }
+    let legitimate = entry(&pool, "aple").await;
+    let (_, result) = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/dictionary/lookup",
+        json!({"q":"aple"}),
+    )
+    .await;
+    assert_eq!(result["outcome"], "exact");
+    assert_eq!(
+        result["exact_groups"][0]["entry_id"],
+        legitimate.to_string()
+    );
+    assert_eq!(result["suggestions"], json!([]));
+}
+
+#[sqlx::test]
 async fn dictionary_requires_login_and_reads_only_current_publications(pool: PgPool) {
     let (state, auth) = setup_bound(&pool).await;
     let apple = full_entry(&pool, "apple").await;

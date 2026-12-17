@@ -105,6 +105,14 @@ pub fn router() -> Router<AppState> {
         });
     Router::new()
         .route(
+            "/lookup-issues",
+            get(crate::dictionary::issues::list).layer(private_headers.clone()),
+        )
+        .route(
+            "/lookup-issues/{id}",
+            axum::routing::patch(crate::dictionary::issues::update).layer(private_headers.clone()),
+        )
+        .route(
             "/workspace/entry-states",
             get(entry_states::read).layer(publication_headers.clone()),
         )
