@@ -59,6 +59,14 @@ fn select_with_name_source(
     JOIN admins editor ON editor.id=current.actor_id"#);
     sql
 }
+fn headword_keyword(query: &NextWorkspaceQuery) -> Option<&str> {
+    query
+        .headword
+        .as_deref()
+        .map(str::trim)
+        .filter(|word| !word.is_empty())
+}
+
 pub(super) fn filter(sql: &mut QueryBuilder<Postgres>, query: &NextWorkspaceQuery) {
     sql.push(" WHERE NOT EXISTS(SELECT FROM private_practice.copies managed WHERE managed.entry_id=e.id) AND ");
     if let Some(status) = &query.status {
@@ -72,12 +80,7 @@ pub(super) fn filter(sql: &mut QueryBuilder<Postgres>, query: &NextWorkspaceQuer
     if let Some(locale) = &query.medium_locale {
         sql.push(" AND e.medium_locale=").push_bind(locale);
     }
-    if let Some(word) = query
-        .headword
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-    {
+    if let Some(word) = headword_keyword(query) {
         sql.push(" AND (position(lower(").push_bind(word).push(") in lower(e.headword))>0 OR EXISTS(SELECT 1 FROM lexicon_next.forms f JOIN lexicon_next.nodes n ON n.id=f.id WHERE n.entry_id=e.id AND position(lower(").push_bind(word).push(") in lower(f.text))>0))");
     }
     if let Some(gloss) = query
@@ -229,17 +232,45 @@ pub async fn list(
         .map_err(AppError::internal)?;
     let mut rows = select_with_name_source(query.medium_locale.as_deref(), include_name_variants);
     // Page readable entries before projecting names, homonyms, forms and glosses.
+    rows.push(" JOIN (SELECT e.id");
+    let (page_rank_order, result_rank_order) = if let Some(word) = headword_keyword(&query) {
+        rows.push(
+            r#", (SELECT CASE
+                    WHEN lower(e.headword) = search.term THEN 0
+                    ELSE LEAST(
+                        CASE WHEN starts_with(lower(e.headword), search.term) THEN 2 ELSE 3 END,
+                        COALESCE((
+                            SELECT min(CASE
+                                WHEN lower(f.text) = search.term THEN 1
+                                WHEN starts_with(lower(f.text), search.term) THEN 2
+                            END)
+                            FROM lexicon_next.forms f JOIN lexicon_next.nodes n ON n.id=f.id
+                            WHERE n.entry_id=e.id
+                        ), 3)
+                    )
+                END FROM (SELECT lower("#,
+        )
+        .push_bind(word)
+        .push(") AS term) search) AS match_rank");
+        ("match_rank, ", "page.match_rank, ")
+    } else {
+        ("", "")
+    };
     rows.push(
-        " JOIN (SELECT e.id FROM lexicon_next.entries e
+        " FROM lexicon_next.entries e
                 JOIN lexicon_next.draft_revisions page_revision
                   ON page_revision.entry_id=e.id AND page_revision.revision=e.revision",
     );
     filter(&mut rows, &query);
-    rows.push(" ORDER BY e.created_at DESC,e.id DESC LIMIT ")
+    rows.push(" ORDER BY ")
+        .push(page_rank_order)
+        .push("e.created_at DESC,e.id DESC LIMIT ")
         .push_bind(i64::from(size))
         .push(" OFFSET ")
         .push_bind(i64::from(page - 1) * i64::from(size))
-        .push(") page ON page.id=e.id ORDER BY e.created_at DESC,e.id DESC");
+        .push(") page ON page.id=e.id ORDER BY ")
+        .push(result_rank_order)
+        .push("e.created_at DESC,e.id DESC");
     let items = if include_name_variants {
         rows.build_query_as::<WorkspaceNameRow>()
             .fetch_all(&mut *tx)
