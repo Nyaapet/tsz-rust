@@ -181,6 +181,7 @@ pub fn title(code: ErrorCode, locale: Locale) -> &'static str {
             ErrorCode::LearningTaskConflict => "Learning task conflict",
             ErrorCode::LearningRunUnavailable => "Learning run unavailable",
             ErrorCode::LearningSettingsRequired => "Learning settings required",
+            ErrorCode::LearningSettingsAlreadyInitialized => "Learning settings already confirmed",
             ErrorCode::LearningInsufficientQuestions => "Not enough questions",
             ErrorCode::LearningAlreadyAnswered => "First answer already recorded",
             _ => code.descriptor().title,
