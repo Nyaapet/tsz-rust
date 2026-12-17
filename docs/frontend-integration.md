@@ -266,6 +266,7 @@ POST 的游标随查询与草稿范围绑定，切换范围后从首页重新查
 
 - `GET /me/classes/lookup?code=…` 核对班级，`POST /me/classes/applications` 显式提交，`GET /me/classes` 查看各班最近状态。查码和提交共用每账号每分钟 20 次限制。待审及在班期间重试返回现状。
 - `GET /teacher/classes/{id}/applications`、`POST /teacher/classes/{id}/applications/{request_id}` 查询和审批，`GET /teacher/classes/{id}/members` 支持姓名搜索和 progress、accuracy、answered、joined 排序。成员路径支持 DELETE 移出和 GET 查看班内学习，传 `task_id` 限定另发作业。
+- Web 主记录 `docs/features/teacher-classes/wordlist-picker-design.md`：`GET /me/wordlist-library/{space}` 可传 `include_descendants=true`，仅正常目录下的文件夹附 `descendant_wordlist_ids`（包含未加载子目录）。`POST /teacher/classes/wordlist-selection` 接收 `expected_version` 和 `node_ids`，仅认证教师本人自建目录，去重后最多 100 份。存在不能新分享的词表时返回 `unshareable_wordlist_ids`，客户端排除班级已有项后整批校验；原个人展开与另发作业仍最多 5 份。`POST /teacher/classes/wordlist-matches` 传 `wordlist_ids`（1–100 份本人词表，不重复），沿用班级搜索分页参数，仅此请求返回各班 `matched_wordlist_count`，只计固定任务。两者只读；添加时按班重读后仅追加缺失 ID，保留原顺序和授权，不刷新旧来源。先 API 后 Web，旧请求不增加响应字段。
 - `GET /teacher/classes/{id}/wordlists` 读取固定长期学习范围，追加 `/{wordlist_id}` 查看班内汇总。向 `/wordlists/preview` 提交完整所选 ID、需同步的 ID 和当前版本，确认后 PUT 到原词表集合。空集合暂停固定任务。本人可分享私密草稿只在本任务授权范围内可练，不能借班级访问作者备注。
 - `GET /teacher/tasks` 和 `GET /teacher/tasks/{id}` 支持 `class_id`。另发作业按 `POST /teacher/tasks/preview` → `POST /teacher/tasks` 发布，包含每日或长期、拼写或混合、目标班级和 1 至 5 份来源。预览后保存操作必须附带预览指纹及唯一请求键。409 版本变化应重新加载，网络不确定时按原键原请求重试。
 - `GET /me/class-tasks` 按页读取学生个人执行记录，`GET /me/class-tasks/{id}/next` 按现有授权获取下一题，`POST /me/class-tasks/{id}/answers` 提交题目 ID、答案和唯一请求键。每日沿用北京时间 04:00 边界。跨班重复接收只生成一份执行记录，最后一条来源失效时停止作答。

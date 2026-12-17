@@ -53,6 +53,14 @@ pub fn router() -> Router<AppState> {
                 response
             },
         ))
+        .route(
+            "/api/v1/teacher/classes/wordlist-selection",
+            post(handler::wordlist_selection),
+        )
+        .route(
+            "/api/v1/teacher/classes/wordlist-matches",
+            post(handler::wordlist_matches),
+        )
         .route("/api/v1/me/classes/lookup", get(handler::lookup))
         .route("/api/v1/me/classes/applications", post(handler::apply))
         .route("/api/v1/me/classes", get(handler::mine))

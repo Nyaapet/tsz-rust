@@ -69,21 +69,34 @@ pub async fn classes(
     pool: &PgPool,
     owner: Uuid,
     query: ClassSearch,
+    ids: Option<&[Uuid]>,
 ) -> Result<TeacherClassList, AppError> {
     let (q, limit, offset) = query.params()?;
-    let mut conn = pool.acquire().await.map_err(AppError::internal)?;
+    let mut conn = pool.begin().await.map_err(AppError::internal)?;
     verify(&mut conn, owner).await?;
+    if let Some(ids) = ids {
+        if !(1..=100).contains(&ids.len()) {
+            return Err(super::common::invalid("请选择 1 至 100 份词表"));
+        }
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM wordlists w WHERE w.id=ANY($1) AND w.owner_user_id=$2 AND w.deleted_at IS NULL AND NOT EXISTS (SELECT FROM private_practice.grants g WHERE g.wordlist_id=w.id)")
+            .bind(ids).bind(owner).fetch_one(&mut *conn).await.map_err(AppError::internal)?;
+        if count != ids.len() as i64 {
+            return Err(AppError::not_found("词表不存在"));
+        }
+    }
     const FILTER: &str = " FROM teacher_class_counts t
         WHERE t.teacher_id=$1 AND (strpos(lower(t.name),lower($2))>0
         OR strpos(t.code,upper($2))>0 OR strpos(lower(t.campus_name),lower($2))>0)";
     let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT t.* {FILTER}
+        "SELECT t.*, CASE WHEN $5::uuid[] IS NOT NULL THEN
+        (SELECT count(*) FROM class_sources s WHERE s.task_id=t.id AND s.wordlist_id=ANY($5)) END AS matched_wordlist_count {FILTER}
         ORDER BY t.created_at DESC,t.id DESC LIMIT $3 OFFSET $4"
     )))
     .bind(owner)
     .bind(q)
     .bind(limit)
     .bind(offset)
+    .bind(ids)
     .fetch_all(&mut *conn)
     .await
     .map_err(AppError::internal)?;
@@ -93,6 +106,7 @@ pub async fn classes(
         .fetch_one(&mut *conn)
         .await
         .map_err(AppError::internal)?;
+    conn.commit().await.map_err(AppError::internal)?;
     Ok(TeacherClassList { items, total })
 }
 

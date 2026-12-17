@@ -497,6 +497,71 @@ async fn teaching_lifecycle(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
+    let root = Uuid::now_v7();
+    let child = Uuid::now_v7();
+    sqlx::query("INSERT INTO wordlist_library_nodes(id,user_id,space,parent_id,name) VALUES ($1,$3,'owned',NULL,'root'), ($2,$3,'owned',$1,'child')").bind(root).bind(child).bind(owner).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO wordlist_library_nodes(id,user_id,space,parent_id,wordlist_id) SELECT gen_random_uuid(),$1,'owned',$2,id FROM unnest($3::uuid[]) id").bind(owner).bind(child).bind(&lists).execute(&pool).await.unwrap();
+    let library = "/api/v1/me/wordlist-library/owned";
+    let page = student_read(
+        &state,
+        &teacher,
+        &format!("{library}?include_descendants=true"),
+    )
+    .await;
+    assert_eq!(
+        page["items"][0]["descendant_wordlist_ids"]
+            .as_array()
+            .map(Vec::len),
+        Some(8)
+    );
+    let selection = json!({"node_ids":[root,child],"expected_version":page["version"]});
+    let expand = &format!("{CLASSES}/wordlist-selection");
+    assert_eq!(
+        send(&state, "POST", expand, &learner, selection.clone())
+            .await
+            .0,
+        403
+    );
+    assert_eq!(
+        send(&state, "POST", expand, &peer, selection.clone())
+            .await
+            .0,
+        409
+    );
+    let (status, selected) = send(&state, "POST", expand, &teacher, selection.clone()).await;
+    assert_eq!(status, 200, "{selected}");
+    assert_eq!(selected["wordlists"].as_array().unwrap().len(), 8);
+    // Renaming a rejected list restores draft state but leaves the rejection in place.
+    let review = Uuid::now_v7();
+    sqlx::query("INSERT INTO wordlist_review_requests(id,wordlist_id,submitted_revision,name,entry_ids,state,submit_key,request_hash) VALUES($1,$2,1,'old',ARRAY[gen_random_uuid()],'rejected',gen_random_uuid(),'hash')")
+        .bind(review).bind(lists[0]).execute(&pool).await.unwrap();
+    let (status, blocked) = send(&state, "POST", expand, &teacher, selection.clone()).await;
+    assert_eq!(status, 200, "{blocked}");
+    assert_eq!(blocked["unshareable_wordlist_ids"], json!([lists[0]]));
+    sqlx::query("DELETE FROM wordlist_review_requests WHERE id=$1")
+        .bind(review)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO student_profiles(user_id,cefr_level,english_variant) VALUES ($1,'A1','BrE')",
+    )
+    .bind(owner)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        send(
+            &state,
+            "POST",
+            &format!("{library}/selection"),
+            &teacher,
+            selection.clone()
+        )
+        .await
+        .0,
+        400
+    );
     let mut draft = json!({"wordlist_ids":lists,"refresh_ids":[],"revision":0});
     let preview = send(
         &state,
@@ -527,6 +592,25 @@ async fn teaching_lifecycle(pool: PgPool) {
     );
     let header = get(state.clone(), &path, Some(teacher.clone())).await.1;
     assert_eq!(header["wordlist_count"], 8);
+    let matches = &format!("{CLASSES}/wordlist-matches");
+    let ids = json!({"wordlist_ids": &lists[..2]});
+    assert_eq!(
+        send(&state, "POST", matches, &learner, ids.clone()).await.0,
+        403
+    );
+    assert_eq!(
+        send(&state, "POST", matches, &peer, ids.clone()).await.0,
+        404
+    );
+    let (status, page) = send(&state, "POST", matches, &teacher, ids).await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["total"], 2);
+    for row in page["items"].as_array().unwrap() {
+        assert_eq!(
+            row["matched_wordlist_count"],
+            if row["id"] == classes[0] { 2 } else { 0 }
+        );
+    }
     assert_eq!(header["task_count"], 1);
     let works = "/api/v1/me/class-tasks";
     let board = get(state.clone(), works, Some(learner.clone())).await.1;

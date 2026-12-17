@@ -198,6 +198,8 @@ use utoipa::{
         crate::avatar::handler::confirm,
         crate::avatar::handler::read_public,
         crate::teacher_classes::handler::classes,
+        crate::teacher_classes::handler::wordlist_selection,
+        crate::teacher_classes::handler::wordlist_matches,
         crate::teacher_classes::handler::name_suggestions,
         crate::teacher_classes::handler::lookup,
         crate::teacher_classes::handler::apply,
@@ -549,6 +551,7 @@ use utoipa::{
             crate::teacher_classes::model::PublishTask,
 
             crate::teacher_classes::model::TeacherClassList,
+            crate::teacher_classes::model::ClassWordlistQuery,
             crate::teacher_classes::model::ClassNameKind,
             crate::teacher_classes::model::ClassNameSuggestions,
             crate::teacher_classes::model::CreateTeacherClass,
