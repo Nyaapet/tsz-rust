@@ -114,6 +114,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/me/learning-plans/preview", post(preview))
         .route("/api/v1/me/learning-plans", get(list).post(create))
+        .route("/api/v1/me/learning-plans/featured", get(featured))
         .route("/api/v1/me/learning-plans/{id}", get(detail).patch(rename))
         .route("/api/v1/me/learning-plans/{id}/archive", post(archive))
         .route(
@@ -201,42 +202,55 @@ pub async fn list(
     headers: HeaderMap,
     ApiQuery(query): ApiQuery<LearningPageQuery>,
 ) -> Result<Json<LearningPlanPage>, AppError> {
-    use crate::question_bank::learning as choice;
-    let unsupported: Vec<_> = [
-        (choice::CHOICE, choice::capable(&headers)),
-        (choice::MULTI_SELECT, choice::structured_capable(&headers)),
-        (choice::FORM_SPELLING, choice::structured_capable(&headers)),
-        (
-            choice::CHOICE_EN_TO_ZH,
-            choice::meaning_choice_capable(&headers),
-        ),
-        (
-            super::super::handwriting::KIND,
-            super::super::handwriting::supported(&headers),
-        ),
-    ]
-    .into_iter()
-    .filter_map(|(kind, supported)| (!supported).then_some(kind))
-    .collect();
-    let mut page = super::list(
-        &state.pool,
-        &auth,
-        query,
-        &unsupported,
-        super::super::mastery::capable(&headers),
-        choice::practice_config_capable(&headers),
-        (
-            mixed_follow_along_capable(&headers),
-            translation::capable(&headers),
-        ),
-    )
-    .await?;
+    let mut page = super::list(&state.pool, &auth, query, plan_filter(&headers)).await?;
     page.items = page
         .items
         .into_iter()
         .map(|p| present(p, &headers))
         .collect();
     Ok(Json(page))
+}
+
+#[utoipa::path(get, path="/api/v1/me/learning-plans/featured", tag="learning_plans",
+    security(("bearer_auth"=[])),
+    responses((status=200,description="最近 20 个可见活跃计划中首个可练计划，否则取最新计划，空列表返回 null",body=FeaturedLearningPlan),
+    (status=401,description="会话失效"),(status=403,description="需要学生资格"),(status=409,description="请先完成学习设置")))]
+pub async fn featured(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+) -> Result<Json<FeaturedLearningPlan>, AppError> {
+    let plan = queries::featured(&state.pool, &auth, plan_filter(&headers)).await?;
+    Ok(Json(FeaturedLearningPlan {
+        plan: plan.map(Into::into),
+    }))
+}
+
+fn plan_filter(headers: &HeaderMap) -> PlanFilter {
+    use crate::question_bank::learning as choice;
+    let unsupported: Vec<_> = [
+        (choice::CHOICE, choice::capable(headers)),
+        (choice::MULTI_SELECT, choice::structured_capable(headers)),
+        (choice::FORM_SPELLING, choice::structured_capable(headers)),
+        (
+            choice::CHOICE_EN_TO_ZH,
+            choice::meaning_choice_capable(headers),
+        ),
+        (
+            super::super::handwriting::KIND,
+            super::super::handwriting::supported(headers),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(kind, supported)| (!supported).then_some(kind))
+    .collect();
+    PlanFilter {
+        unsupported_types: unsupported,
+        include_mastery: super::super::mastery::capable(headers),
+        include_configured: choice::practice_config_capable(headers),
+        include_follow_along: mixed_follow_along_capable(headers),
+        include_translation: translation::capable(headers),
+    }
 }
 #[utoipa::path(get,path="/api/v1/me/learning-plans/{id}",tag="learning_plans",security(("bearer_auth"=[])),params(("id"=Uuid,Path)),responses((status=200,description="学习计划",body=LearningPlan),(status=400,description="参数无效"),(status=401,description="会话失效"),(status=403,description="需要学生资格"),(status=404,description="资源不存在"),(status=409,description="版本、来源、预览或请求键冲突"),(status=422,description="JSON不符合契约")))]
 pub async fn detail(

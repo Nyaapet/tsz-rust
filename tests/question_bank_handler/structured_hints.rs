@@ -254,3 +254,60 @@ async fn structured_coverage_replaces_the_active_batch_after_a_distractor_is_wit
             .contains("cannot roll back structured practice")
     );
 }
+
+#[sqlx::test]
+async fn withdrawn_multi_options_preserve_single_fallback_and_unaffected_targets(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let list = structured_cricket_list(&pool, &f).await;
+    let list_id: Uuid = serde_json::from_value(list.clone()).unwrap();
+    for (pos, id) in f.entries.iter().enumerate() {
+        sqlx::query("INSERT INTO wordlist_items(wordlist_id,entry_id,position) VALUES($1,$2,$3)")
+            .bind(list_id)
+            .bind(id)
+            .bind(pos as i32 + 1)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let mut body = json!({
+        "task_type":"longterm", "wordlist_ids":[list], "practice_mode":"mastery_v1",
+        "daily_question_count":null, "schedule":null, "question_type":"multi_select_en_to_zh",
+        "choice_policy":"multi_single_v1"
+    });
+    let path = "/api/v1/me/learning-plans";
+    let preview = structured_request(&f, "POST", &format!("{path}/preview"), body.clone()).await;
+    body["idempotency_key"] = json!(Uuid::now_v7());
+    body["name"] = json!("替代题检查");
+    body["accept_partial_choice"] = json!(true);
+    body["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    let plan = structured_request(&f, "POST", path, body).await;
+    let polo: Uuid =
+        sqlx::query_scalar("SELECT id FROM lexicon_next.entries WHERE headword='polo'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    wordlists_support::next::set_archived(&pool, polo, true).await;
+    let page = structured_request(
+        &f,
+        "GET",
+        "/api/v1/me/learning-plans?page=1&state=active",
+        Value::Null,
+    )
+    .await;
+    let card = &page["items"][0];
+    assert_eq!(card["task"]["id"], plan["task"]["id"]);
+    assert_eq!(card["current_cycle"]["available_remaining_count"], 6);
+    assert_eq!(card["current_cycle"]["blocked_count"], 0);
+    assert_eq!(card["today_available_count"], 6);
+    let featured =
+        structured_request(&f, "GET", "/api/v1/me/learning-plans/featured", Value::Null).await;
+    assert_eq!(featured["plan"]["can_start"], true);
+    let run = structured_request(
+        &f,
+        "POST",
+        &format!("{path}/{}/runs", plan["task"]["id"].as_str().unwrap()),
+        learning_tasks_support::start_body(None),
+    )
+    .await;
+    assert_eq!(run["state"], "active");
+}

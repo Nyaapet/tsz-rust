@@ -189,7 +189,7 @@ mod batch;
 
 pub async fn detail(pool: &PgPool, auth: &AuthUser, id: Uuid) -> Result<LearningPlan, AppError> {
     let lists = task_lists(pool, auth, id).await?;
-    batch::load(pool, auth, &lists, &[id])
+    batch::load(pool, auth, &lists, &[id], batch::View::Full)
         .await?
         .pop()
         .ok_or_else(|| AppError::not_found("任务不存在"))
@@ -481,14 +481,76 @@ async fn plan_view(
     })
 }
 
+pub struct PlanFilter {
+    pub unsupported_types: Vec<&'static str>,
+    pub include_mastery: bool,
+    pub include_configured: bool,
+    pub include_follow_along: bool,
+    pub include_translation: bool,
+}
+
+async fn page_rows(
+    tx: &mut Tx<'_>,
+    auth: &AuthUser,
+    state: LearningTaskState,
+    p: u32,
+    s: u32,
+    filter: &PlanFilter,
+) -> Result<Vec<(Uuid, Vec<Uuid>)>, AppError> {
+    sqlx::query_as(
+        "SELECT id,wordlist_ids FROM learning_tasks
+         WHERE user_id=$1 AND state=$2 AND private_practice.readable(user_id,wordlist_ids)
+            AND question_type <> ALL($3::text[]) AND ($4 OR generation_policy<>'mastery_v1')
+            AND ($5 OR choice_policy IS DISTINCT FROM 'mixed_tiered_v1')
+            AND ($6 OR follow_along_mode IS NULL) AND ($7 OR translation_mode IS NULL)
+         ORDER BY created_at DESC,id DESC LIMIT $8 OFFSET $9",
+    )
+    .bind(auth.subject)
+    .bind(state)
+    .bind(&filter.unsupported_types)
+    .bind(filter.include_mastery)
+    .bind(filter.include_configured)
+    .bind(filter.include_follow_along)
+    .bind(filter.include_translation)
+    .bind(i64::from(s))
+    .bind(i64::from(p - 1) * i64::from(s))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::internal)
+}
+
+pub(super) async fn featured(
+    pool: &PgPool,
+    auth: &AuthUser,
+    filter: PlanFilter,
+) -> Result<Option<LearningPlan>, AppError> {
+    let mut tx = begin_plan_read(pool, auth, &[]).await?;
+    let rows = page_rows(&mut tx, auth, LearningTaskState::Active, 1, 20, &filter).await?;
+    tx.commit().await.map_err(AppError::internal)?;
+    // Only adjacent plans can be batched without changing the home page's priority.
+    let mut first = None;
+    for group in rows.chunk_by(|a, b| a.1 == b.1) {
+        let ids: Vec<_> = group.iter().map(|row| row.0).collect();
+        let plans = match batch::load(pool, auth, &group[0].1, &ids, batch::View::Featured).await {
+            Ok(plans) => plans,
+            Err(error) if error.status_code() == axum::http::StatusCode::NOT_FOUND => continue,
+            Err(error) => return Err(error),
+        };
+        for plan in plans {
+            if plan.can_start {
+                return Ok(Some(plan));
+            }
+            first.get_or_insert(plan);
+        }
+    }
+    Ok(first)
+}
+
 pub async fn list(
     pool: &PgPool,
     auth: &AuthUser,
     query: LearningPageQuery,
-    unsupported_types: &[&str],
-    include_mastery: bool,
-    include_configured: bool,
-    (include_follow_along, include_translation): (bool, bool),
+    filter: PlanFilter,
 ) -> Result<LearningPlanPage, AppError> {
     let (p, s) = page(&query)?;
     let started = Instant::now();
@@ -503,34 +565,15 @@ pub async fn list(
     )
     .bind(auth.subject)
     .bind(state)
-    .bind(unsupported_types)
-    .bind(include_mastery)
-    .bind(include_configured)
-    .bind(include_follow_along)
-    .bind(include_translation)
+    .bind(&filter.unsupported_types)
+    .bind(filter.include_mastery)
+    .bind(filter.include_configured)
+    .bind(filter.include_follow_along)
+    .bind(filter.include_translation)
     .fetch_one(&mut *tx)
     .await
     .map_err(AppError::internal)?;
-    let page_rows: Vec<(Uuid, Vec<Uuid>)> = sqlx::query_as(
-        "SELECT id,wordlist_ids FROM learning_tasks
-         WHERE user_id=$1 AND state=$2 AND private_practice.readable(user_id,wordlist_ids)
-            AND question_type <> ALL($3::text[]) AND ($4 OR generation_policy<>'mastery_v1')
-            AND ($5 OR choice_policy IS DISTINCT FROM 'mixed_tiered_v1')
-            AND ($6 OR follow_along_mode IS NULL) AND ($7 OR translation_mode IS NULL)
-         ORDER BY created_at DESC,id DESC LIMIT $8 OFFSET $9",
-    )
-    .bind(auth.subject)
-    .bind(state)
-    .bind(unsupported_types)
-    .bind(include_mastery)
-    .bind(include_configured)
-    .bind(include_follow_along)
-    .bind(include_translation)
-    .bind(i64::from(s))
-    .bind(i64::from(p - 1) * i64::from(s))
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(AppError::internal)?;
+    let page_rows = page_rows(&mut tx, auth, state, p, s, &filter).await?;
     tx.commit().await.map_err(AppError::internal)?;
     let pagination_ms = started.elapsed().as_millis() as u64;
     // A private practice grant changes the transaction-local publication view.
@@ -541,7 +584,7 @@ pub async fn list(
     }
     let mut loaded = HashMap::new();
     for (lists, ids) in &groups {
-        match batch::load(pool, auth, lists, ids).await {
+        match batch::load(pool, auth, lists, ids, batch::View::Full).await {
             Ok(plans) => loaded.extend(plans.into_iter().map(|plan| (plan.task.id, plan))),
             // A grant may expire or be revoked after pagination.
             Err(error) if error.status_code() == axum::http::StatusCode::NOT_FOUND => {}

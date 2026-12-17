@@ -63,6 +63,30 @@ pub struct Candidate {
     pub prompt: LearningPrompt,
     pub answer: AnswerSnapshot,
 }
+/// A replacement must preserve the word, part of speech, sense and original
+/// wordlist membership. The same word can occur in several source lists.
+pub(crate) type LearningTarget = (Uuid, Uuid, Uuid, Uuid);
+
+impl Candidate {
+    pub(crate) fn target(&self) -> Option<LearningTarget> {
+        Some((
+            self.entry_id?,
+            self.pos_id?,
+            self.sense_id?,
+            self.source_membership_id,
+        ))
+    }
+}
+
+impl CandidatePool {
+    pub(crate) fn restrict_targets(&mut self, targets: Option<&HashSet<LearningTarget>>) {
+        if let Some(targets) = targets {
+            self.candidates
+                .retain(|c| c.target().is_some_and(|key| targets.contains(&key)));
+        }
+    }
+}
+
 pub struct LearningSource {
     pub wordlist_id: Uuid,
     pub revision: i64,

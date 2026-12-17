@@ -100,6 +100,7 @@ pub(crate) async fn scan(
             prepare: false,
             strict_private: true,
         },
+        None,
     )
     .await?;
     let mut result = ReviewScan {
