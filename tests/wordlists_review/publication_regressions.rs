@@ -171,6 +171,25 @@ async fn rejected_and_withdrawn_publications_require_fresh_manual_review(pool: P
     ok(&f.decision(f.admins[0], &first.1, false).await);
     let rejected = f.assert_state(&pool, "rejected", 3, 1, 1).await;
     assert_eq!(rejected["requests"][0]["reason"], "请补充说明");
+    let notices: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT kind,reason FROM user_notifications WHERE wordlist_id=$1")
+            .bind(f.id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        notices,
+        vec![("wordlist_rejected".into(), Some("请补充说明".into()))]
+    );
+    conflict(&f.decision(f.admins[0], &first.1, false).await);
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM user_notifications WHERE wordlist_id=$1")
+            .bind(f.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(count, 1);
+
     f.edit(3, "修改后重提").await;
     let second_key = Uuid::now_v7();
     let second = f.submit(4, second_key, "/publish").await;
