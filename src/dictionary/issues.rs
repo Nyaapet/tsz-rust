@@ -187,12 +187,8 @@ pub async fn update(
         let publication_id = input.publication_id.ok_or_else(|| {
             AppError::bad_request(ErrorCode::InvalidQuery, "解决时需要当前发布版本")
         })?;
-        let visible: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM lexicon_next.dictionary_publications p WHERE p.publication_id=$1 AND \
-             ($2::uuid IS NULL OR p.entry_id=$2) AND ($3::text IS NULL OR \
-             lexicon_next.headword_key(p.snapshot#>>'{draft,headword}')=lexicon_next.headword_key($3) OR EXISTS \
-             (SELECT FROM learning_source.next_surfaces s WHERE s.publication_id=p.publication_id AND s.surface=lexicon_next.headword_key($3))))")
-            .bind(publication_id).bind(entry_id).bind(term).fetch_one(&mut *tx).await.map_err(AppError::internal)?;
+        let visible =
+            super::service::can_resolve(&mut tx, publication_id, entry_id, term.as_deref()).await?;
         if !visible {
             return Err(AppError::bad_request(
                 ErrorCode::InvalidQuery,

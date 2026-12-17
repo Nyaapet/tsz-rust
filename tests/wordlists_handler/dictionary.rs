@@ -1158,3 +1158,110 @@ async fn append_frozen(pool: &PgPool, id: Uuid, raw: &Value) {
         SELECT DISTINCT $1,a.id,d.resource_id FROM docs d CROSS JOIN LATERAL (SELECT v FROM jsonb_path_query(d.doc,'$.**.audio_asset_id') v UNION SELECT v FROM jsonb_path_query(d.doc,'$.**.audio_assets[*].id') v) assets JOIN lexicon.audio_assets a ON a.id::text=assets.v#>>'{}'").bind(pub_id).bind(id).bind(raw).execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();
 }
+
+#[sqlx::test]
+async fn feedback_resolution_uses_lookup_alias_without_learning_surfaces(pool: PgPool) {
+    let (state, auth) = setup_bound(&pool).await;
+    let actor = admin(&pool).await;
+    let path = "/api/v1/admin/lexicon-next/lookup-issues";
+    let (status, _) = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/dictionary/feedback",
+        json!({"category":"missing_word","term":"colour","idempotency_key":Uuid::new_v4()}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let (_, page) = admin_call(&state, actor, "GET", path, Value::Null).await;
+    let target = format!("{path}/{}", page["items"][0]["id"].as_str().unwrap());
+    let entry = wordlists_support::next::published_entry_with_alias(
+        &pool,
+        "color",
+        &["颜色"],
+        Some("colour"),
+    )
+    .await;
+    let publication: Uuid = sqlx::query_scalar(
+        "SELECT publication_id FROM lexicon_next.dictionary_publications WHERE entry_id=$1",
+    )
+    .bind(entry)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM learning_source.next_surfaces WHERE publication_id=$1")
+        .bind(publication)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status,result)=admin_call(&state,actor,"PATCH",&target,json!({"expected_revision":1,"status":"resolved","reason":"确认地区拼写","publication_id":publication})).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+}
+
+#[sqlx::test]
+async fn feedback_requires_a_visible_target_for_content_reports(pool: PgPool) {
+    let (state, auth) = setup_bound(&pool).await;
+    let entry = full_entry(&pool, "book").await;
+    let publication: Uuid = sqlx::query_scalar(
+        "SELECT publication_id FROM lexicon_next.dictionary_publications WHERE entry_id=$1",
+    )
+    .bind(entry)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for category in ["audio", "example", "definition", "missing_sense"] {
+        let (status,body)=call(&state,&auth,"POST","/api/v1/dictionary/feedback",json!({"category":category,"entry_id":entry,"publication_id":publication,"idempotency_key":Uuid::new_v4()})).await;
+        assert_eq!(
+            status,
+            if category == "missing_sense" {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::BAD_REQUEST
+            },
+            "{category}: {body}"
+        );
+    }
+}
+#[sqlx::test]
+async fn feedback_cleans_punctuation_without_losing_abbreviations(pool: PgPool) {
+    let (state, auth) = setup_bound(&pool).await;
+    for term in ["“notebook”", "notebook,", "U.S.A."] {
+        let (status, body) = call(
+            &state,
+            &auth,
+            "POST",
+            "/api/v1/dictionary/feedback",
+            json!({"category":"missing_word","term":term,"idempotency_key":Uuid::new_v4()}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{term}: {body}");
+    }
+    let terms: Vec<String> = sqlx::query_scalar(
+        "SELECT term FROM lexicon_next.lookup_issues ORDER BY term COLLATE \"C\"",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(terms, ["U.S.A.", "notebook"]);
+}
+
+#[sqlx::test]
+async fn prefix_suggestions_explain_an_inflected_or_regional_spelling(pool: PgPool) {
+    let (state, auth) = setup_bound(&pool).await;
+    wordlists_support::next::published_entry_with_alias(&pool, "color", &["颜色"], Some("colour"))
+        .await;
+    let (status, result) = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/dictionary/lookup",
+        json!({"q":"colou"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        result["suggestions"][0]["candidate"]["matches"][0]["surface"],
+        "colour"
+    );
+    assert_eq!(result["exact_groups"], json!([]));
+}

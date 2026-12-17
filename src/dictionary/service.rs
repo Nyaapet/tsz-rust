@@ -40,8 +40,12 @@ pub async fn feedback(
             .term
             .as_deref()
             .ok_or_else(|| AppError::bad_request(ErrorCode::InvalidQuery, "term required"))?;
-        let normalized = crate::lexicon::normalization::NormalizedHeadword::parse(value)
+        let original = normalize_headword(value)
             .map_err(|_| AppError::bad_request(ErrorCode::InvalidQuery, "invalid term"))?;
+        let normalized = crate::lexicon::normalization::NormalizedHeadword::parse(
+            strip_lookup_punctuation(&original.display),
+        )
+        .map_err(|_| AppError::bad_request(ErrorCode::InvalidQuery, "invalid term"))?;
         if normalized.display.chars().count() > 100 {
             return Err(AppError::bad_request(
                 ErrorCode::InvalidQuery,
@@ -66,7 +70,7 @@ pub async fn feedback(
         if request.term.is_some()
             || request.entry_id.is_none()
             || request.publication_id.is_none()
-            || (category == "missing_sense" && request.target_id.is_some())
+            || (category == "missing_sense") != request.target_id.is_none()
         {
             return Err(AppError::bad_request(
                 ErrorCode::InvalidQuery,
@@ -292,6 +296,14 @@ pub async fn lookup(pool: &PgPool, request: LookupRequest) -> Result<LookupRespo
     let labels = reading::reading_labels(&mut tx).await?;
     let mut candidates = std::collections::HashMap::new();
     for publication in locked_publications(&mut tx, &ids).await? {
+        let prefix = prefix_ids.contains(&publication.id);
+        let matches_surface = |surface: &str| {
+            if prefix {
+                surface.starts_with(&key)
+            } else {
+                surface == key
+            }
+        };
         let legacy_forms = publication.snapshot.draft.forms.clone();
         let doc = assessment_document::project(
             publication.id,
@@ -320,7 +332,7 @@ pub async fn lookup(pool: &PgPool, request: LookupRequest) -> Result<LookupRespo
             matches: vec![],
             senses: vec![],
         };
-        if headword_key == key {
+        if matches_surface(&headword_key) {
             candidate.matches.push(LookupMatch {
                 kind: LookupMatchKind::Headword,
                 surface: candidate.headword.clone(),
@@ -354,7 +366,7 @@ pub async fn lookup(pool: &PgPool, request: LookupRequest) -> Result<LookupRespo
                     let surface_key = normalize_headword(&variant.spelling)
                         .map_err(AppError::internal)?
                         .key;
-                    if surface_key == key {
+                    if matches_surface(&surface_key) {
                         candidate.matches.push(LookupMatch {
                             kind: if form.form_type == "base" {
                                 LookupMatchKind::Regional
@@ -374,11 +386,11 @@ pub async fn lookup(pool: &PgPool, request: LookupRequest) -> Result<LookupRespo
         }
         if candidate.matches.is_empty() {
             for form in legacy_forms {
-                if normalize_headword(&form.text)
-                    .map_err(AppError::internal)?
-                    .key
-                    == key
-                {
+                if matches_surface(
+                    &normalize_headword(&form.text)
+                        .map_err(AppError::internal)?
+                        .key,
+                ) {
                     candidate.matches.push(LookupMatch {
                         kind: LookupMatchKind::Inflection,
                         surface: form.text,
@@ -479,10 +491,20 @@ pub async fn lookup(pool: &PgPool, request: LookupRequest) -> Result<LookupRespo
 }
 
 fn strip_lookup_punctuation(input: &str) -> &str {
-    let mut result = input
-        .trim()
-        .trim_end_matches(['.', ',', '!', '?', ':', ';'])
-        .trim();
+    fn trim_end(input: &str) -> &str {
+        let word = input.trim_end_matches([',', '!', '?', ':', ';']).trim_end();
+        // Preserve a final dot in initialisms such as U.S.A.
+        if let Some(stem) = word.strip_suffix('.')
+            && stem.contains('.')
+            && stem
+                .split('.')
+                .all(|part| part.len() == 1 && part.as_bytes()[0].is_ascii_alphabetic())
+        {
+            return word;
+        }
+        word.trim_end_matches('.').trim_end()
+    }
+    let mut result = trim_end(input.trim());
     for (opening, closing) in [
         ("\"", "\""),
         ("'", "'"),
@@ -499,7 +521,33 @@ fn strip_lookup_punctuation(input: &str) -> &str {
             break;
         }
     }
-    result.trim()
+    trim_end(result.trim())
+}
+
+pub(super) async fn can_resolve(
+    tx: &mut Transaction<'_, Postgres>,
+    publication_id: Uuid,
+    expected_entry: Option<Uuid>,
+    term: Option<&str>,
+) -> Result<bool, AppError> {
+    let candidates = if let Some(term) = term {
+        let normalized = normalize_headword(term).map_err(AppError::internal)?;
+        let mut exact = lookup_ids(tx, &normalized.key, 0, 0, 0).await?;
+        let stripped = strip_lookup_punctuation(&normalized.display);
+        if exact.is_empty() && !stripped.is_empty() && stripped != normalized.display {
+            let key = normalize_headword(stripped)
+                .map_err(AppError::internal)?
+                .key;
+            exact = lookup_ids(tx, &key, 0, 0, 0).await?;
+        }
+        exact
+    } else {
+        expected_entry.into_iter().collect()
+    };
+    // Recheck the exact publication after matching, not just the stable entry ID.
+    sqlx::query_scalar("SELECT EXISTS(SELECT FROM lexicon_next.dictionary_publications WHERE publication_id=$1 AND entry_id=ANY($2))")
+        .bind(publication_id).bind(&candidates)
+        .fetch_one(&mut **tx).await.map_err(AppError::internal)
 }
 
 async fn lookup_ids(
