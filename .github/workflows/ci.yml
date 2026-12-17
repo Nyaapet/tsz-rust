@@ -100,7 +100,7 @@ jobs:
 
   quality:
     if: ${{ always() && github.event_name != 'schedule' }}
-    needs: [dependency-audit, quality-checks]
+    needs: [dependency-audit, quality-checks, tooling]
     name: Quality
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -109,9 +109,11 @@ jobs:
         env:
           AUDIT_RESULT: ${{ needs['dependency-audit'].result }}
           CHECKS_RESULT: ${{ needs['quality-checks'].result }}
+          TOOLING_RESULT: ${{ needs.tooling.result }}
         run: |
           test "$AUDIT_RESULT" = "success"
           test "$CHECKS_RESULT" = "success"
+          test "$TOOLING_RESULT" = "success"
 
   quality-checks:
     needs: [change-scope]
@@ -140,7 +142,7 @@ jobs:
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # tag: stable
         with:
           toolchain: ${{ steps.rust.outputs.version }}
-          components: rustfmt, clippy
+          components: clippy
 
       - name: Resolve CI cache fingerprint
         id: ci-fingerprint
@@ -157,7 +159,10 @@ jobs:
           key: ${{ steps.ci-fingerprint.outputs.cache_key }}
           env-vars: CARGO SQLX_OFFLINE
           cache-bin: false
-          cache-targets: false
+          prefix-key: v2-clippy-dependencies
+          cache-targets: true
+          cache-workspace-crates: false
+          cache-all-crates: false
           cache-on-failure: false
           save-if: >-
             ${{ github.event_name == 'push' &&
@@ -174,6 +179,31 @@ jobs:
         run: >-
           python3 ops/ci_metrics.py run --name cargo-fetch --
           python3 ops/ci_cargo_fetch.py
+
+      - name: Run Clippy
+        if: needs.change-scope.outputs.docs_only != 'true'
+        run: >-
+          python3 ops/ci_metrics.py run --name clippy --
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+
+  # Give format, CI and deployment regressions their own early result while
+  # Rust compiles. Quality still requires this job on every non-scheduled run.
+  tooling:
+    name: Format and CI tooling
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install pinned rustfmt
+        run: |
+          version="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          test -n "$version"
+          rustup toolchain install "$version" --profile minimal --component rustfmt --no-self-update
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -263,11 +293,61 @@ jobs:
       - name: Test deploy skill artifact contract
         run: python3 -m unittest ops/test_deploy_skill.py ops/test_deployment_auth_smoke.py
 
-      - name: Run Clippy
-        if: needs.change-scope.outputs.docs_only != 'true'
+  # Runtime jobs can be skipped on main. Keep a single trusted cache producer
+  # independent of PR proof, running in parallel with the release build.
+  test-dependencies:
+    name: Warm test dependencies
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.repository_id == '1330509180'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    continue-on-error: true
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Resolve pinned Rust version
+        id: rust
+        run: |
+          version="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          test -n "$version" || { echo "rust-toolchain.toml 里读不到 channel"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # tag: stable
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+
+      - name: Resolve CI cache fingerprint
+        id: ci-fingerprint
         run: >-
-          python3 ops/ci_metrics.py run --name clippy --
-          cargo clippy --locked --all-targets --all-features -- -D warnings
+          python3 ops/ci_fingerprint.py
+          --profile test --features all --sqlx-offline true
+          --github-output "$GITHUB_OUTPUT"
+
+      - name: Restore Cargo cache
+        id: cargo-cache
+        continue-on-error: true
+        uses: Swatinem/rust-cache@63fed3e2fecf6f7b51dc6f043341b79ef82a9ae7 # v2.9.2
+        with:
+          prefix-key: v2-test-dependencies
+          shared-key: ${{ steps.ci-fingerprint.outputs.cache_key }}
+          env-vars: CARGO SQLX_OFFLINE
+          cache-bin: false
+          cache-targets: true
+          cache-workspace-crates: false
+          cache-all-crates: false
+          cache-on-failure: false
+          save-if: true
+
+      - name: Compile test dependencies on cache miss
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        run: |
+          python3 ops/ci_cargo_fetch.py
+          cargo test --locked --all-features --lib --no-run
 
   unit-doc:
     needs: [change-scope, pr-test-reuse]
@@ -294,6 +374,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
+          --tmpfs /var/lib/postgresql/data:rw,size=2g
           --health-cmd "pg_isready -U postgres -d tsz_rust"
           --health-interval 5s
           --health-timeout 5s
@@ -339,19 +420,15 @@ jobs:
         continue-on-error: true
         uses: Swatinem/rust-cache@63fed3e2fecf6f7b51dc6f043341b79ef82a9ae7 # v2.9.2
         with:
-          key: ${{ steps.ci-fingerprint.outputs.cache_key }}
+          prefix-key: v2-test-dependencies
+          shared-key: ${{ steps.ci-fingerprint.outputs.cache_key }}
           env-vars: CARGO SQLX_OFFLINE
           cache-bin: false
-          # Pilot: compiled dependencies only, never workspace crates or results.
-          prefix-key: v1-unit-dependencies
           cache-targets: true
           cache-workspace-crates: false
           cache-all-crates: false
           cache-on-failure: false
-          save-if: >-
-            ${{ github.event_name == 'push' &&
-                github.ref == 'refs/heads/main' &&
-                github.repository_id == '1330509180' }}
+          save-if: false
 
       - name: Record Cargo cache result
         run: >-
@@ -373,6 +450,26 @@ jobs:
         run: >-
           python3 ops/ci_metrics.py run --name doc-tests --
           cargo test --locked --all-features --doc
+
+  # Surface the first tier as soon as both results are available. The complete
+  # integration audit and the reusable PR proof belong to ci-summary below.
+  pr-feedback:
+    name: PR feedback (quality and unit tests)
+    needs: [change-scope, quality, unit-doc]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'pull_request' &&
+          needs.change-scope.result == 'success' &&
+          needs.change-scope.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Check early results
+        env:
+          QUALITY_RESULT: ${{ needs.quality.result }}
+          UNIT_DOC_RESULT: ${{ needs['unit-doc'].result }}
+        run: |
+          test "$QUALITY_RESULT" = success
+          test "$UNIT_DOC_RESULT" = success
 
   integration:
     needs: [change-scope, pr-test-reuse]
@@ -402,6 +499,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
+          --tmpfs /var/lib/postgresql/data:rw,size=2g
           --health-cmd "pg_isready -U postgres -d tsz_rust"
           --health-interval 5s
           --health-timeout 5s
@@ -450,7 +548,7 @@ jobs:
         id: ci-fingerprint
         run: >-
           python3 ops/ci_fingerprint.py
-          --profile test-${{ startsWith(matrix.module, 'lexicon-') && 'lexicon' || matrix.module }} --features all --sqlx-offline true
+          --profile test --features all --sqlx-offline true
           --github-output "$GITHUB_OUTPUT"
 
       - name: Restore Cargo cache
@@ -459,15 +557,15 @@ jobs:
         continue-on-error: true
         uses: Swatinem/rust-cache@63fed3e2fecf6f7b51dc6f043341b79ef82a9ae7 # v2.9.2
         with:
-          key: ${{ steps.ci-fingerprint.outputs.cache_key }}
+          prefix-key: v2-test-dependencies
+          shared-key: ${{ steps.ci-fingerprint.outputs.cache_key }}
           env-vars: CARGO SQLX_OFFLINE
           cache-bin: false
-          cache-targets: false
+          cache-targets: true
+          cache-workspace-crates: false
+          cache-all-crates: false
           cache-on-failure: false
-          save-if: >-
-            ${{ github.event_name == 'push' &&
-                github.ref == 'refs/heads/main' &&
-                github.repository_id == '1330509180' }}
+          save-if: false
 
       - name: Record Cargo cache result
         if: needs.change-scope.outputs.docs_only != 'true'
@@ -557,6 +655,17 @@ jobs:
         with:
           name: lexicon-handler-b-phase-measurements
           path: target/ci-shards/lexicon-handler-b-phases.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload business shard phase measurements
+        if: >-
+          needs.change-scope.outputs.docs_only != 'true' &&
+          contains(fromJSON('["lexicon-learning","lexicon-other","lexicon-pagination","platform"]'), matrix.module)
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ matrix.module }}-phase-measurements
+          path: target/ci-shards/${{ matrix.module }}-phases.json
           if-no-files-found: error
           retention-days: 7
 
@@ -792,7 +901,7 @@ jobs:
   ci-timing-summary:
     name: CI timing summary
     if: ${{ always() && github.event_name != 'schedule' }}
-    needs: [ci-summary, release-smoke]
+    needs: [ci-summary, release-smoke, test-dependencies]
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     # Diagnostics have no authority to pass/fail the existing quality gates.

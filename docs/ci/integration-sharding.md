@@ -9,18 +9,15 @@ fail-closed aggregate, so branch protection does not need to change.
 
 - `lexicon-pagination`: the existing 251-entry/2008-candidate pagination case,
   selected by its complete libtest name with `--exact`, plus the complete
-  `wordlists_handler` target without that filter.
-- `lexicon-learning`: all `learning_*` targets plus `question_bank_handler`,
-  without the pagination filter.
+  `wordlists_handler`, `shared_sentences` and `learning_tasks_handler` binaries.
+- `lexicon-learning`: the remaining `learning_*` targets and `question_bank_handler`.
 - `lexicon-handler`: the profiling shard. It keeps every `batch5::` case (the
   maximum-batch audit measures the same execution that contains the case) plus
   every other `lexicon_handler` case at an even index after sorting by name.
 - `lexicon-handler-b`: the remaining `lexicon_handler` cases. The two shards skip
   each other's complete case names, so a name that is a substring of a case the
   other shard must run fails closed instead of silently dropping coverage.
-- `lexicon-other`: every other target in the original lexicon module, including
-  `shared_sentences`, excluding `lexicon_handler`, `learning_*`, `wordlists_handler`
-  and `question_bank_handler`.
+- `lexicon-other`: the remaining targets in the original lexicon module.
 - `admin`, `identity`: their original complete target sets.
 - `platform`: its original target set. Question-bank coverage remains in the
   learning shard. Every shard uses the same locked/all-features compilation and
@@ -35,13 +32,18 @@ compilation. Cumulative case timings include overlapping waits and are not CPU
 measurements; elapsed-time gains must be measured on complete CI attempts.
 Each matrix job has its own PostgreSQL and Redis containers. No test result,
 database, publication, token or credential is cached or shared between jobs.
-There are four additional jobs compared with the original four modules, so reduced elapsed time may cost more aggregate
-runner minutes; compiler and cache changes are outside this optimization.
+The trusted main push warms one dependency cache for unit and integration tests,
+even when a PR proof lets main reuse the completed test run. The consumers restore
+it read-only. The cache key includes the toolchain, build configuration, feature
+set, lockfile and SQLx metadata. Each runner builds its own workspace and patched
+SQLx crates. Local profiling uses a separate target directory per run.
 
 ## Execution audit
 
 `ci_test_shards.py build` compiles the selected targets using Cargo's existing
 locked/all-features test configuration and records the real executable paths.
+The same Cargo invocation must emit exactly one non-test `ci-identity-template`
+binary for a profiled shard. Its path comes from Cargo's compiler-artifact output.
 `run` discovers complete and ignored case inventories with libtest `--list`,
 runs the same binaries, and checks actual result names against the selected
 inventory. Expected ignored cases are retained; unexpectedly ignored cases,
@@ -112,15 +114,19 @@ including concurrent cases, and must not be interpreted as job wall time.
 `db_create` is already inside `db_setup`; `body` and connection lifecycle are
 already inside `test_callback`, so parent/child spans must not be added together.
 
-## Identity template pilot
+## Template selection
 
 The identity job creates a unique, job-owned template from an empty database and
 applies every current migration. The template is sealed with
 `ALLOW_CONNECTIONS false` after closing its last connection; nothing is cached
-between runs. Only the 65 exact business case paths in
-`ops/ci_template_cases.json` clone it. All other SQLx cases, including migration
-specialists, retain their original fresh-database path. New cases default to
-fresh; absent/renamed whitelist entries fail the execution audit.
+between runs. Identity uses both the original 65 exact case paths in
+`ops/ci_template_cases.json` and the additional reviewed business targets in
+`BUSINESS_TARGETS` in `ops/ci_identity_profile.py`. The learning, pagination,
+other lexicon and platform shards use the same target policy. New targets
+default to a fresh database. Within approved targets, only tests with an
+automatic migrator can use a clone. List migration, downgrade and other cases
+that need the original fresh path in `ops/ci_fresh_cases.json` using the exact
+`target::module::case` path. A stale entry fails the audit.
 
 The disposable PostgreSQL testing copy changes only CREATE DATABASE for these
 cases, using PostgreSQL 16's default WAL_LOG strategy. Each case retains its own
@@ -141,15 +147,11 @@ and the template baseline unchanged. Separate corrupted-ledger probes must be
 rejected for dirty state and checksum mismatch. Cleanup drops only successfully
 created, invocation-owned databases, without terminating unrelated sessions.
 
-Every whitelist case must produce exactly one clone-use marker and pass; no
-other case may produce one. Full-shard discovery/execution auditing remains in
-place. Measurements include one-time bootstrap/verification overhead and actual
-clone/fresh counts, as well as the original phase timings. Compare both execution
-and compile/whole-job time against successful run 38225091081; do not treat
-cumulative concurrent phase savings as wall-time savings. The lexicon shards now
-use the same template route without a per-case whitelist: the template is built
-and verified by the identical migrator, so cloning is equivalent to a fresh
-database plus full migration, and the audit requires one clone per executed case.
+Every eligible case must produce exactly one clone-use marker and pass. Every
+marker is checked against its job's template. Mixed shards report pure and ignored
+cases without SQLx events separately. Every shard still verifies all libtest
+results, including ignored status. Only the two dedicated handler shards require
+a clone for every executed case.
 
 ## Admin lifecycle and selective templates
 
@@ -229,7 +231,8 @@ allowlist retain all required matrix check names but mark runtime steps as not
 applicable. Their service images are empty, so they start no test containers.
 The aggregate still requires successful change classification and quality/audit
 results. Main, manual runs, unknown changes and any mixed runtime/configuration
-change retain the full seven-shard inventory and exactly-once execution audit.
+change retain the full eight-shard inventory and exactly-once execution audit,
+subject to the existing same-tree PR proof for main pushes.
 
 See [the optimization plan and verification record](optimization-plan.md) for
 measured results, the unit/doc dependency-cache pilot and the nextest evaluation.

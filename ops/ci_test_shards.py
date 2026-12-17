@@ -14,9 +14,8 @@ from ci_test_modules import ClassificationError, cargo_command, classify_targets
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGINATION = "component_target_search_pages_past_the_old_200_entry_cap_and_targets_a_late_entry"
-# Keep pagination with wordlists; schedule the related question-bank target
-# with learning, which has spare capacity after the router preparation fix.
-PAGINATION_COMPANIONS = {"wordlists_handler"}
+# Move whole binaries off the two long-tail shards. Only lexicon_handler is filtered.
+PAGINATION_COMPANIONS = {"wordlists_handler", "shared_sentences", "learning_tasks_handler"}
 LEARNING_COMPANIONS = {"question_bank_handler"}
 HANDLER_SHARD, HANDLER_TAIL_SHARD = "lexicon-handler", "lexicon-handler-b"
 # Split the handler executable across two runners by alternating sorted names;
@@ -45,7 +44,8 @@ def targets_for(shard, grouped):
     if shard == "lexicon-pagination":
         return ("lexicon_handler",) + tuple(target for target in targets if target in PAGINATION_COMPANIONS)
     if shard == "lexicon-learning":
-        return tuple(target for target in targets if target.startswith("learning_") or target in LEARNING_COMPANIONS)
+        return tuple(target for target in targets if target not in PAGINATION_COMPANIONS
+                     and (target.startswith("learning_") or target in LEARNING_COMPANIONS))
     if shard in (HANDLER_SHARD, HANDLER_TAIL_SHARD):
         return ("lexicon_handler",)
     if shard == "lexicon-other":
@@ -115,18 +115,35 @@ def validate_results(target, selected, ignored, results):
             raise ClassificationError(f"unexpected result for {target}::{item['name']}")
 
 
-def build(shard, grouped, directory):
+def build(shard, grouped, directory, *, helper=None):
     targets = targets_for(shard, grouped)
     command = cargo_command(SHARD_MODULES[shard], {SHARD_MODULES[shard]: targets})
     command += ["--no-run", "--message-format=json"]
-    output = subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True).stdout
+    build_result = subprocess.run(command, stdout=subprocess.PIPE, text=True)
     executables = {}
-    for line in output.splitlines():
+    helpers = []
+    for line in build_result.stdout.splitlines():
         item = json.loads(line)
-        if item.get("reason") == "compiler-artifact" and item.get("executable") and item["target"]["name"] in targets:
-            executables[item["target"]["name"]] = item["executable"]
+        if item.get("reason") == "compiler-message":
+            print(item["message"]["rendered"], file=sys.stderr, end="")
+        if item.get("reason") != "compiler-artifact" or not item.get("executable"):
+            continue
+        target = item["target"]
+        name = target["name"]
+        if target["kind"] == ["test"] and name in targets:
+            if name in executables:
+                raise ClassificationError(f"duplicate integration executable: {name}")
+            executables[name] = item["executable"]
+        # Cargo builds the package binaries alongside its integration targets.
+        if name == "ci-identity-template" and target["kind"] == ["bin"] and not item["profile"]["test"]:
+            helpers.append(item["executable"])
+    build_result.check_returncode()
     if set(executables) != set(targets):
         raise ClassificationError("compiled target inventory differs from shard")
+    if helper is not None:
+        if len(helpers) != 1:
+            raise ClassificationError("template helper executable inventory differs")
+        helper.write_text(json.dumps(helpers[0]))
     directory.mkdir(parents=True, exist_ok=True)
     (directory / f"{shard}-executables.json").write_text(json.dumps(executables))
 
@@ -224,10 +241,11 @@ def main():
     parser.add_argument("shard_or_directory")
     parser.add_argument("--executables", type=Path, default=ROOT / "target/ci-shards")
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--template-executable", type=Path)
     args = parser.parse_args()
     grouped = classify_targets(discover_targets(ROOT))
     if args.action == "build":
-        build(args.shard_or_directory, grouped, args.executables)
+        build(args.shard_or_directory, grouped, args.executables, helper=args.template_executable)
     elif args.action == "run":
         run(args.shard_or_directory, grouped, args.executables, args.report or ROOT / f"target/ci-shards/{args.shard_or_directory}.json")
     else:

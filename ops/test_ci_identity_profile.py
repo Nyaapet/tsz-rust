@@ -180,6 +180,54 @@ class IdentityProfileTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 audit_target_template_uses(changed, {"identity_test"}, "owned")
 
+    def test_business_templates_preserve_migration_cases_in_mixed_binaries(self):
+        from ci_identity_profile import shard_template_scope
+        root = Path(__file__).resolve().parents[1]
+        for shard, target, fresh in (
+            ("identity", "teacher_certification_handler", "classes::campus_migration_preserves_disabled_names_and_members"),
+            ("lexicon-other", "lexicon_next", "publications::publication_migration_round_trip_preserves_existing_drafts"),
+            ("lexicon-learning", "question_bank_handler", "legacy_platform_learning_facts_survive_migration_roundtrip"),
+            ("platform", "speech_generated", "generation_migration_can_be_reverted_without_deleting_assets"),
+        ):
+            targets, exclusions = shard_template_scope(root, shard)
+            self.assertIn(target, targets)
+            self.assertIn(f"{target}::{fresh}", exclusions)
+            self.assertFalse(any(t.endswith("_schema") for t in targets))
+
+    def test_fresh_case_list_rejects_duplicates_and_unassigned_targets(self):
+        from ci_identity_profile import shard_template_scope
+        root = Path(__file__).resolve().parents[1]
+        case = "lexicon_next::workspace_migration_round_trip_preserves_language_content"
+        for entries in ([], [case, case], ["missing_binary::case"], ["lexicon_next"]):
+            with self.subTest(entries=entries), mock.patch.object(Path, "read_text", return_value=json.dumps(entries)):
+                with self.assertRaises(ValueError):
+                    shard_template_scope(root, "lexicon-other")
+
+    def test_mixed_shard_distinguishes_untimed_cases_from_missing_sqlx_phases(self):
+        report = self.fixture()
+        report["timings"] = [t for t in report["timings"] if t["test"] != "pure::unit"]
+        self.assertEqual(summarize(report, mixed=True)["without_sqlx_phases"],
+                         [{"target": "pure", "name": "unit"}])
+        with self.assertRaises(ValueError):
+            summarize(report)
+        report["timings"].pop()
+        with self.assertRaises(ValueError):
+            summarize(report, mixed=True)
+
+    def test_mixed_template_audit_counts_only_eligible_migrations(self):
+        report = self.fixture()
+        case = "identity_test::case"
+        report["executed"].append({"target": "identity_test", "name": "fresh", "status": "ok"})
+        report["timings"].extend([{**row, "test": "identity_test::fresh"}
+                                  for row in report["timings"] if row["test"] == case])
+        report["template_uses"] = [{"test": case, "template": "own"}]
+        def verify():
+            return audit_target_template_uses(report, ["identity_test"], "own", fresh=["identity_test::fresh"])
+        self.assertEqual(verify()["cloned_cases"], 1)
+        report["template_uses"].append({"test": "identity_test::fresh", "template": "own"})
+        with self.assertRaises(ValueError):
+            verify()
+
     def test_unit_timing_uses_the_selected_module(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
