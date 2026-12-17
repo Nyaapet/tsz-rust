@@ -224,6 +224,9 @@ class IdentityProfileTests(unittest.TestCase):
         def verify():
             return audit_target_template_uses(report, ["identity_test"], "own", fresh=["identity_test::fresh"])
         self.assertEqual(verify()["cloned_cases"], 1)
+        with mock.patch.dict(report, timings=[t for t in report["timings"] if t["test"] != "identity_test::fresh"]):
+            with self.assertRaises(ValueError):
+                verify()
         report["template_uses"].append({"test": "identity_test::fresh", "template": "own"})
         with self.assertRaises(ValueError):
             verify()

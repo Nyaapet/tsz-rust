@@ -486,7 +486,7 @@ def audit_target_template_uses(report, targets, template, *, fresh=(), cases=())
     migrated = {row["test"] for row in report["timings"] if row["phase"] == "migration"}
     if not migrated <= sqlx_cases or any(executed.get(case) != "ok" for case in sqlx_cases):
         raise ValueError("template route has an absent or unsuccessful database case")
-    if not sqlx_cases or not set(fresh) <= executed.keys() or set(cases).intersection(fresh):
+    if not sqlx_cases or not set(fresh) <= sqlx_cases or set(cases).intersection(fresh):
         raise ValueError("missing SQLx data or invalid fresh-database exceptions")
     expected = {case for case in migrated if case.partition("::")[0] in targets}
     expected = expected.difference(fresh).union(cases)
