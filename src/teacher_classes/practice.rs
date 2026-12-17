@@ -329,8 +329,29 @@ async fn select_candidate(
         } else {
             read_learning_in(tx, &ids).await?
         };
+        let choices: Vec<_> = if task.question_types.is_some() {
+            selected
+                .iter()
+                .filter_map(|g| g.exercise.answer.choice.as_ref().map(|c| &c.content))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut validated = if let Some(first) = choices.first() {
+            crate::question_bank::source::batch_validity(tx, &choices, &first.answer_profile)
+                .await?
+        } else {
+            Vec::new()
+        }
+        .into_iter();
         for mut goal in selected {
-            if usable_candidate(tx, task, &mut goal, &publications).await? {
+            let choice_valid =
+                if task.question_types.is_some() && goal.exercise.answer.choice.is_some() {
+                    Some(validated.next().expect("validated one result per choice"))
+                } else {
+                    None
+                };
+            if usable_candidate(tx, &mut goal, &publications, choice_valid).await? {
                 return Ok((Some(goal), position >= 0));
             }
             if previous.is_some() {
@@ -343,9 +364,9 @@ async fn select_candidate(
 
 async fn usable_candidate(
     tx: &mut Tx<'_>,
-    task: &Task,
     g: &mut Goal,
     publications: &HashMap<Uuid, CurrentPublication>,
+    choice_valid: Option<bool>,
 ) -> Result<bool> {
     if g.entry_id.is_some_and(|id| {
         !publications.get(&id).is_some_and(|p| {
@@ -356,14 +377,15 @@ async fn usable_candidate(
     }) {
         return Ok(false);
     }
-    if let Some(choice) = &g.exercise.answer.choice
+    if choice_valid == Some(false) {
+        return Ok(false);
+    }
+    if choice_valid.is_none()
+        && let Some(choice) = &g.exercise.answer.choice
         && let Err(err) = crate::question_bank::source::validate_question(tx, &choice.content).await
     {
         if err.code() != crate::error::ErrorCode::LearningRunUnavailable {
             return Err(err);
-        }
-        if task.question_types.is_some() {
-            return Ok(false);
         }
         // Only legacy mixed tasks have a validated spelling fallback.
         g.exercise.answer.choice = None;

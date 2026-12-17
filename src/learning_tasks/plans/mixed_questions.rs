@@ -113,6 +113,21 @@ fn interleave(slots: Vec<Slot>, kinds: &[Kind]) -> Vec<Candidate> {
         return first;
     }
 
+    interleave_remaining(slots, kinds, Vec::new())
+}
+
+fn interleave_remaining(
+    slots: Vec<Slot>,
+    kinds: &[Kind],
+    mut chosen: Vec<Candidate>,
+) -> Vec<Candidate> {
+    let mut seen: HashSet<_> = chosen.iter().filter_map(|c| c.entry_id).collect();
+    let mut followed: HashSet<_> = chosen
+        .iter()
+        .filter(|c| Kind::from_candidate(c) == Kind::FollowAlong)
+        .map(|c| c.entry_id)
+        .collect();
+    chosen.reserve(slots.len());
     let mut lanes: Vec<BinaryHeap<_>> = (0..kinds.len()).map(|_| BinaryHeap::new()).collect();
     for (index, slot) in slots.iter().enumerate() {
         let alternatives = kinds.iter().filter(|&&kind| slot.supports(kind)).count();
@@ -123,8 +138,6 @@ fn interleave(slots: Vec<Slot>, kinds: &[Kind]) -> Vec<Candidate> {
         }
     }
     let mut slots: Vec<_> = slots.into_iter().map(Some).collect();
-    let mut chosen = Vec::with_capacity(slots.len());
-    let mut followed = HashSet::new();
     loop {
         let before = chosen.len();
         for (&kind, lane) in kinds.iter().zip(&mut lanes) {
@@ -157,6 +170,41 @@ fn interleave(slots: Vec<Slot>, kinds: &[Kind]) -> Vec<Candidate> {
         }
     }
     chosen
+}
+
+// Reserve one distinct goal per possible type before filling the remaining slots.
+// An augmenting step may move an earlier type away from another type's only slot.
+fn reserve_kind_slots(edges: &[Vec<usize>], slots: usize) -> Vec<Option<usize>> {
+    fn place(
+        kind: usize,
+        edges: &[Vec<usize>],
+        owner: &mut [Option<usize>],
+        seen: &mut [bool],
+    ) -> bool {
+        for &slot in &edges[kind] {
+            if std::mem::replace(&mut seen[slot], true) {
+                continue;
+            }
+            if owner[slot].is_none_or(|earlier| place(earlier, edges, owner, seen)) {
+                owner[slot] = Some(kind);
+                return true;
+            }
+        }
+        false
+    }
+    let mut owner = vec![None; slots];
+    let mut order: Vec<_> = (0..edges.len()).collect();
+    order.sort_by_key(|&kind| edges[kind].len());
+    for kind in order {
+        place(kind, edges, &mut owner, &mut vec![false; slots]);
+    }
+    let mut selected = vec![None; edges.len()];
+    for (slot, kind) in owner.into_iter().enumerate() {
+        if let Some(kind) = kind {
+            selected[kind] = Some(slot);
+        }
+    }
+    selected
 }
 
 pub(in crate::learning_tasks) async fn pool(
@@ -278,7 +326,34 @@ pub(crate) async fn class_candidates(
             }
         }
     }
-    let mut candidates = interleave(slots, kinds);
+    let mut candidates = if kinds.len() > 1 {
+        let edges: Vec<Vec<_>> = kinds
+            .iter()
+            .map(|&kind| {
+                slots
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, slot)| slot.supports(kind).then_some(i))
+                    .collect()
+            })
+            .collect();
+        let mut slots: Vec<_> = slots.into_iter().map(Some).collect();
+        let reserved = reserve_kind_slots(&edges, slots.len())
+            .into_iter()
+            .zip(kinds)
+            .filter_map(|(index, &kind)| {
+                Some(
+                    slots[index?]
+                        .take()
+                        .expect("reserved distinct slot")
+                        .take(kind),
+                )
+            })
+            .collect();
+        interleave_remaining(slots.into_iter().flatten().collect(), kinds, reserved)
+    } else {
+        interleave(slots, kinds)
+    };
     if candidates.iter().any(|c| list_choices::is_list(&c.answer)) {
         let sources = access.learning_sources(&context.english_variant)?;
         let mut pool = list_choices::Pool::for_sources(tx, &sources, context).await?;
@@ -522,6 +597,15 @@ async fn available_slots(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn class_reserves_a_goal_for_the_only_spoken_slot() {
+        let single_spoken_translation = [vec![0, 1, 2], vec![0], vec![1, 2]];
+        assert_eq!(
+            reserve_kind_slots(&single_spoken_translation, 3),
+            [Some(1), Some(0), Some(2)]
+        );
+    }
 
     #[test]
     fn interleave_assigns_each_target_once_across_available_variants() {
