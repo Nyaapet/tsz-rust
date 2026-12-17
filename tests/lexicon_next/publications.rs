@@ -2223,6 +2223,10 @@ async fn published_audio_survives_draft_removal_and_reclamation(pool: PgPool) {
 async fn publication_migration_round_trip_preserves_existing_drafts(pool: PgPool) {
     let mut receipt_rollback = pool.begin().await.unwrap();
     sqlx::raw_sql(concat!(
+        include_str!("../../migrations/20261217120100_dictionary_lookup_surfaces.down.sql"),
+        "\n",
+        include_str!("../../migrations/20261217120000_dictionary_lookup_feedback.down.sql"),
+        "\n",
         include_str!("../../migrations/20261216110000_choice_preview_catalogue_version.down.sql"),
         "\n",
         include_str!("../../migrations/20261216090000_teaching_review_receipts.down.sql"),
@@ -2306,6 +2310,10 @@ async fn publication_migration_round_trip_preserves_existing_drafts(pool: PgPool
         include_str!("../../migrations/20261216090000_teaching_review_receipts.up.sql"),
         "\n",
         include_str!("../../migrations/20261216110000_choice_preview_catalogue_version.up.sql"),
+        "\n",
+        include_str!("../../migrations/20261217120000_dictionary_lookup_feedback.up.sql"),
+        "\n",
+        include_str!("../../migrations/20261217120100_dictionary_lookup_surfaces.up.sql"),
     ))
     .execute(&pool)
     .await
