@@ -134,6 +134,8 @@ fn metrics(
     wordlist_count: i64,
     blocked: bool,
 ) -> ClassTask {
+    let scheduled = task.scheduled(day);
+    let expired = task.expired(day);
     let mut progress = Vec::new();
     let mut daily = Vec::new();
     let (mut correct, mut answered, mut completed, mut started) = (0, 0, 0, 0);
@@ -147,8 +149,8 @@ fn metrics(
             }
             correct += r.correct;
             answered += r.answered;
-            if !task.scheduled(day)
-                && !task.expired(day)
+            if !scheduled
+                && !expired
                 && let Some(p) = ratio(
                     r.today_answered,
                     task.quota(r.total, r.answered, r.today_answered),
@@ -165,9 +167,9 @@ fn metrics(
         "empty"
     } else if completed == participating {
         "completed"
-    } else if task.expired(day) {
+    } else if expired {
         "expired"
-    } else if task.scheduled(day) {
+    } else if scheduled {
         "scheduled"
     } else {
         "ready"
@@ -511,5 +513,48 @@ mod tests {
         assert_eq!(median(&mut values), Some(30.));
         assert_eq!(ratio(0, 0), None);
         assert_eq!(ratio(0, 5), Some(0.));
+    }
+
+    #[test]
+    fn task_metrics_preserve_date_boundaries_and_status_precedence() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
+        let yesterday = day.pred_opt();
+        let tomorrow = day.succ_opt();
+        for (start_date, end_date, answered, wordlist_count, status, today) in [
+            (Some(day), Some(day), 1, 1, "ready", Some(50.)),
+            (None, None, 1, 1, "ready", Some(50.)),
+            (tomorrow, None, 1, 1, "scheduled", None),
+            (None, yesterday, 1, 1, "expired", None),
+            (None, yesterday, 4, 1, "completed", None),
+            (None, yesterday, 4, 0, "paused", None),
+        ] {
+            let task = Task {
+                id: Uuid::nil(),
+                name: "任务".into(),
+                kind: "daily".into(),
+                question_type: "choice".into(),
+                daily_count: Some(2),
+                start_date,
+                end_date,
+                revision: 1,
+                scope_revision: 1,
+            };
+            let row = Row {
+                id: Uuid::nil(),
+                class_id: Uuid::nil(),
+                student_name: String::new(),
+                avatar_url: String::new(),
+                joined_at: DateTime::UNIX_EPOCH,
+                cefr_level: None,
+                english_variant: None,
+                total: 4,
+                answered,
+                correct: answered,
+                today_answered: 1,
+            };
+            let report = metrics(task, day, &[row], Vec::new(), 4, wordlist_count, false);
+            assert_eq!(report.status, status);
+            assert_eq!(report.today, today, "{status}");
+        }
     }
 }
