@@ -343,11 +343,14 @@ jobs:
           cache-on-failure: false
           save-if: true
 
-      - name: Compile test dependencies on cache miss
+      # The clean fetch fallback sets CARGO_HOME and CARGO_TARGET_DIR for the next step.
+      - name: Fetch locked Cargo dependencies
         if: steps.cargo-cache.outputs.cache-hit != 'true'
-        run: |
-          python3 ops/ci_cargo_fetch.py
-          cargo test --locked --all-features --lib --no-run
+        run: python3 ops/ci_cargo_fetch.py
+
+      - name: Compile test dependencies
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        run: cargo test --locked --all-features --lib --no-run
 
   unit-doc:
     needs: [change-scope, pr-test-reuse]

@@ -213,7 +213,11 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/main'", seed)
         self.assertNotIn("needs:", seed)
         self.assertIn("cargo test --locked --all-features --lib --no-run", seed)
-        self.assertIn("steps.cargo-cache.outputs.cache-hit != 'true'", seed)
+        miss_steps = [step for step in seed.split("      - name: ") if "steps.cargo-cache.outputs.cache-hit != 'true'" in step]
+        self.assertEqual(len(miss_steps), 2)
+        self.assertIn("python3 ops/ci_cargo_fetch.py", miss_steps[0])
+        self.assertIn("cargo test --locked", miss_steps[1])
+        self.assertEqual(miss_steps[1].splitlines()[0], "Compile test dependencies")
         self.assertIn("needs: [ci-summary, release-smoke, test-dependencies]", self._job("ci-timing-summary"))
         self.assertNotIn("test-dependencies", self._job("ci-summary"))
         for job in (seed, self._job("unit-doc"), self._job("integration")):
