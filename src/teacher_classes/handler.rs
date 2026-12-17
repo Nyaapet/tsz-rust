@@ -1,4 +1,9 @@
 use super::{model::*, service, suggestions};
+use crate::wordlists::library::{
+    self,
+    dto::{LibrarySelection, LibrarySelectionInput},
+};
+
 use crate::{
     api::{ApiJson, ApiPath, ApiQuery},
     auth::extract::AuthUser,
@@ -13,6 +18,32 @@ use axum::{
 };
 use uuid::Uuid;
 
+#[utoipa::path(post,path="/api/v1/teacher/classes/wordlist-selection",tag="teacher-classes",request_body=LibrarySelectionInput,
+    responses((status=200,body=LibrarySelection),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
+pub async fn wordlist_selection(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiJson(input): ApiJson<LibrarySelectionInput>,
+) -> Result<Json<LibrarySelection>, AppError> {
+    let mut tx = super::common::teacher(&state, auth.subject).await?;
+    let result = library::teaching_selection(&mut tx, auth.subject, input).await?;
+    tx.commit().await.map_err(AppError::internal)?;
+    Ok(Json(result))
+}
+
+#[utoipa::path(post,path="/api/v1/teacher/classes/wordlist-matches",tag="teacher-classes",params(ClassSearch),request_body=ClassWordlistQuery,
+    responses((status=200,body=TeacherClassList),(status=400),(status=401),(status=403),(status=404),(status=422)),security(("bearer_auth"=[])))]
+pub async fn wordlist_matches(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiQuery(query): ApiQuery<ClassSearch>,
+    ApiJson(input): ApiJson<ClassWordlistQuery>,
+) -> Result<Json<TeacherClassList>, AppError> {
+    Ok(Json(
+        service::classes(&state.pool, auth.subject, query, Some(&input.wordlist_ids)).await?,
+    ))
+}
+
 #[utoipa::path(get,path="/api/v1/teacher/classes",tag="teacher-classes",params(ClassSearch),
     responses((status=200,body=TeacherClassList),(status=401),(status=403),(status=422)),security(("bearer_auth"=[])))]
 pub async fn classes(
@@ -21,7 +52,7 @@ pub async fn classes(
     ApiQuery(query): ApiQuery<ClassSearch>,
 ) -> Result<Json<TeacherClassList>, AppError> {
     Ok(Json(
-        service::classes(&state.pool, auth.subject, query).await?,
+        service::classes(&state.pool, auth.subject, query, None).await?,
     ))
 }
 

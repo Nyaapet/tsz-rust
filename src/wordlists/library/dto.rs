@@ -27,6 +27,8 @@ pub struct LibraryQuery {
     pub wordlist_id: Option<Uuid>,
     pub trash: Option<bool>,
     pub folders_only: Option<bool>,
+    /// 仅供选择器计算跨页的文件夹勾选状态。
+    pub include_descendants: Option<bool>,
     pub q: Option<String>,
     pub page: Option<u32>,
     pub page_size: Option<u32>,
@@ -52,6 +54,9 @@ pub struct LibraryItem {
     pub path: Vec<LibraryCrumb>,
     #[schema(required = true)]
     pub wordlist: Option<Wordlist>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub descendant_wordlist_ids: Option<Vec<Uuid>>,
 }
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]

@@ -58,6 +58,10 @@ pub struct UpdateClassCampus {
 
 #[derive(Serialize, FromRow, ToSchema)]
 pub struct TeacherClass {
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub matched_wordlist_count: Option<i64>,
     pub missing_settings: i64,
     pub member_count: i64,
     pub wordlist_count: i64,
@@ -70,6 +74,13 @@ pub struct TeacherClass {
     #[schema(required = true)]
     pub campus_name: Option<String>,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClassWordlistQuery {
+    #[schema(min_items = 1, max_items = 100)]
+    pub wordlist_ids: Vec<Uuid>,
 }
 
 #[derive(Serialize, ToSchema)]

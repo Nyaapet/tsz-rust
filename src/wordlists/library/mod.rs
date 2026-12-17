@@ -246,6 +246,7 @@ pub async fn listing(
             trashed_at: n.trashed_at,
             path: visible_path(&nodes, n.parent_id, n.trash_root_id)?,
             wordlist,
+            descendant_wordlist_ids: None,
         });
     }
     items.sort_by(|a, b| {
@@ -256,11 +257,27 @@ pub async fn listing(
             .then(a.id.cmp(&b.id))
     });
     let total = items.len() as i64;
-    let items = items
+    let mut items: Vec<_> = items
         .into_iter()
         .skip((u64::from(page - 1) * u64::from(size)) as usize)
         .take(size as usize)
         .collect();
+    if query.include_descendants == Some(true) && !trash {
+        let mut folders: HashMap<_, _> = items
+            .iter_mut()
+            .filter(|item| item.wordlist_id.is_none())
+            .map(|item| (item.id, item.descendant_wordlist_ids.insert(Vec::new())))
+            .collect();
+        if !folders.is_empty() {
+            for (list, parent) in active_lists(&nodes) {
+                for id in parent {
+                    if let Some(ids) = folders.get_mut(&id) {
+                        ids.push(list);
+                    }
+                }
+            }
+        }
+    }
     let result = LibraryPage {
         version: version(&nodes)?,
         ancestors,
@@ -580,6 +597,87 @@ pub async fn operation(
     Ok(impact)
 }
 
+// Walk the parent chain once per list, independent of filtering and pagination.
+fn active_lists(nodes: &[Node]) -> impl Iterator<Item = (Uuid, Vec<Uuid>)> + '_ {
+    let parents: HashMap<_, _> = nodes.iter().map(|n| (n.id, n.parent_id)).collect();
+    nodes
+        .iter()
+        .filter(|n| n.trashed_at.is_none())
+        .filter_map(move |n| {
+            let list = n.wordlist_id?;
+            let mut ancestors = Vec::new();
+            let mut parent = n.parent_id;
+            while let Some(id) = parent {
+                if ancestors.contains(&id) {
+                    break;
+                }
+                ancestors.push(id);
+                parent = parents.get(&id).copied().flatten();
+            }
+            Some((list, ancestors))
+        })
+}
+
+fn selection_ids(nodes: &[Node], roots: &[Uuid], limit: usize) -> Result<Vec<Uuid>, AppError> {
+    let mut pending = HashSet::new();
+    let mut chosen = HashSet::new();
+    for id in roots {
+        let root = find(nodes, *id)?;
+        if root.trashed_at.is_some() {
+            return Err(invalid("回收站内容不能用于学习任务"));
+        }
+        if let Some(list) = root.wordlist_id {
+            chosen.insert(list);
+        } else {
+            pending.insert(*id);
+        }
+    }
+    if !pending.is_empty() {
+        let folders = pending.clone();
+        for (list, parents) in active_lists(nodes) {
+            for id in parents {
+                if folders.contains(&id) {
+                    pending.remove(&id);
+                    chosen.insert(list);
+                }
+            }
+        }
+        if !pending.is_empty() {
+            return Err(invalid("所选文件夹没有词表，请调整选择"));
+        }
+    }
+    if chosen.len() > limit {
+        return Err(invalid(&format!("展开后超过 {limit} 份词表，请减少选择")));
+    }
+    let mut ids: Vec<_> = chosen.into_iter().collect();
+    ids.sort();
+    Ok(ids)
+}
+
+pub(crate) async fn teaching_selection(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    input: LibrarySelectionInput,
+) -> Result<LibrarySelection, AppError> {
+    if input.node_ids.is_empty() || input.node_ids.len() > 100 {
+        return Err(invalid("请选择目录项目"));
+    }
+    lock(tx, owner).await?;
+    let nodes = load(tx, owner, LibrarySpace::Owned).await?;
+    check_version(&nodes, &input.expected_version)?;
+    let ids = selection_ids(&nodes, &input.node_ids, 100)?;
+    let wordlists: Vec<Wordlist> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{} WHERE w.id=ANY($1) AND w.owner_user_id=$2 AND w.deleted_at IS NULL AND NOT EXISTS (SELECT FROM private_practice.grants g WHERE g.wordlist_id=w.id) ORDER BY w.name,w.id", service::META
+    ))).bind(&ids).bind(owner).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
+    if wordlists.len() != ids.len() {
+        return Err(conflict("包含不可用来源，请逐份选择可用词表"));
+    }
+    Ok(LibrarySelection {
+        version: input.expected_version,
+        wordlists,
+    })
+}
+
 pub async fn expand_selection(
     pool: &PgPool,
     auth: &AuthUser,
@@ -602,31 +700,7 @@ pub async fn expand_selection(
     {
         return Err(conflict("目录已变化，请刷新后重新选择"));
     }
-    let mut chosen = HashSet::new();
-    for id in &input.node_ids {
-        let root = find(&nodes, *id)?;
-        if root.trashed_at.is_some() {
-            return Err(invalid("回收站内容不能用于学习任务"));
-        }
-        let descendants: Vec<_> = nodes
-            .iter()
-            .filter(|n| {
-                n.trashed_at.is_none()
-                    && (n.id == *id
-                        || path(&nodes, n.parent_id).is_ok_and(|p| p.iter().any(|a| a.id == *id)))
-            })
-            .filter_map(|n| n.wordlist_id)
-            .collect();
-        if descendants.is_empty() {
-            return Err(invalid("所选文件夹没有词表，请调整选择"));
-        }
-        chosen.extend(descendants);
-    }
-    if chosen.len() > 5 {
-        return Err(invalid("展开后超过 5 份词表，请减少选择"));
-    }
-    let mut ids: Vec<_> = chosen.into_iter().collect();
-    ids.sort();
+    let ids = selection_ids(&nodes, &input.node_ids, 5)?;
     let access = crate::learning_tasks::repository::sources(&mut tx, auth, &ids).await?;
     if access.lists.len() != ids.len() {
         return Err(conflict("包含不可用来源，请逐份选择可用词表"));
