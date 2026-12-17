@@ -709,6 +709,9 @@ fn audio_total(basis: &Basis) -> i32 {
 
 fn headers(run: Option<&str>) -> Result<HeaderMap, AppError> {
     let mut headers = HeaderMap::new();
+    for name in ["x-tsz-next-grammar", "x-tsz-next-grammar-multi-sub-pos"] {
+        headers.insert(name, axum::http::HeaderValue::from_static("v1"));
+    }
     headers.insert(
         super::review_items::HEADER,
         "v1".parse().expect("version is a constant"),
@@ -1084,6 +1087,7 @@ async fn work(state: &AppState, job: &Claim) -> Result<(), AppError> {
                         relations: true,
                         pairs: true,
                         grammar_audio: true,
+                        grammar_multi_sub_pos: true,
                         grammar_form_links: true,
                         sense_metadata: true,
                         sense_group_subtitles: true,

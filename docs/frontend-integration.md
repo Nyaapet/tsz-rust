@@ -520,6 +520,12 @@ TASK#190 与后续 #402 的耦合：录音 `is_default` 保留 absent／true／f
 
 客户端同时协商 `x-tsz-next-grammar: v1` 与 `x-tsz-next-grammar-audio: v1`，能力目录才返回 `grammar_audio: true` 并输出配音字段。旧客户端读取省略新增字段，旧写入按稳定变体 ID 保留已有配音；正文改变时清除旧音频引用。先发布后端再发布前端；已有配音数据后不能回退到不认识这些字段的后端。此任务不扩展新词库发布或后台自动更新队列。
 
+### 新词库语法结构细分词性
+
+主记录见 `tsz` 仓库 `docs/features/zentao-317/plan.md`。能力、词条、语言视图和发布接口同时收到 `x-tsz-next-grammar: v1` 和 `x-tsz-next-grammar-multi-sub-pos: v1` 后，能力目录返回 `grammar_multi_sub_pos: true`，结构按 `sub_pos_codes` 数组返回。写入可继续使用旧标量 `sub_pos`，同一行只能提交一种表示。义项和 AI 推荐仍使用单值。未协商时只能处理零个或一个标签，遇到多标签返回 HTTP 422 并提示升级。
+
+草稿和发布快照沿用 JSONB。空集合省略字段，单标签保存标量，多个标签保存数组。写入多标签后，回退版本也必须支持数组。
+
 ## 新词库词义总体数据
 
 主记录与验收位于前端 `tsz/docs/features/lexicon-sense-metadata/README.md`。`NextSense` 和语言视图增加可选、非 null 的 `level`、`frequency`（十进制字符串）、`depends_on_context`，通过现有草稿 JSONB 保存，无迁移；等级及 0–100 / 最多两位小数的词频规则复用 V1 校验。

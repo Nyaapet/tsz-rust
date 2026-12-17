@@ -303,6 +303,7 @@ pub async fn copy_draft(
             relations: true,
             pairs: true,
             grammar_audio: true,
+            grammar_multi_sub_pos: true,
             grammar_form_links: true,
             sense_metadata: true,
             sense_group_subtitles: true,

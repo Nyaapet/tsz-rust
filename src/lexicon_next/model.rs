@@ -282,6 +282,15 @@ pub struct NextGrammarStructure {
     )]
     #[schema(nullable = false)]
     pub sub_pos: Option<String>,
+    /// Negotiated with x-tsz-next-grammar-multi-sub-pos: v1. Mutually exclusive with sub_pos.
+    /// Unique nonempty codes under this part of speech. An empty array clears the selection.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "non_null_sub_pos_codes"
+    )]
+    #[schema(nullable = false)]
+    pub sub_pos_codes: Option<Vec<String>>,
     pub variants: Vec<NextGrammarVariant>,
 }
 
@@ -478,6 +487,9 @@ pub struct NextCapabilities {
     pub grammar_form_links: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
+    pub grammar_multi_sub_pos: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub sentence_associations: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -666,6 +678,12 @@ fn non_null_form_links<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Vec<crate::lexicon::dto::GrammarFormLinkV3>>, D::Error> {
     Vec::<crate::lexicon::dto::GrammarFormLinkV3>::deserialize(deserializer).map(Some)
+}
+
+fn non_null_sub_pos_codes<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    Vec::<String>::deserialize(deserializer).map(Some)
 }
 
 fn non_null_string<'de, D: serde::Deserializer<'de>>(

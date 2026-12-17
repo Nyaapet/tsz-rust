@@ -4,12 +4,108 @@ use sqlx::{PgConnection, Row};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+impl NextGrammarStructure {
+    fn codes(&self) -> &[String] {
+        self.sub_pos_codes.as_deref().unwrap_or_else(|| {
+            self.sub_pos
+                .as_ref()
+                .filter(|code| !code.is_empty())
+                .map_or(&[], std::slice::from_ref)
+        })
+    }
+
+    pub(super) fn includes(&self, sub: Option<&str>) -> bool {
+        match sub.filter(|code| !code.is_empty()) {
+            Some(code) => self.codes().iter().any(|c| c == code),
+            None => self.codes().is_empty(),
+        }
+    }
+
+    pub(super) fn visible(&self, parents: &HashMap<String, String>) -> bool {
+        if self.codes().is_empty() {
+            valid_subcategory(&self.part_of_speech, "", parents)
+        } else {
+            self.codes()
+                .iter()
+                .all(|code| valid_subcategory(&self.part_of_speech, code, parents))
+        }
+    }
+
+    // Keep old JSONB readable by scalar clients whenever the selection fits.
+    fn compact(&mut self) {
+        if self.codes().len() <= 1 {
+            self.sub_pos = self.codes().first().cloned();
+            self.sub_pos_codes = None;
+        }
+    }
+}
+
+fn upgrade() -> AppError {
+    AppError::unprocessable(
+        ErrorCode::CapabilityUnavailable,
+        "当前客户端不支持语法结构的多个细分词性，请升级后重新打开词条",
+    )
+}
+
+pub(super) fn require_compatible(draft: &NextDraft, negotiated: bool) -> Result<(), AppError> {
+    if !negotiated
+        && draft
+            .grammar_structures
+            .iter()
+            .flatten()
+            .any(|row| row.codes().len() > 1)
+    {
+        return Err(upgrade());
+    }
+    Ok(())
+}
+
+pub(super) fn prepare_save(
+    draft: &mut NextDraft,
+    previous: &NextDraft,
+    negotiated: bool,
+) -> Result<(), AppError> {
+    require_compatible(previous, negotiated)?;
+    for row in draft.grammar_structures.iter_mut().flatten() {
+        if !negotiated && row.sub_pos_codes.is_some() {
+            return Err(upgrade());
+        }
+        row.compact();
+    }
+    Ok(())
+}
+
+pub(super) fn project(draft: &mut NextDraft, negotiated: bool) -> Result<(), AppError> {
+    require_compatible(draft, negotiated)?;
+    for row in draft.grammar_structures.iter_mut().flatten() {
+        if negotiated {
+            if row.sub_pos_codes.is_none() {
+                row.sub_pos_codes = Some(row.codes().to_vec());
+                row.sub_pos = None;
+            }
+        } else {
+            row.compact();
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate(draft: &NextDraft, ids: &mut HashSet<Uuid>) -> Result<(), AppError> {
     let grammars = draft.grammar_structures.as_deref().unwrap_or_default();
     for grammar in grammars {
         language::identity(ids, grammar.id)?;
         if !language::valid_pos(&grammar.part_of_speech) {
             return Err(language::invalid());
+        }
+        if let Some(codes) = &grammar.sub_pos_codes {
+            let mut seen = HashSet::new();
+            if grammar.sub_pos.is_some()
+                || codes
+                    .iter()
+                    .any(|code| code.trim().is_empty() || !seen.insert(code))
+            {
+                return Err(language::invalid());
+            }
         }
         let mut locales = HashSet::new();
         for variant in &grammar.variants {
@@ -98,7 +194,11 @@ pub(super) async fn validate_catalog(
         .grammar_structures
         .iter()
         .flatten()
-        .map(|g| (Some(g.part_of_speech.as_str()), g.sub_pos.as_deref()))
+        .flat_map(|g| {
+            let pos = Some(g.part_of_speech.as_str());
+            std::iter::once((pos, None))
+                .chain(g.codes().iter().map(move |code| (pos, Some(code.as_str()))))
+        })
         .chain(
             draft
                 .senses
@@ -138,10 +238,10 @@ pub(super) fn matches_sense(
     parents: &HashMap<String, String>,
 ) -> bool {
     Some(grammar.part_of_speech.as_str()) == sense.part_of_speech.as_deref()
-        && grammar.sub_pos.as_deref().unwrap_or("") == sense.sub_pos.as_deref().unwrap_or("")
+        && grammar.includes(sense.sub_pos.as_deref())
         && valid_subcategory(
             &grammar.part_of_speech,
-            grammar.sub_pos.as_deref().unwrap_or(""),
+            sense.sub_pos.as_deref().unwrap_or(""),
             parents,
         )
 }
@@ -164,8 +264,7 @@ pub(super) fn issues(
         })
     };
     for grammar in grammars {
-        let sub = grammar.sub_pos.as_deref().unwrap_or("");
-        if !valid_subcategory(&grammar.part_of_speech, sub, parents) {
+        if !grammar.visible(parents) {
             add(
                 grammar.id,
                 "sub_pos",

@@ -915,7 +915,12 @@ async fn assistant_tasks_keep_manual_regions_and_reject_incompatible_grammar(poo
     let (_, server) = fake_agent(&mut state, FakeOutcome::Regional).await;
     let entry = create(&state, actor).await;
     let path = format!("/entries/{}", entry["id"].as_str().unwrap());
+    let path = format!("{path}?multi-grammar");
     let mut original = draft();
+    original["grammar_structures"] = json!([{
+        "id":Uuid::now_v7(),"part_of_speech":"noun","sub_pos_codes":["N-UNCOUNT","N-COUNT"],
+        "variants":[{"id":Uuid::now_v7(),"locale":"en-GB","content":{"version":2,"text":"at the centre","annotations":[{"type":"italic","start":7,"end":13}]}}]
+    }]);
     original["senses"][0]["definitions"]
         .as_array_mut()
         .unwrap()
@@ -953,7 +958,10 @@ async fn assistant_tasks_keep_manual_regions_and_reject_incompatible_grammar(poo
         .unwrap();
     assert_eq!(us["text"], "the middle part of a place");
     let structures = saved["draft"]["grammar_structures"].as_array().unwrap();
-    assert_eq!(structures.len(), 1);
+    assert_eq!(
+        saved["draft"]["grammar_structures"],
+        original["grammar_structures"]
+    );
     assert_eq!(senses[0]["sub_pos"], "N-COUNT");
     let variants = structures[0]["variants"].as_array().unwrap();
     assert_eq!(variants.len(), 1);

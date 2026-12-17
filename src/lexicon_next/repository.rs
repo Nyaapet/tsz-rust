@@ -260,6 +260,7 @@ pub(super) struct SaveCapabilities {
     pub sentence_drafts: bool,
     pub relations: bool,
     pub pairs: bool,
+    pub grammar_multi_sub_pos: bool,
     pub grammar_audio: bool,
     pub grammar_form_links: bool,
     pub sense_metadata: bool,
@@ -405,6 +406,7 @@ pub(super) async fn save_in_tx(
         .await
         .map_err(AppError::internal)?
         .entry()?;
+    super::grammar::prepare_save(draft, &previous.draft, capabilities.grammar_multi_sub_pos)?;
     super::sense_groups::prepare_subtitles(
         draft,
         &previous.draft,
