@@ -43,6 +43,7 @@ pub fn capabilities() -> NextCapabilities {
         grammar_audio: None,
         grammar_structures: None,
         grammar_form_links: None,
+        grammar_multi_sub_pos: None,
         sentence_associations: None,
         medium_ownership: None,
         schema_version: 1,
@@ -335,13 +336,7 @@ pub fn view(
         sentence_resources: None,
         grammar_structures: entry.draft.grammar_structures.as_ref().map(|rows| {
             rows.iter()
-                .filter(|g| {
-                    super::grammar::valid_subcategory(
-                        &g.part_of_speech,
-                        g.sub_pos.as_deref().unwrap_or(""),
-                        parents,
-                    )
-                })
+                .filter(|g| g.visible(parents))
                 .cloned()
                 .map(|mut grammar| {
                     let exact = grammar

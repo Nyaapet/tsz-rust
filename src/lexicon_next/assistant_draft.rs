@@ -274,7 +274,7 @@ fn bind_grammar(
     };
     let id = if let Some(saved) = grammars.iter().find(|g| {
         g.part_of_speech == row.pos
-            && g.sub_pos.as_deref().filter(|code| !code.is_empty()) == sub_pos
+            && g.includes(sub_pos)
             && g.variants.len() == variants.len()
             && variants.iter().all(|(locale, pattern)| {
                 g.variants
@@ -292,7 +292,7 @@ fn bind_grammar(
             })
             .collect::<Result<Vec<_>, AppError>>()?;
         grammars.push(decode(
-            json!({"id":id,"part_of_speech":row.pos,"sub_pos":sub_pos,"variants":variants}),
+            json!({"id":id,"part_of_speech":row.pos,"sub_pos_codes":sub_pos.as_slice(),"variants":variants}),
         )?);
         id
     };

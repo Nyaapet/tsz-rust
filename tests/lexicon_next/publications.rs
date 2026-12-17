@@ -72,6 +72,9 @@ pub(super) async fn full_call(
     ] {
         req = req.header(format!("x-tsz-next-{header}"), "v1");
     }
+    if path.ends_with("?multi-grammar") {
+        req = req.header("x-tsz-next-grammar-multi-sub-pos", "v1");
+    }
     if path.ends_with("?definition-associations") {
         req = req.header("x-tsz-next-definition-associations", "v1");
     }
@@ -4090,4 +4093,158 @@ async fn workspace_entry_states_preserve_order_permissions_and_batch_bounds(pool
             StatusCode::BAD_REQUEST
         );
     }
+}
+
+#[sqlx::test]
+async fn grammar_multi_sub_pos_publication_and_retry(pool: PgPool) {
+    use crate::account_deletion_support::{call as student_call, setup_bound};
+    let (state, student) = setup_bound(&pool).await;
+    let actor = admin(&pool, PUBLISH).await;
+    let (path, saved) = fixture(&state, &pool, actor).await;
+    let mut draft = saved["draft"].clone();
+    let grammar = Uuid::now_v7();
+    draft["grammar_structures"] = json!([{"id":grammar,"part_of_speech":"noun","sub_pos_codes":["N-COUNT","N-UNCOUNT"],"variants":[{"id":Uuid::now_v7(),"locale":"en","content":{"version":2,"text":"centre","annotations":[]}}]}]);
+    let mut other = draft["senses"][0].clone();
+    other["id"] = json!(Uuid::now_v7());
+    for field in ["definitions", "equivalents"] {
+        for row in other[field].as_array_mut().unwrap() {
+            row["id"] = json!(Uuid::now_v7());
+        }
+    }
+    draft["senses"].as_array_mut().unwrap().push(other);
+    for (sense, code) in draft["senses"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip(["N-COUNT", "N-UNCOUNT"])
+    {
+        sense["sub_pos"] = json!(code);
+        for row in sense["definitions"].as_array_mut().unwrap() {
+            row.as_object_mut().unwrap().remove("grammar_unbound");
+            row["grammar_structure_id"] = json!(grammar);
+        }
+    }
+    let preview_path = format!("{path}/publication-preview");
+    let publish_path = format!("{path}/publications");
+    let read_path = format!("{path}/publication");
+    for (rev, codes) in [
+        (2, json!(["N-COUNT", "N-UNCOUNT"])),
+        (3, json!(["N-COUNT"])),
+        (4, json!(["N-UNCOUNT", "N-COUNT"])),
+    ] {
+        draft["grammar_structures"][0]["sub_pos_codes"] = codes;
+        let (status, saved) = full_call(
+            &state,
+            actor,
+            "PUT",
+            &format!("{path}?multi-grammar"),
+            json!({"expected_revision":rev,"draft":draft}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["draft"]["senses"], draft["senses"]);
+        let base = json!({"base_revision":rev+1,"base_lifecycle_revision":1});
+        let (status, preview) =
+            request(&state, actor, "POST", &preview_path, &base, MULTI_GRAMMAR).await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        if rev == 3 {
+            let ids: Vec<_> = preview["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|issue| {
+                    assert_eq!(issue["field"], "grammar_structure_id");
+                    &issue["node_id"]
+                })
+                .collect();
+            assert_eq!(
+                ids,
+                draft["senses"][1]["definitions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|row| &row["id"])
+                    .collect::<Vec<_>>()
+            );
+            continue;
+        }
+        assert_eq!(preview["can_publish"], true, "{preview}");
+        if rev == 2 {
+            continue;
+        }
+        let cmd = command(&preview);
+        for (endpoint, body) in [(&preview_path, &base), (&publish_path, &cmd)] {
+            assert_eq!(
+                request(&state, actor, "POST", endpoint, body, &[]).await.0,
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+        }
+        let (status, published) =
+            request(&state, actor, "POST", &publish_path, &cmd, MULTI_GRAMMAR).await;
+        assert_eq!(status, StatusCode::OK, "{published}");
+        assert_eq!(
+            published["snapshot"]["draft"]["grammar_structures"],
+            draft["grammar_structures"]
+        );
+        for (method, endpoint, body) in [
+            ("POST", &publish_path, &cmd),
+            ("GET", &read_path, &Value::Null),
+        ] {
+            assert_eq!(
+                request(&state, actor, method, endpoint, body, &[]).await.0,
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+            let (status, response) =
+                request(&state, actor, method, endpoint, body, MULTI_GRAMMAR).await;
+            assert_eq!(status, StatusCode::OK, "{response}");
+            assert_eq!(response.get("current").unwrap_or(&response), &published);
+        }
+    }
+
+    let detail = format!(
+        "/api/v1/dictionary/entries/{}",
+        saved["id"].as_str().unwrap()
+    );
+    let (status, dictionary) = student_call(&state, &student, "GET", &detail, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{dictionary}");
+    let pos = &dictionary["content"]["pos"][0];
+    assert_eq!(pos["grammar_structures"].as_array().unwrap().len(), 1);
+    assert_eq!(pos["grammar_structures"][0]["id"], json!(grammar));
+    let senses = pos["senses"].as_array().unwrap();
+    assert_eq!(senses.len(), 2);
+    for sense in senses {
+        let definitions = sense["definitions"].as_array().unwrap();
+        assert!(!definitions.is_empty());
+        assert!(
+            definitions
+                .iter()
+                .all(|row| row["grammar_structure_id"] == json!(grammar))
+        );
+    }
+    sqlx::query(
+        "UPDATE catalog.sub_parts_of_speech SET code='N-UNCOUNT-CHANGED' WHERE code='N-UNCOUNT'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let url = format!("{path}/view?target_locale=en-US&medium_locale=zh-Hans");
+    let (status, view) = request(&state, actor, "GET", &url, &Value::Null, MULTI_GRAMMAR).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["grammar_structures"], json!([]));
+    assert!(
+        view["grammar_issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["node_id"] == json!(grammar) && issue["field"] == "sub_pos")
+    );
+    assert_eq!(
+        view["senses"][0]["target_definitions"][0]["grammar_structure_id"],
+        json!(grammar)
+    );
+    assert!(
+        view["senses"][1]["target_definitions"][0]
+            .get("grammar_structure_id")
+            .is_none()
+    );
 }

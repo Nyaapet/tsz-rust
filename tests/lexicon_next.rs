@@ -7746,3 +7746,117 @@ async fn capability_probe_is_shared_only_while_in_flight(pool: PgPool) {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     server.abort();
 }
+
+const MULTI_GRAMMAR: &[(&str, &str)] = &[
+    ("x-tsz-next-grammar", "v1"),
+    ("x-tsz-next-grammar-multi-sub-pos", "v1"),
+];
+#[sqlx::test]
+async fn grammar_multi_sub_pos_negotiation(pool: PgPool) {
+    let state = AppState::for_test(pool.clone());
+    let actor = admin(&pool, EDIT).await;
+    let (_, caps) = request(
+        &state,
+        actor,
+        "GET",
+        "/capabilities",
+        &Value::Null,
+        MULTI_GRAMMAR,
+    )
+    .await;
+    assert_eq!(caps["grammar_multi_sub_pos"], true);
+    let entry = create(&state, actor).await;
+    let path = format!("/entries/{}", entry["id"].as_str().unwrap());
+    let mut content = draft();
+    content["grammar_structures"] = json!([{"id":Uuid::now_v7(),"part_of_speech":"noun","sub_pos_codes":["N-COUNT","N-UNCOUNT"],"variants":[]}]);
+
+    let (_, old) = call_grammar(&state, actor, "GET", "/capabilities", Value::Null).await;
+    assert!(old.get("grammar_multi_sub_pos").is_none());
+    let body = json!({"expected_revision":1,"draft":content});
+    assert_eq!(
+        call_grammar(&state, actor, "PUT", &path, body.clone())
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    for codes in [
+        Value::Null,
+        json!([""]),
+        json!(["N-COUNT", "N-COUNT"]),
+        json!(["N-COUNT", "V-T"]),
+        json!(["UNKNOWN"]),
+    ] {
+        let mut invalid = body.clone();
+        invalid["draft"]["grammar_structures"][0]["sub_pos_codes"] = codes;
+        let (status, err) = request(&state, actor, "PUT", &path, &invalid, MULTI_GRAMMAR).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{err}");
+    }
+    let mut both = body.clone();
+    both["draft"]["grammar_structures"][0]["sub_pos"] = json!("N-COUNT");
+    assert_eq!(
+        request(&state, actor, "PUT", &path, &both, MULTI_GRAMMAR)
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let (status, saved) = request(&state, actor, "PUT", &path, &body, MULTI_GRAMMAR).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["draft"], content);
+    let reader = admin(&pool, &["words.access"]).await;
+    for url in [
+        &path,
+        &format!("{path}/view?target_locale=en-US&medium_locale=zh-Hans"),
+    ] {
+        assert_eq!(
+            call_grammar(&state, actor, "GET", url, Value::Null).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        let (status, value) =
+            request(&state, reader, "GET", url, &Value::Null, MULTI_GRAMMAR).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(
+            value.get("draft").unwrap_or(&value)["grammar_structures"],
+            content["grammar_structures"]
+        );
+    }
+    let mut legacy = content.clone();
+    legacy["grammar_structures"] = json!([]);
+    for rev in [1, 2] {
+        let payload = json!({"expected_revision":rev,"draft":legacy});
+        assert_eq!(
+            call_grammar(&state, actor, "PUT", &path, payload).await.0,
+            if rev == 1 {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
+        );
+    }
+    for (rev, codes) in [(2, json!([])), (3, json!(["N-COUNT"]))] {
+        content["grammar_structures"][0]["sub_pos_codes"] = codes.clone();
+        let payload = json!({"expected_revision":rev,"draft":content});
+        assert_eq!(
+            request(&state, reader, "PUT", &path, &payload, MULTI_GRAMMAR)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        let (status, saved) = request(&state, actor, "PUT", &path, &payload, MULTI_GRAMMAR).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["draft"], content);
+        let (_, old) = call_grammar(&state, actor, "GET", &path, Value::Null).await;
+        let structure = &old["draft"]["grammar_structures"][0];
+        assert!(structure.get("sub_pos_codes").is_none());
+        assert_eq!(structure.get("sub_pos"), codes.get(0));
+    }
+
+    let row = content["grammar_structures"][0].as_object_mut().unwrap();
+    row.remove("sub_pos_codes");
+    row.insert("sub_pos".into(), json!("N-COUNT"));
+    let body = json!({"expected_revision":4,"draft":content});
+    let (status, saved) = request(&state, actor, "PUT", &path, &body, MULTI_GRAMMAR).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let row = &saved["draft"]["grammar_structures"][0];
+    assert_eq!(row["sub_pos_codes"], json!(["N-COUNT"]));
+    assert!(row.get("sub_pos").is_none());
+}
