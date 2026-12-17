@@ -7,7 +7,10 @@ use crate::{
     },
     question_bank::learning as choice,
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BinaryHeap, HashMap, HashSet},
+};
 
 use super::{dto::PracticeQuestionType as Kind, readiness::TypeSupply};
 
@@ -34,6 +37,8 @@ impl Kind {
 struct Slot {
     base: Candidate,
     configured: Option<Candidate>,
+    extra_choice: Option<Candidate>,
+    extra_spelling: Option<Candidate>,
     spoken: Option<TaskPrompt>,
     translation: Option<Candidate>,
     legacy_spelling: bool,
@@ -45,7 +50,8 @@ impl Slot {
             Kind::FollowAlong => self.spoken.is_some(),
             Kind::Translation => self.translation.is_some(),
             _ => {
-                (kind == Kind::Spelling && self.legacy_spelling)
+                (kind == Kind::Spelling && (self.legacy_spelling || self.extra_spelling.is_some()))
+                    || (kind == Kind::SingleChoice && self.extra_choice.is_some())
                     || self
                         .configured
                         .as_ref()
@@ -69,7 +75,14 @@ impl Slot {
                 .translation
                 .take()
                 .expect("selected a translation example"),
+            Kind::Spelling if self.extra_spelling.is_some() => self
+                .extra_spelling
+                .take()
+                .expect("selected alternate spelling"),
             Kind::Spelling if self.legacy_spelling => self.base,
+            Kind::SingleChoice if self.extra_choice.is_some() => {
+                self.extra_choice.take().expect("selected alternate choice")
+            }
             _ => self
                 .configured
                 .take()
@@ -90,39 +103,53 @@ fn interleave(slots: Vec<Slot>, kinds: &[Kind]) -> Vec<Candidate> {
         return first;
     }
 
+    if kinds == [Kind::Spelling] {
+        let (mut first, repeats): (Vec<_>, Vec<_>) = slots
+            .into_iter()
+            .filter(|slot| slot.supports(Kind::Spelling))
+            .map(|slot| slot.take(Kind::Spelling))
+            .partition(|candidate| candidate.entry_id.is_none_or(|id| seen.insert(id)));
+        first.extend(repeats);
+        return first;
+    }
+
+    let mut lanes: Vec<BinaryHeap<_>> = (0..kinds.len()).map(|_| BinaryHeap::new()).collect();
+    for (index, slot) in slots.iter().enumerate() {
+        let alternatives = kinds.iter().filter(|&&kind| slot.supports(kind)).count();
+        for (&kind, lane) in kinds.iter().zip(&mut lanes) {
+            if slot.supports(kind) {
+                lane.push(Reverse((false, alternatives, index)));
+            }
+        }
+    }
     let mut slots: Vec<_> = slots.into_iter().map(Some).collect();
     let mut chosen = Vec::with_capacity(slots.len());
     let mut followed = HashSet::new();
     loop {
         let before = chosen.len();
-        for &kind in kinds {
-            // Consume a target with fewer alternatives first. For example, choosing
-            // spelling must leave choice- and audio-capable words for their turns.
-            let next = slots
-                .iter_mut()
-                .filter(|slot| {
-                    slot.as_ref().is_some_and(|slot| {
-                        slot.supports(kind)
-                            && (!matches!(kind, Kind::FollowAlong)
-                                || !followed.contains(&slot.base.entry_id))
-                    })
-                })
-                .min_by_key(|slot| {
-                    let slot = slot.as_ref().expect("slot is available");
-                    (
-                        slot.base
-                            .entry_id
-                            .is_some_and(|entry| seen.contains(&entry)),
-                        kinds.iter().filter(|&&kind| slot.supports(kind)).count(),
-                    )
-                });
-            if let Some(slot) = next {
-                let candidate = slot.take().expect("selected a candidate").take(kind);
+        for (&kind, lane) in kinds.iter().zip(&mut lanes) {
+            while let Some(Reverse((seen_entry, alternatives, index))) = lane.pop() {
+                let Some(slot) = slots[index].as_ref() else {
+                    continue;
+                };
+                if kind == Kind::FollowAlong && followed.contains(&slot.base.entry_id) {
+                    continue;
+                }
+                // A score can only get worse once. Refresh it lazily before choosing.
+                if !seen_entry && slot.base.entry_id.is_some_and(|id| seen.contains(&id)) {
+                    lane.push(Reverse((true, alternatives, index)));
+                    continue;
+                }
+                let candidate = slots[index]
+                    .take()
+                    .expect("selected a candidate")
+                    .take(kind);
                 seen.extend(candidate.entry_id);
-                if matches!(kind, Kind::FollowAlong) {
+                if kind == Kind::FollowAlong {
                     followed.insert(candidate.entry_id);
                 }
                 chosen.push(candidate);
+                break;
             }
         }
         if chosen.len() == before {
@@ -186,7 +213,71 @@ pub(crate) async fn class_candidates(
             .contains(&Kind::Translation)
             .then_some(TranslationMode::MixedV1),
     };
-    let (_, slots, _) = available_slots(tx, access, context, question_type, policy, extra).await?;
+    let (_, mut slots, _) =
+        available_slots(tx, access, context, question_type, policy, extra).await?;
+    if multi && (single || spelling) {
+        // Structured projection picks a preferred form per unit. For a class mix,
+        // recover separately validated alternatives before assigning just one.
+        let targets: HashSet<_> = slots
+            .iter()
+            .filter_map(|slot| {
+                slot.configured
+                    .as_ref()
+                    .filter(|c| Kind::from_candidate(c) != Kind::Spelling)?
+                    .target()
+            })
+            .collect();
+        if single {
+            let targets: HashSet<_> = slots
+                .iter()
+                .filter_map(|slot| {
+                    slot.configured
+                        .as_ref()
+                        .filter(|c| Kind::from_candidate(c) == Kind::MultiSelect)?
+                        .target()
+                })
+                .collect();
+            if !targets.is_empty() {
+                let sources = access.learning_sources(&context.english_variant)?;
+                let mut singles: HashMap<_, _> = choice::build_pool(
+                    tx,
+                    &sources,
+                    context,
+                    true,
+                    true,
+                    Some(false),
+                    Some(&targets),
+                )
+                .await?
+                .candidates
+                .into_iter()
+                .map(|candidate| (candidate.unit_key.clone(), candidate))
+                .collect();
+                for slot in &mut slots {
+                    slot.extra_choice = singles.remove(&slot.base.unit_key);
+                }
+            }
+        }
+        if spelling && !targets.is_empty() {
+            let mut spellings: HashMap<_, _> = service::structured_candidates(
+                tx,
+                access,
+                context,
+                false,
+                None,
+                ExtraQuestions::default(),
+                Some(&targets),
+            )
+            .await?
+            .candidates
+            .into_iter()
+            .map(|candidate| (candidate.unit_key.clone(), candidate))
+            .collect();
+            for slot in &mut slots {
+                slot.extra_spelling = spellings.remove(&slot.base.unit_key);
+            }
+        }
+    }
     let mut candidates = interleave(slots, kinds);
     if candidates.iter().any(|c| list_choices::is_list(&c.answer)) {
         let sources = access.learning_sources(&context.english_variant)?;
@@ -380,6 +471,8 @@ async fn available_slots(
             translation: translations.remove(&base.unit_key),
             base,
             configured,
+            extra_choice: None,
+            extra_spelling: None,
             spoken,
             legacy_spelling: !structured,
         }
@@ -397,6 +490,8 @@ async fn available_slots(
     slots.extend(translations.into_values().map(|c| Slot {
         base: c.clone(),
         configured: None,
+        extra_choice: None,
+        extra_spelling: None,
         spoken: None,
         translation: Some(c),
         legacy_spelling: false,
@@ -422,4 +517,69 @@ async fn available_slots(
             .insert(Kind::Translation, TypeSupply::counted(count));
     }
     Ok((result, slots, kinds))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interleave_assigns_each_target_once_across_available_variants() {
+        fn slot(name: &str) -> Slot {
+            let id = Uuid::now_v7();
+            let base = Candidate {
+                custom_item_id: None,
+                source_wordlist_id: Uuid::nil(),
+                source_revision: 1,
+                source_membership_id: id,
+                source_public_generation: None,
+                entry_id: Some(id),
+                entry_archive_generation: None,
+                publication_id: None,
+                pos_id: None,
+                sense_id: None,
+                definition_id: None,
+                form_ids: Vec::new(),
+                unit_key: name.into(),
+                prompt: crate::learning_tasks::dto::LearningPrompt {
+                    definition: "释义".into(),
+                    part_of_speech: "noun".into(),
+                },
+                answer: serde_json::from_value(
+                    serde_json::json!({"answers":[name],"keys":[name],"normalization_version":1}),
+                )
+                .unwrap(),
+            };
+            let mut multi = base.clone();
+            multi.answer.multi_select = Some(
+                crate::learning_tasks::question::structured::MultiSelectSnapshot {
+                    list_scoped: false,
+                    structure_id: id,
+                    prompt: name.into(),
+                    highlight_start: 0,
+                    highlight_end: name.len(),
+                    options: vec![],
+                    evidence: None,
+                },
+            );
+            Slot {
+                base: base.clone(),
+                configured: Some(multi),
+                extra_choice: None,
+                extra_spelling: Some(base),
+                spoken: None,
+                translation: None,
+                legacy_spelling: false,
+            }
+        }
+        let chosen = interleave(
+            vec![slot("apple"), slot("orange")],
+            &[Kind::MultiSelect, Kind::Spelling],
+        );
+        assert_eq!(
+            chosen.iter().map(Kind::from_candidate).collect::<Vec<_>>(),
+            [Kind::MultiSelect, Kind::Spelling]
+        );
+        assert_ne!(chosen[0].unit_key, chosen[1].unit_key);
+    }
 }

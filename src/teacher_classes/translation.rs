@@ -29,11 +29,12 @@ pub(crate) struct ClassTranslationReceipt {
     question: LearningTranslationQuestion,
 }
 
-pub(super) async fn progress(tx: &mut Tx<'_>, id: Uuid) -> Result<TranslationProgress> {
+pub(super) async fn progress(tx: &mut Tx<'_>, work: Uuid, id: Uuid) -> Result<TranslationProgress> {
     let row = sqlx::query_scalar::<_, DbJson<TranslationProgress>>(
-        "SELECT progress FROM class_translation_progress WHERE question_id=$1",
+        "SELECT progress FROM class_translation_progress WHERE question_id=$1 AND work_id=$2",
     )
     .bind(id)
+    .bind(work)
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::internal)?;
@@ -59,7 +60,7 @@ impl Question<'_> {
     ) -> Result<Option<(ReviewWork, Option<ReviewAdmission<'_>>)>> {
         let (mut tx, task, work, day) =
             practice::begin_answer(self.state, self.auth, self.work).await?;
-        let mut progress = progress(&mut tx, self.id).await?;
+        let mut progress = progress(&mut tx, self.work, self.id).await?;
         let now = Utc::now();
         match &event {
             Event::Request(input) if !progress.register(input)? => return Ok(None),

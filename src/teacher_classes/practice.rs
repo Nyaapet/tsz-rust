@@ -6,6 +6,7 @@ use super::{
     reports::{self, Task},
     sources::Goal,
 };
+use crate::lexicon::published::{CurrentPublication, read_learning_in};
 use crate::{
     auth::extract::AuthUser,
     error::AppError,
@@ -18,6 +19,7 @@ use crate::{
     state::AppState,
 };
 use chrono::Utc;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 async fn lock(tx: &mut Tx<'_>, user: Uuid, id: Uuid, write: bool) -> Result<Task> {
@@ -286,43 +288,73 @@ async fn select_candidate(
     previous: Option<Uuid>,
 ) -> Result<(Option<Goal>, bool)> {
     let mut position = -1;
+    let batch = if task.question_types.is_some() && previous.is_none() {
+        32i64
+    } else {
+        1
+    };
     loop {
-        let selected: Option<Goal> = sqlx::query_as(
+        let selected: Vec<Goal> = sqlx::query_as(
             "SELECT g.* FROM class_available_goals live JOIN class_goals g ON g.id=live.goal_id
              LEFT JOIN class_answers a ON a.goal_id=g.id AND a.work_id=live.work_id
              WHERE live.work_id=$1 AND (($2::uuid IS NULL AND a.id IS NULL) OR g.id=$2)
-               AND g.position>$3 ORDER BY g.position LIMIT 1",
+               AND g.position>$3 ORDER BY g.position LIMIT $4",
         )
         .bind(work)
         .bind(previous)
         .bind(position)
-        .fetch_optional(&mut **tx)
+        .bind(batch)
+        .fetch_all(&mut **tx)
         .await
         .map_err(AppError::internal)?;
-        let Some(mut goal) = selected else {
+        if selected.is_empty() {
             return Ok((None, position >= 0));
+        }
+        let mut ids: Vec<_> = selected
+            .iter()
+            .flat_map(|goal| {
+                goal.entry_id.into_iter().chain(
+                    goal.exercise
+                        .answer
+                        .multi_select
+                        .iter()
+                        .flat_map(|multi| multi.options.iter().map(|o| o.source.entry_id)),
+                )
+            })
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let publications = if ids.is_empty() {
+            HashMap::new()
+        } else {
+            read_learning_in(tx, &ids).await?
         };
-        if usable_candidate(tx, task, &mut goal).await? {
-            return Ok((Some(goal), position >= 0));
+        for mut goal in selected {
+            if usable_candidate(tx, task, &mut goal, &publications).await? {
+                return Ok((Some(goal), position >= 0));
+            }
+            if previous.is_some() {
+                return Ok((None, true));
+            }
+            position = goal.position;
         }
-        if previous.is_some() {
-            // Replays are tied to the exact goal, never another student's assignment or variant.
-            return Ok((None, true));
-        }
-        position = goal.position;
     }
 }
 
-async fn usable_candidate(tx: &mut Tx<'_>, task: &Task, g: &mut Goal) -> Result<bool> {
-    if let Some(id) = g.entry_id {
-        let access = crate::lexicon::published::read_learning_in(tx, &[id]).await?;
-        if !access.get(&id).is_some_and(|p| {
+async fn usable_candidate(
+    tx: &mut Tx<'_>,
+    task: &Task,
+    g: &mut Goal,
+    publications: &HashMap<Uuid, CurrentPublication>,
+) -> Result<bool> {
+    if g.entry_id.is_some_and(|id| {
+        !publications.get(&id).is_some_and(|p| {
             p.teaching_eligible
                 && Some(p.archive_generation) == g.archive_generation
                 && (g.exercise.answer.translation.is_none() || p.is_next)
-        }) {
-            return Ok(false);
-        }
+        })
+    }) {
+        return Ok(false);
     }
     if let Some(choice) = &g.exercise.answer.choice
         && let Err(err) = crate::question_bank::source::validate_question(tx, &choice.content).await
@@ -336,16 +368,19 @@ async fn usable_candidate(tx: &mut Tx<'_>, task: &Task, g: &mut Goal) -> Result<
         // Only legacy mixed tasks have a validated spelling fallback.
         g.exercise.answer.choice = None;
     }
-    if let Some(multi) = &g.exercise.answer.multi_select {
-        let ids: Vec<_> = multi.options.iter().map(|o| o.source.entry_id).collect();
-        let publications = crate::lexicon::published::read_learning_in(tx, &ids).await?;
-        if multi.options.iter().any(|o| {
-            !publications
-                .get(&o.source.entry_id)
-                .is_some_and(|p| p.teaching_eligible && p.publication_id == o.source.publication_id)
-        }) {
-            return Ok(false);
-        }
+    if g.exercise
+        .answer
+        .multi_select
+        .as_ref()
+        .is_some_and(|multi| {
+            multi.options.iter().any(|o| {
+                !publications.get(&o.source.entry_id).is_some_and(|p| {
+                    p.teaching_eligible && p.publication_id == o.source.publication_id
+                })
+            })
+        })
+    {
+        return Ok(false);
     }
     if g.exercise.answer.follow_along.is_some()
         && crate::follow_along::source::frozen_audio_key(tx, &speech_question(g, g.id)?)
@@ -437,6 +472,7 @@ pub(super) fn speech_question(
 async fn exercise_view(
     tx: &mut Tx<'_>,
     goal: &Goal,
+    work: Uuid,
     id: Uuid,
     configured: bool,
 ) -> Result<ClassExercise> {
@@ -485,12 +521,12 @@ async fn exercise_view(
         let available = crate::follow_along::source::frozen_audio_key(tx, &q)
             .await?
             .is_some();
-        Some(q.view(available))
+        Some(q.view(available).into())
     } else {
         None
     };
     let translation = if let Some(example) = &snapshot.translation {
-        let progress = super::translation::progress(tx, id).await?;
+        let progress = super::translation::progress(tx, work, id).await?;
         Some(progress.view(example, Utc::now()))
     } else {
         None
@@ -543,7 +579,14 @@ pub(super) async fn next(
         work.blocked |= blocked;
         if let Some(g) = goal {
             question = Some(
-                exercise_view(&mut tx, &g, question_id(id, &task, &g, day)?, configured).await?,
+                exercise_view(
+                    &mut tx,
+                    &g,
+                    id,
+                    question_id(id, &task, &g, day)?,
+                    configured,
+                )
+                .await?,
             );
         } else {
             work.blocked = true;

@@ -317,6 +317,17 @@ async fn class_translation_retries_review_and_reveals_without_double_counting(po
     .await;
     assert_eq!(report["task"]["accuracy"], Value::Null);
     assert_eq!(report["task"]["completed"], 1);
+    let (_, another_work) = assignment(&state, &auth, &list, &["translation"]).await;
+    let (status, foreign) = request(
+        &state,
+        &auth,
+        "POST",
+        &format!("{another_work}/questions/{id}/translation"),
+        json!({"idempotency_key":Uuid::now_v7(),"action":"reveal"}),
+    )
+    .await;
+    assert_eq!(status, 409, "{foreign}");
+    assert_eq!(foreign["code"], "revision_conflict", "{foreign}");
     server.abort();
 }
 

@@ -53,16 +53,22 @@ pub(crate) fn question_view(
             row.source_membership_id,
         )
         .view(visible);
-    Some(LearningFollowAlongQuestion {
-        id: view.id,
-        position: view.position,
-        word: view.word,
-        part_of_speech: view.part_of_speech,
-        ipa: view.ipa,
-        locale: view.locale,
-        meanings: view.meanings,
-        content_available: view.content_available,
-    })
+    Some(view.into())
+}
+
+impl From<crate::follow_along::dto::FollowAlongQuestion> for LearningFollowAlongQuestion {
+    fn from(view: crate::follow_along::dto::FollowAlongQuestion) -> Self {
+        Self {
+            id: view.id,
+            position: view.position,
+            word: view.word,
+            part_of_speech: view.part_of_speech,
+            ipa: view.ipa,
+            locale: view.locale,
+            meanings: view.meanings,
+            content_available: view.content_available,
+        }
+    }
 }
 
 pub(crate) async fn require_current(

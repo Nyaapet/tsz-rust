@@ -418,6 +418,11 @@ async fn class_follow_along_rejects_no_speech_and_records_skip_without_a_grade(p
         .unwrap();
     publish_list(&pool, list).await;
     let (task, work) = assignment(&state, &learner, &json!(list), &["follow_along"]).await;
+    sqlx::query("UPDATE class_goals SET position=position+10 WHERE task_id=$1::uuid")
+        .bind(&task)
+        .execute(&pool)
+        .await
+        .unwrap();
     let (status, turn) = request(
         &state,
         &learner,
@@ -430,6 +435,7 @@ async fn class_follow_along_rejects_no_speech_and_records_skip_without_a_grade(p
     let q = &turn["question"];
     let id = q["id"].as_str().unwrap();
     assert_eq!(q["question_type"], "follow_along");
+    assert_eq!(q["follow_along"]["position"], 11);
     assert_eq!(q["follow_along"]["content_available"], true);
     let path = format!("{work}/questions/{id}/follow-along");
     assert_eq!(

@@ -334,7 +334,7 @@ pub struct ClassExercise {
     pub multi_select: Option<crate::learning_tasks::dto::LearningMultiSelect>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
-    pub follow_along: Option<crate::follow_along::dto::FollowAlongQuestion>,
+    pub follow_along: Option<crate::learning_tasks::dto::LearningFollowAlongQuestion>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub translation: Option<crate::learning_tasks::translation::LearningTranslationQuestion>,
