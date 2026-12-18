@@ -1365,3 +1365,85 @@ async fn check_in_scheduled_coverage_uses_actual_batch_and_freezes_across_rollov
     assert_eq!(rest["streak"], 1);
     timed.close().await;
 }
+
+#[sqlx::test]
+async fn study_board_resumes_and_counts_today(pool: PgPool) {
+    let (state, auth, list) = fixture(&pool, 3).await;
+    let (plan, _) = create_plan(&state, &auth, list, Some(2)).await;
+    let run = open(&state, &auth, &plan).await;
+    let (status, body) = call(
+        &state,
+        &auth,
+        "GET",
+        "/api/v1/me/study-overview",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["today"]["total"], 1);
+    assert_eq!(body["featured"]["action"], "resume");
+    assert_eq!(body["featured"]["run_id"], run["id"]);
+    answer_n(&state, &auth, &run, 2).await;
+    let (_, body) = call(
+        &state,
+        &auth,
+        "GET",
+        "/api/v1/me/study-overview",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(body["today"]["completed"], 1);
+    assert!(body["featured"].is_null());
+    let (_, page) = call(
+        &state,
+        &auth,
+        "GET",
+        "/api/v1/me/study-tasks?source=personal&view=current",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(page["items"][0]["action"], "record");
+    assert_eq!(page["items"][0]["id"], plan["task"]["id"]);
+}
+
+#[sqlx::test]
+async fn study_board_prioritizes_old_active_run_before_pagination(pool: PgPool) {
+    let (state, auth, list) = fixture(&pool, 1).await;
+    let (first, _) = create_plan(&state, &auth, list, None).await;
+    let active = open(&state, &auth, &first).await;
+    for _ in 0..20 {
+        create_plan(&state, &auth, list, None).await;
+    }
+    let (status, body) = call(
+        &state,
+        &auth,
+        "GET",
+        "/api/v1/me/study-overview",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["featured"]["run_id"], active["id"]);
+    assert_eq!(body["today"]["total"], 0);
+    assert_eq!(body["upcoming_total"], 20);
+    assert_eq!(body["upcoming"].as_array().unwrap().len(), 3);
+    let (_, page) = call(
+        &state,
+        &auth,
+        "GET",
+        "/api/v1/me/study-tasks?source=personal&view=pending&page=1&page_size=1",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(page["pagination"]["total"], 21);
+    assert_eq!(page["items"][0]["id"], first["task"]["id"]);
+    let (status, _) = call(
+        &state,
+        &auth,
+        "GET",
+        "/api/v1/me/study-tasks?page_size=0",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 400);
+}

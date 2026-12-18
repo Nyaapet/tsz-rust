@@ -135,6 +135,9 @@ async fn skill_refresh_keeps_two_skills_for_one_sense(pool: PgPool) {
     input["name"] = json!("按能力更新");
     input["preview_fingerprint"] = p["preview_fingerprint"].clone();
     let plan = api(&f, "POST", path, input).await;
+    let board = api(&f, "GET", "/api/v1/me/study-overview", Value::Null).await;
+    assert_eq!(board["featured"]["unit"], "skill", "{board}");
+    assert_eq!(board["featured"]["total"], 8);
     let url = format!("{path}/{}/cycles", plan["task"]["id"].as_str().unwrap());
     let mut req = json!({"operation":"refresh_sources","after_cycle_id":plan["current_cycle"]["id"],"expected_revision":1});
     let shown = api(&f, "POST", &format!("{url}/preview"), req.clone()).await;

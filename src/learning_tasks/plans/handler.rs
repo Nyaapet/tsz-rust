@@ -112,6 +112,9 @@ fn reuse_handwriting(headers: &HeaderMap) -> bool {
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/v1/me/study-overview", get(study::overview))
+        .route("/api/v1/me/study-tasks", get(study::tasks))
+        .route("/api/v1/me/class-tasks/{id}", get(study::class_detail))
         .route("/api/v1/me/learning-plans/preview", post(preview))
         .route("/api/v1/me/learning-plans", get(list).post(create))
         .route("/api/v1/me/learning-plans/featured", get(featured))
@@ -236,7 +239,7 @@ pub async fn featured(
     }))
 }
 
-fn plan_filter(headers: &HeaderMap) -> PlanFilter {
+pub(super) fn plan_filter(headers: &HeaderMap) -> PlanFilter {
     use crate::question_bank::learning as choice;
     let unsupported: Vec<_> = [
         (choice::CHOICE, choice::capable(headers)),

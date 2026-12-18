@@ -5433,5 +5433,59 @@ async fn check_in_custom_item_identity_includes_list(pool: PgPool) {
     assert_eq!(m["days"][0]["total"], 2, "{m}");
 }
 
+#[sqlx::test]
+async fn study_board_offers_next_structured_batch(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let list = structured_cricket_list(&pool, &f).await;
+    let mut input = json!({"task_type":"longterm","wordlist_ids":[list],"question_type":"multi_select_en_to_zh","choice_policy":"strict_tiered_v1"});
+    let preview = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        input.clone(),
+    )
+    .await;
+    input["name"] = json!("长期分批");
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    input["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    let plan = structured_request(&f, "POST", "/api/v1/me/learning-plans", input).await;
+    let path = format!(
+        "/api/v1/me/learning-plans/{}/runs",
+        plan["task"]["id"].as_str().unwrap()
+    );
+    let first =
+        structured_request(&f, "POST", &path, learning_tasks_support::start_body(None)).await;
+    let questions_path = format!(
+        "/api/v1/me/learning-runs/{}/questions",
+        first["id"].as_str().unwrap()
+    );
+    let questions = structured_request(&f, "GET", &questions_path, Value::Null).await;
+    let question = &questions["items"][0];
+    let choices: Vec<_> = question["multi_select"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| matches!(o["definition"].as_str(), Some("板球" | "蟋蟀")))
+        .map(|o| o["option_id"].clone())
+        .collect();
+    assert_eq!(choices.len(), 2);
+    let answer = structured_request(
+        &f, "POST", &learning_tasks_support::answer_path(&first),
+        json!({"idempotency_key":Uuid::now_v7(),"question_id":question["id"],"selected_option_ids":choices}),
+    ).await;
+    assert_eq!(answer["is_correct"], true, "{answer}");
+
+    let board = structured_request(&f, "GET", "/api/v1/me/study-overview", Value::Null).await;
+    assert_eq!(board["featured"]["action"], "start", "{board}");
+    assert_eq!(board["featured"]["run_id"], first["id"]);
+    let second = structured_request(
+        &f,
+        "POST",
+        &path,
+        learning_tasks_support::start_body(first["id"].as_str()),
+    )
+    .await;
+    assert_ne!(first["id"], second["id"]);
+}
 #[path = "question_bank_handler/skills.rs"]
 mod skills;

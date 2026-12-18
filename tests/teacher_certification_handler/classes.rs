@@ -1846,6 +1846,32 @@ async fn check_in_counts_one_shared_assignment_and_caps_last_day(pool: PgPool) {
     draft["idempotency_key"] = json!(Uuid::now_v7());
     let (status, published) = send(&state, "POST", "/api/v1/teacher/tasks", &teacher, draft).await;
     assert_eq!(status, 201, "{published}");
+    let overview = student_read(&state, &student, "/api/v1/me/study-overview").await;
+    assert_eq!(overview["today"]["total"], 1);
+    let work = &overview["featured"];
+    assert_eq!(work["source"], "class");
+    assert_eq!(work["action"], "start");
+    let id: Uuid = serde_json::from_value(work["id"].clone()).unwrap();
+    let path = format!("/api/v1/me/class-tasks/{id}");
+    let details = student_read(&state, &student, &path).await;
+    assert_eq!(details["class_names"].as_array().unwrap().len(), 2);
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT started_at IS NULL FROM class_works WHERE id=$1")
+            .bind(id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap()
+    );
+    let peer = user(&state.pool).await;
+    sqlx::query(
+        "INSERT INTO student_profiles(user_id,cefr_level,english_variant) VALUES($1,'A1','BrE')",
+    )
+    .bind(peer)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    let peer_token = state.token_manager.generate(peer, "student").unwrap();
+    assert_eq!(get(state.clone(), &path, Some(peer_token)).await.0, 404);
     let calendar = "/api/v1/me/check-ins";
     let month = student_read(&state, &student, calendar).await;
     let day = format!("{calendar}/{}", month["business_day"].as_str().unwrap());

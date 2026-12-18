@@ -21,6 +21,7 @@ struct TaskCycle {
 pub(super) enum View {
     Full,
     Featured,
+    Board,
 }
 
 pub(super) async fn load(
@@ -124,12 +125,15 @@ pub(super) async fn load(
         let mastery = cycle.as_ref().and_then(|c| progress.remove(&c.id));
         let item = plan_view(&mut tx, auth, plan, at, cycle, runs.remove(&id), mastery).await?;
         let selected = view == View::Featured && item.can_start;
-        if view == View::Full || items.is_empty() || selected {
+        if view != View::Featured || items.is_empty() || selected {
             items.push(item);
         }
         if selected {
             break;
         }
+    }
+    if view == View::Board {
+        check_legacy_starts(&mut tx, auth, lists, &mut items).await?;
     }
     // Recheck permissions after potentially slow source resolution, without
     // carrying over any run-specific deletion grace to the source cards.
@@ -151,6 +155,56 @@ pub(super) async fn load(
         elapsed_ms = start.elapsed().as_millis() as u64
     );
     Ok(items)
+}
+
+// Older plans have no cycle to establish availability. Check fresh starts once
+// per ordered list batch, leaving frozen active runs under their own access rules.
+async fn check_legacy_starts(
+    tx: &mut Tx<'_>,
+    auth: &AuthUser,
+    lists: &[Uuid],
+    plans: &mut [LearningPlan],
+) -> Result<(), AppError> {
+    use crate::error::ErrorCode;
+    fn needs_pool(p: &LearningPlan) -> bool {
+        p.mode == "legacy_v1"
+            && p.task.state == LearningTaskState::Active
+            && p.task.ends_at.is_none_or(|end| end > p.server_time)
+            && !p.current_run.as_ref().is_some_and(|r| {
+                r.state == LearningRunState::Active
+                    || (r.state == LearningRunState::Completed
+                        && p.task.task_type == LearningTaskType::Daily)
+            })
+    }
+    if !plans.iter().any(needs_pool) {
+        return Ok(());
+    }
+    let supply = match service::pool_for(tx, auth, lists).await {
+        Ok((pool, _, _)) => pool.candidates.len() as i64,
+        // Missing sources or a pool above the legacy entry/question limits
+        // disable this group only. Propagate auth and infrastructure failures.
+        Err(e)
+            if matches!(
+                e.code(),
+                ErrorCode::LearningRunUnavailable | ErrorCode::InvalidRequestBody
+            ) =>
+        {
+            0
+        }
+        Err(e) => return Err(e),
+    };
+    for p in plans.iter_mut().filter(|p| needs_pool(p)) {
+        let target = p.task.daily_question_count.map(i64::from).unwrap_or(supply);
+        p.can_start = target > 0 && supply >= target;
+        p.today_available_count = if p.can_start { target } else { 0 };
+        p.status = if p.can_start {
+            "ready"
+        } else {
+            "source_blocked"
+        }
+        .into();
+    }
+    Ok(())
 }
 
 async fn source_cards(

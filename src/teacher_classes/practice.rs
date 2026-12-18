@@ -118,7 +118,7 @@ impl WorkView {
     }
 }
 
-pub(super) enum WorkScope<'a> {
+pub(crate) enum WorkScope<'a> {
     Mine,
     Filtered {
         ids: &'a [Uuid],
@@ -133,7 +133,7 @@ pub(super) enum WorkScope<'a> {
 }
 
 // Page before joining the coverage and source aggregates. No per-task round trips.
-pub(super) async fn load(
+pub(crate) async fn load(
     tx: &mut Tx<'_>,
     user: Uuid,
     scope: WorkScope<'_>,
@@ -176,7 +176,7 @@ pub(super) async fn load(
     Ok(rows.into_iter().map(|r| r.project(day)).collect())
 }
 
-async fn view(tx: &mut Tx<'_>, user: Uuid, id: Uuid) -> Result<ClassWork> {
+pub(crate) async fn view(tx: &mut Tx<'_>, user: Uuid, id: Uuid) -> Result<ClassWork> {
     load(tx, user, WorkScope::One(id), "", 1, 0)
         .await?
         .pop()
@@ -245,7 +245,7 @@ pub(super) async fn work(
 
 // Match the terminal cases and ordering in WorkView::project: closure wins;
 // otherwise a paused task is not historical even if its deadline has passed.
-async fn task_ids_by_history(
+pub(crate) async fn task_ids_by_history(
     tx: &mut Tx<'_>,
     student: Uuid,
     term: &str,
