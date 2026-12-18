@@ -318,6 +318,17 @@ async fn overview_aggregates_real_data_by_beijing_boundaries(pool: PgPool) {
     seed_completion(&pool, run_a, task_a, user_a).await;
     let run_b = seed_daily_run(&pool, task_b, user_b, "active").await;
     seed_answer(&pool, run_b).await;
+    // Account-level history is valid even for users without student profiles.
+    let projected: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT FROM check_in_slots WHERE user_id=ANY($1))")
+            .bind(&[user_a, user_b][..])
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        !projected,
+        "dashboard history must not create student check-ins"
+    );
 
     // 词条：今天 / 8 天前 / 21 天前各一条未归档；50 天前一条超出 6 周；
     // 今天一条已归档。归档不计入，其余四条计入。

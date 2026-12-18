@@ -118,7 +118,10 @@ BEGIN
         PERFORM pg_advisory_xact_lock(hashtextextended('check-ins/' || tid::text,0));
     END IF;
     SELECT lt.*,c.id cycle,c.state cycle_state,c.earliest_day INTO t
-    FROM learning_tasks lt LEFT JOIN LATERAL (
+    -- Historical account-level learning facts can predate a student profile.
+    -- Project only enrolled students; never block the underlying fact write.
+    FROM learning_tasks lt JOIN student_profiles sp ON sp.user_id=lt.user_id
+    LEFT JOIN LATERAL (
         SELECT * FROM learning_cycles WHERE task_id=lt.id ORDER BY cycle_number DESC LIMIT 1
     ) c ON true WHERE lt.id=tid AND lt.task_type='daily';
     IF NOT FOUND THEN RETURN; END IF;
@@ -260,6 +263,7 @@ BEGIN
         PERFORM pg_advisory_xact_lock(hashtextextended('check-ins/' || wid::text,0));
     END IF;
     SELECT cw.student_id,cw.closed_progress,t.* INTO w FROM class_works cw
+    JOIN student_profiles sp ON sp.user_id=cw.student_id
     JOIN class_tasks t ON t.id=cw.task_id WHERE cw.id=wid AND t.kind='daily';
     IF NOT FOUND THEN RETURN; END IF;
     PERFORM check_in_cut('class',wid,d);
