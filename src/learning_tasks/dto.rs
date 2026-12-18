@@ -224,6 +224,9 @@ pub struct LearningTaskPage {
 pub struct LearningRun {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
+    pub adaptive: Option<super::adaptive::AdaptiveProgress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub translation_summary: Option<super::translation::LearningTranslationSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -316,6 +319,12 @@ pub struct LearningFollowAlongQuestion {
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LearningQuestion {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub feedback_pending: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub adaptive_result: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub translation: Option<super::translation::LearningTranslationQuestion>,

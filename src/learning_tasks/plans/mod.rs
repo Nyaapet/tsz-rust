@@ -1,6 +1,7 @@
 //! Plan creation and cycle operations, reusing task/run/answer facts.
 //! Views live in `queries`, run scheduling in `runs`, and source rebinding in `source_refresh`.
 //! Main record: tsz/docs/features/task-spelling-creation/.
+mod adaptive_pool;
 pub mod dto;
 pub mod handler;
 pub(crate) mod mixed_questions;
@@ -10,6 +11,7 @@ pub(crate) mod readiness;
 mod runs;
 mod source_refresh;
 mod spelling_resume;
+use super::adaptive;
 
 use super::{dto::*, question::*, repository::*, service, translation};
 use crate::{auth::extract::AuthUser, error::AppError, platform::hash_json as hash};
@@ -196,6 +198,9 @@ pub(crate) fn mixed_follow_along_capable(headers: &axum::http::HeaderMap) -> boo
         })
 }
 fn validate(input: &PreviewLearningPlan) -> Result<(), AppError> {
+    if input.weak_from_run_id.is_some() && input.practice_mode.as_deref() != Some(adaptive::MODE) {
+        return Err(invalid("仅词表直练支持再练薄弱词"));
+    }
     if input.translation_mode == Some(TranslationMode::OnlyV1)
         && (input.follow_along_mode.is_some()
             || input.choice_policy.is_some()
@@ -222,6 +227,14 @@ fn validate(input: &PreviewLearningPlan) -> Result<(), AppError> {
     }
     use crate::question_bank::learning as choice;
     let kind = input.question_type.as_deref();
+    if input.practice_mode.as_deref() == Some(adaptive::MODE)
+        && (input.task_type != LearningTaskType::Longterm
+            || input.wordlist_ids.len() != 1
+            || input.reuse_active
+            || matches!(kind, Some(choice::CHOICE | super::handwriting::KIND)))
+    {
+        return Err(invalid("自适应练习仅适用于单份词表直练"));
+    }
     if input.reuse_active
         && (kind != Some(choice::FORM_SPELLING)
             || input.task_type != LearningTaskType::Longterm
@@ -253,7 +266,7 @@ fn validate(input: &PreviewLearningPlan) -> Result<(), AppError> {
     if input
         .practice_mode
         .as_deref()
-        .is_some_and(|m| m != super::mastery::MODE)
+        .is_some_and(|m| m != super::mastery::MODE && m != adaptive::MODE)
     {
         return Err(invalid("练习模式无效"));
     }
@@ -344,6 +357,27 @@ fn multi_select_batches<T>(
     batches
 }
 
+fn adaptive_key(
+    input: &PreviewLearningPlan,
+    settings: &LearningContext,
+    candidates: &[Candidate],
+) -> Result<Vec<u8>, AppError> {
+    let mut words: Vec<_> = candidates
+        .iter()
+        .map(|c| {
+            (
+                &c.unit_key,
+                c.source_membership_id,
+                c.publication_id,
+                c.source_public_generation,
+                &c.answer.custom_word,
+            )
+        })
+        .collect();
+    words.sort_unstable_by_key(|word| word.0);
+    hash(&(input, settings, words))
+}
+
 async fn preview_in(
     tx: &mut Tx<'_>,
     auth: &AuthUser,
@@ -353,19 +387,24 @@ async fn preview_in(
     prepare_multiselect_review: bool,
 ) -> Result<(LearningPlanPreview, Vec<Candidate>), AppError> {
     validate(input)?;
-    let (pool, entry_count, settings) = service::pool_for_plan(
-        tx,
-        auth,
-        &input.wordlist_ids,
-        input.question_type.as_deref(),
-        input.choice_policy.as_deref(),
-        ExtraQuestions {
-            prepare_multiselect_review,
-            follow_along: input.follow_along_mode,
-            translation: input.translation_mode,
-        },
-    )
-    .await?;
+    let extra = ExtraQuestions {
+        prepare_multiselect_review,
+        follow_along: input.follow_along_mode,
+        translation: input.translation_mode,
+    };
+    let (pool, entry_count, settings) = if input.practice_mode.as_deref() == Some(adaptive::MODE) {
+        adaptive_pool::prepare(tx, auth, input, extra).await?
+    } else {
+        service::pool_for_plan(
+            tx,
+            auth,
+            &input.wordlist_ids,
+            input.question_type.as_deref(),
+            input.choice_policy.as_deref(),
+            extra,
+        )
+        .await?
+    };
     let custom_word_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM wordlist_items WHERE wordlist_id=ANY($1) AND entry_id IS NULL",
     )
@@ -379,7 +418,12 @@ async fn preview_in(
     let translation_count = input.translation_mode.map(|_| {
         pool.candidates
             .iter()
-            .filter(|c| c.answer.translation.is_some())
+            .filter(|c| {
+                c.answer.translation.is_some()
+                    || c.alternatives
+                        .iter()
+                        .any(|a| a.answer.translation.is_some())
+            })
             .count() as i64
     });
     let estimated = if input.practice_mode.is_some() {
@@ -402,10 +446,12 @@ async fn preview_in(
     };
     let mut reasons = vec![];
     if input.follow_along_mode.is_some()
-        && !pool
-            .candidates
-            .iter()
-            .any(|c| c.answer.follow_along.is_some())
+        && !pool.candidates.iter().any(|c| {
+            c.answer.follow_along.is_some()
+                || c.alternatives
+                    .iter()
+                    .any(|a| a.answer.follow_along.is_some())
+        })
     {
         reasons.push("词表中没有符合当前口音的正式示范音，暂不能创建跟读任务".into());
     } else if translation_count == Some(0) && count == 0 {
@@ -451,7 +497,41 @@ async fn preview_in(
         }
         days.max(0)
     });
-    let preview_fingerprint = if input.choice_policy.is_some() {
+    let mut adaptive = None;
+    let mut resume_run_id = None;
+    let mut previous_practice = None;
+    if input.practice_mode.as_deref() == Some(adaptive::MODE) {
+        let key = adaptive_key(input, &settings, &pool.candidates)?;
+        let latest: Option<RunRow> = sqlx::query_as(
+            "SELECT r.* FROM learning_tasks t JOIN learning_runs r ON r.task_id=t.id
+             WHERE t.user_id=$1 AND t.direct_practice_key=$2
+               AND ((t.state='active' AND r.state='active') OR r.state='completed')
+             ORDER BY (r.state='active') DESC,r.started_at DESC,r.id DESC LIMIT 1",
+        )
+        .bind(auth.subject)
+        .bind(key)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+        if let Some(run) = latest
+            && let Some(summary) = adaptive::progress(tx, &run).await?
+        {
+            if run.state == LearningRunState::Active {
+                resume_run_id = Some(run.id);
+                adaptive = Some(summary);
+            } else if input.weak_from_run_id.is_none() {
+                previous_practice = Some(PreviousPractice {
+                    run_id: run.id,
+                    weak_count: summary.weak + summary.partial,
+                });
+            }
+        }
+    }
+    // A continuation can survive more answers in this run, but must not
+    // silently create or join another run after completion on a second device.
+    let preview_fingerprint = if let Some(run_id) = resume_run_id {
+        digest(&(input, run_id))?
+    } else if input.choice_policy.is_some() {
         digest(&(
             input,
             &pool.candidates,
@@ -466,6 +546,8 @@ async fn preview_in(
     learner(tx, auth).await?;
     Ok((
         LearningPlanPreview {
+            previous_practice,
+            adaptive,
             practice_readiness: (include_readiness
                 && input.practice_mode.is_some()
                 && !input.reuse_active)
@@ -592,7 +674,7 @@ async fn write_cycle(
                 id,cycle_id,position,source_wordlist_id,source_revision,source_membership_id,
                 source_public_generation,entry_id,entry_archive_generation,publication_id,pos_id,
                 sense_id,definition_id,form_ids,unit_key,prompt_snapshot,answer_snapshot,
-                fingerprint,custom_item_id) ",
+                fingerprint,custom_item_id,adaptive) ",
         );
         let hashes = chunk.iter().map(hash).collect::<Result<Vec<_>, _>>()?;
         insert.push_values(
@@ -623,7 +705,11 @@ async fn write_cycle(
                     .push_bind(sqlx::types::Json(&c.prompt))
                     .push_bind(sqlx::types::Json(answer))
                     .push_bind(fingerprint)
-                    .push_bind(c.custom_item_id);
+                    .push_bind(c.custom_item_id)
+                    .push_bind(
+                        (!c.alternatives.is_empty())
+                            .then(|| sqlx::types::Json(adaptive::Track::new(c))),
+                    );
             },
         );
         insert
@@ -696,6 +782,9 @@ async fn create_with_cache(
     if let Some(id) = prior {
         return detail(pool, auth, id).await;
     }
+    if input.practice_mode.as_deref() == Some(adaptive::MODE) && !input.reuse_active {
+        return Err(invalid("自适应练习仅支持词表直练"));
+    }
     plan_name(&input.name)?;
     validate(&input.preview())?;
     if input.reuse_active
@@ -746,6 +835,9 @@ async fn create_with_cache(
         None => preview_in(&mut tx, auth, &configuration, None, false, false).await?,
     };
     if p.preview_fingerprint != input.preview_fingerprint {
+        if input.practice_mode.as_deref() == Some(adaptive::MODE) {
+            return Err(conflict("续练进度已变化，请重新核对预览"));
+        }
         return Err(conflict("题量、来源或学习设置已变化，请重新核对预览后创建"));
     }
     if p.choice.as_ref().is_some_and(|c| c.unavailable_count > 0) && !input.accept_partial_choice {
@@ -763,7 +855,12 @@ async fn create_with_cache(
             crate::i18n::errors::DetailTemplate::LearningPlanReasons(p.reasons),
         ));
     }
-    let direct_keys = if input.reuse_active {
+    let direct_keys = if input.practice_mode.as_deref() == Some(adaptive::MODE) {
+        Some((
+            adaptive_key(&configuration, &p.settings, &candidates)?,
+            None,
+        ))
+    } else if input.reuse_active {
         let mut scope: Vec<_> = candidates
             .iter()
             .cloned()
@@ -986,6 +1083,7 @@ async fn cycle_preview_in(
         earliest = earliest.max(m.start_date.unwrap_or(day));
     }
     let req = PreviewLearningPlan {
+        weak_from_run_id: None,
         reuse_active: false,
         follow_along_mode: m
             .follow_along_mode
@@ -1167,6 +1265,7 @@ mod structured_policy_tests {
     #[test]
     fn structured_plans_reject_an_implicit_or_unrelated_fallback_policy() {
         let mut plan = PreviewLearningPlan {
+            weak_from_run_id: None,
             reuse_active: false,
             choice_policy: Some("multi_single_v1".into()),
             follow_along_mode: None,

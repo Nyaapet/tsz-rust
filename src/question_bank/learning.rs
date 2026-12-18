@@ -206,7 +206,9 @@ pub async fn capability_guard(
         .get("x-tsz-learning-capabilities")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.split(',').any(|cap| cap.trim() == "wordlist-meanings-v1"));
-    if structured
+    let adaptive = crate::learning_tasks::adaptive::capable(request.headers());
+    if adaptive
+        && structured
         && list_meanings
         && mastery_capable
         && spelling_capable
@@ -280,6 +282,13 @@ pub async fn capability_guard(
         .fetch_optional(&state.pool)
         .await
         .map_err(AppError::internal)?;
+    if !adaptive
+        && kind
+            .as_ref()
+            .is_some_and(|(_, mode, ..)| mode == crate::learning_tasks::adaptive::MODE)
+    {
+        return Err(super::conflict("请更新客户端后继续词表练习"));
+    }
     if kind.as_ref().is_some_and(|(_, _, _, spoken, written)| {
         (!follow_along && *spoken) || (!translation && *written)
     }) {

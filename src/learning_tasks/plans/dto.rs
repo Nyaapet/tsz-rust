@@ -70,6 +70,9 @@ pub(in crate::learning_tasks) struct ExtraQuestions {
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewLearningPlan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub weak_from_run_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub reuse_active: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,6 +100,9 @@ pub struct PreviewLearningPlan {
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateLearningPlan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub weak_from_run_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub follow_along_mode: Option<FollowAlongMode>,
@@ -129,7 +135,9 @@ pub struct CreateLearningPlan {
 impl CreateLearningPlan {
     pub fn preview(&self) -> PreviewLearningPlan {
         PreviewLearningPlan {
+            weak_from_run_id: self.weak_from_run_id,
             reuse_active: self.reuse_active
+                && self.practice_mode.as_deref() != Some(super::super::adaptive::MODE)
                 && self.question_type.as_deref()
                     == Some(crate::question_bank::learning::FORM_SPELLING),
             follow_along_mode: self.follow_along_mode,
@@ -218,7 +226,20 @@ pub struct PracticeTypeReadiness {
 
 #[derive(Clone, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+pub struct PreviousPractice {
+    pub run_id: Uuid,
+    pub weak_count: i64,
+}
+
+#[derive(Clone, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct LearningPlanPreview {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub previous_practice: Option<PreviousPractice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub adaptive: Option<super::super::adaptive::AdaptiveProgress>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub practice_readiness: Option<Vec<PracticeTypeReadiness>>,
@@ -451,6 +472,7 @@ pub enum LearningPlanMode {
     LegacyV1,
     CoverageV1,
     MasteryV1,
+    AdaptiveV1,
 }
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]

@@ -60,8 +60,13 @@ pub async fn capabilities(
             }
             policies
         }),
-        practice_modes: crate::learning_tasks::mastery::capable(&headers)
-            .then(|| vec![crate::learning_tasks::mastery::MODE.into()]),
+        practice_modes: crate::learning_tasks::mastery::capable(&headers).then(|| {
+            let mut modes = vec![crate::learning_tasks::mastery::MODE.into()];
+            if crate::learning_tasks::adaptive::capable(&headers) {
+                modes.push(crate::learning_tasks::adaptive::MODE.into());
+            }
+            modes
+        }),
         question_types,
     })
 }

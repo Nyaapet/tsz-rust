@@ -162,6 +162,21 @@ impl Pool {
         supplement: bool,
         meaning_choice: bool,
     ) -> Result<Option<BankQuestionContent>, AppError> {
+        self.content_avoiding(tx, target, level, supplement, meaning_choice, None)
+            .await
+    }
+
+    /// A new recognition question may exclude one previous distractor. Every replacement
+    /// must still pass the normal semantic, publication and distinctness checks.
+    pub(crate) async fn content_avoiding(
+        &mut self,
+        tx: &mut Tx<'_>,
+        target: &QuestionCandidate,
+        level: &str,
+        supplement: bool,
+        meaning_choice: bool,
+        excluded: Option<Uuid>,
+    ) -> Result<Option<BankQuestionContent>, AppError> {
         self.supplemental_entries.clear();
         self.failure_reason = Some("insufficient_distractors");
         if let std::collections::hash_map::Entry::Vacant(e) =
@@ -243,7 +258,8 @@ impl Pool {
             .chain(std::iter::once(&target.spelling))
             .map(|s| key_v1(s))
             .collect();
-        let entries = HashSet::from([target.source.entry_id]);
+        let mut entries = HashSet::from([target.source.entry_id]);
+        entries.extend(excluded);
         let mut choices: HashMap<Uuid, (Quality, QuestionCandidate)> = HashMap::new();
         // Explicit relations use indexed word lookup; domain pages are shared across targets.
         for key in recalls {

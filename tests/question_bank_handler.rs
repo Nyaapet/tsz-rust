@@ -4926,3 +4926,199 @@ async fn private_practice_uses_only_batch_options_and_never_seeds_public_recall(
 
 #[path = "question_bank_handler/list_meanings.rs"]
 mod list_meanings;
+
+#[sqlx::test]
+async fn adaptive_wordlist_cross_checks_production_before_meaning_and_scopes_weak_words(
+    pool: PgPool,
+) {
+    let f = fixture(&pool).await;
+    let caps = "choice-v1,mastery-v1,wordlist-spelling-v1,strict-choice-v1,practice-config-v1,choice-en-to-zh-v1,adaptive-wordlist-v1";
+    let mut input = json!({"task_type":"longterm","wordlist_ids":[f.list],"schedule":null,"daily_question_count":null,
+        "practice_mode":"adaptive_v1","question_type":"choice_en_to_zh","choice_policy":"mixed_tiered_v1"});
+    let path = "/api/v1/me/learning-plans";
+    let (status, p) =
+        call_with_capabilities(&f, "POST", &format!("{path}/preview"), input.clone(), caps).await;
+    assert_eq!(status, 200, "{p}");
+    let mut body = input.clone();
+    body["idempotency_key"] = json!(Uuid::now_v7());
+    body["preview_fingerprint"] = p["preview_fingerprint"].clone();
+    body["name"] = json!("词义确认");
+    body["reuse_active"] = json!(true);
+    let (status, plan) = call_with_capabilities(&f, "POST", path, body, caps).await;
+    assert_eq!(status, 200, "{plan}");
+    let (status, run) = call_with_capabilities(
+        &f,
+        "POST",
+        &format!("{path}/{}/runs", plan["task"]["id"].as_str().unwrap()),
+        learning_tasks_support::start_body(None),
+        caps,
+    )
+    .await;
+    assert_eq!(status, 200, "{run}");
+    let route = format!("/api/v1/me/learning-runs/{}", run["id"].as_str().unwrap());
+    assert_eq!(call(&f, "GET", &route, Value::Null).await.0, 409);
+    for round in 1..=3 {
+        let (status, page) =
+            call_with_capabilities(&f, "GET", &format!("{route}/questions"), Value::Null, caps)
+                .await;
+        assert_eq!(status, 200, "{page}");
+        let q = &page["items"][round - 1];
+        let answer = if round == 2 {
+            let options = q["meaning_choice"]["options"].as_array().unwrap();
+            options.iter().find(|o| o["definition"] == "苹果").unwrap()["option_id"]
+                .as_str()
+                .unwrap()
+        } else {
+            assert!(q["prompt"].is_object(), "{q}");
+            "wrong"
+        };
+        let (status, receipt) = call_with_capabilities(
+            &f,
+            "POST",
+            &format!("{route}/answers"),
+            learning_tasks_support::answer_body(q, answer),
+            caps,
+        )
+        .await;
+        assert_eq!(status, 200, "{receipt}");
+        if round == 3 {
+            assert_eq!(receipt["run"]["state"], "completed");
+            assert_eq!(receipt["run"]["adaptive"]["partial"], 1);
+        }
+    }
+    let (_, last) =
+        call_with_capabilities(&f, "POST", &format!("{path}/preview"), input.clone(), caps).await;
+    assert_eq!(last["previous_practice"]["run_id"], run["id"]);
+    assert_eq!(last["previous_practice"]["weak_count"], 1);
+    input["weak_from_run_id"] = run["id"].clone();
+    let (status, weak) =
+        call_with_capabilities(&f, "POST", &format!("{path}/preview"), input.clone(), caps).await;
+    assert_eq!(status, 200, "{weak}");
+    assert_eq!(weak["eligible_count"], 1);
+    input["weak_from_run_id"] = json!(Uuid::now_v7());
+    assert_eq!(
+        call_with_capabilities(&f, "POST", &format!("{path}/preview"), input, caps)
+            .await
+            .0,
+        404
+    );
+}
+
+#[sqlx::test]
+async fn adaptive_wordlist_uses_distinct_safe_distractors_for_recognition(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let caps = "choice-v1,mastery-v1,wordlist-spelling-v1,strict-choice-v1,practice-config-v1,choice-en-to-zh-v1,adaptive-wordlist-v1";
+    for (word, zh, gloss) in [
+        ("peach", "桃子", "a fuzzy fruit"),
+        ("plum", "李子", "a purple fruit"),
+    ] {
+        wordlists_support::next::published_entry(&pool, word, &[zh]).await;
+        let sense = json!([{"id":format!("{word}-fruit"),"glosses":[gloss],"hypernyms":[{"word":"fruit"}],"translations":[{"code":"zh","word":zh}]}]);
+        sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator) SELECT id,$1,$1,'noun',$2,'owned-fixture' FROM dictionary.datasets WHERE status='active'").bind(word).bind(sense).execute(&pool).await.unwrap();
+    }
+    let mut body = json!({"task_type":"longterm","wordlist_ids":[f.list],"schedule":null,"daily_question_count":null,
+        "practice_mode":"adaptive_v1","question_type":"choice_en_to_zh","choice_policy":"strict_tiered_v1"});
+    let path = "/api/v1/me/learning-plans";
+    let (status, p) =
+        call_with_capabilities(&f, "POST", &format!("{path}/preview"), body.clone(), caps).await;
+    assert_eq!(status, 200, "{p}");
+    body["idempotency_key"] = json!(Uuid::now_v7());
+    body["preview_fingerprint"] = p["preview_fingerprint"].clone();
+    body["name"] = json!("单选确认");
+    body["reuse_active"] = json!(true);
+    let (status, plan) = call_with_capabilities(&f, "POST", path, body, caps).await;
+    assert_eq!(status, 200, "{plan}");
+    let (status, run) = call_with_capabilities(
+        &f,
+        "POST",
+        &format!("{path}/{}/runs", plan["task"]["id"].as_str().unwrap()),
+        learning_tasks_support::start_body(None),
+        caps,
+    )
+    .await;
+    assert_eq!(status, 200, "{run}");
+    let route = format!("/api/v1/me/learning-runs/{}", run["id"].as_str().unwrap());
+    let mut sets = std::collections::HashSet::new();
+    for round in 1..=3 {
+        let (_, page) =
+            call_with_capabilities(&f, "GET", &format!("{route}/questions"), Value::Null, caps)
+                .await;
+        let q = &page["items"][round - 1];
+        let options = q["meaning_choice"]["options"].as_array().unwrap();
+        let mut definitions: Vec<_> = options
+            .iter()
+            .map(|o| o["definition"].as_str().unwrap().to_owned())
+            .collect();
+        definitions.sort();
+        assert!(sets.insert(definitions), "repeated set in round {round}");
+        let answer = options.iter().find(|o| o["definition"] == "苹果").unwrap()["option_id"]
+            .as_str()
+            .unwrap();
+        let (status, receipt) = call_with_capabilities(
+            &f,
+            "POST",
+            &format!("{route}/answers"),
+            learning_tasks_support::answer_body(q, answer),
+            caps,
+        )
+        .await;
+        assert_eq!(status, 200, "{receipt}");
+        if round < 3 {
+            assert!(receipt["question"]["feedback"].is_null());
+            assert_eq!(receipt["question"]["feedback_pending"], true);
+        }
+        if round == 3 {
+            assert_eq!(receipt["run"]["adaptive"]["independent"], 1);
+        }
+    }
+}
+
+#[sqlx::test]
+async fn adaptive_wordlist_multiselect_keeps_one_word_and_caps_repeated_material(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let list = structured_cricket_list(&pool, &f).await;
+    let caps = format!("{STRUCTURED_CAPS},adaptive-wordlist-v1");
+    let plans = "/api/v1/me/learning-plans";
+    let mut body = json!({"task_type":"longterm","wordlist_ids":[list],"schedule":null,"daily_question_count":null,
+        "practice_mode":"adaptive_v1","question_type":"multi_select_en_to_zh","choice_policy":"strict_tiered_v1"});
+    let (status, p) =
+        call_with_capabilities(&f, "POST", &format!("{plans}/preview"), body.clone(), &caps).await;
+    assert_eq!(status, 200, "{p}");
+    assert_eq!(p["eligible_count"], 1, "{p}");
+    body["idempotency_key"] = json!(Uuid::now_v7());
+    body["preview_fingerprint"] = p["preview_fingerprint"].clone();
+    body["name"] = json!("多选确认");
+    body["reuse_active"] = json!(true);
+    let (status, plan) = call_with_capabilities(&f, "POST", plans, body, &caps).await;
+    assert_eq!(status, 200, "{plan}");
+    let (status, run) = call_with_capabilities(
+        &f,
+        "POST",
+        &format!("{plans}/{}/runs", plan["task"]["id"].as_str().unwrap()),
+        learning_tasks_support::start_body(None),
+        &caps,
+    )
+    .await;
+    assert_eq!(status, 200, "{run}");
+    let route = format!("/api/v1/me/learning-runs/{}", run["id"].as_str().unwrap());
+    for i in 0..3 {
+        let (_, page) =
+            call_with_capabilities(&f, "GET", &format!("{route}/questions"), Value::Null, &caps)
+                .await;
+        let q = &page["items"][i];
+        assert!(q["multi_select"].is_object(), "{q}");
+        let (status, a) = call_with_capabilities(
+            &f,
+            "POST",
+            &format!("{route}/answers"),
+            learning_tasks_support::answer_body(q, "不确定"),
+            &caps,
+        )
+        .await;
+        assert_eq!(status, 200, "{a}");
+        if i == 2 {
+            assert_eq!(a["run"]["state"], "completed");
+            assert_eq!(a["run"]["adaptive"]["independent"], 0);
+        }
+    }
+}

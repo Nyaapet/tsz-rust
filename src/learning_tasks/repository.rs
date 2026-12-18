@@ -190,6 +190,10 @@ pub async fn run(tx: &mut Tx<'_>, auth: &AuthUser, id: Uuid) -> Result<RunRow, A
 #[derive(sqlx::FromRow)]
 pub struct QuestionRow {
     #[sqlx(default)]
+    pub adaptive_result: Option<String>,
+    #[sqlx(default)]
+    pub feedback_pending: bool,
+    #[sqlx(default)]
     pub(crate) translation_progress:
         Option<sqlx::types::Json<super::translation::TranslationProgress>>,
     // Cycle-unit projections have no per-attempt hint event.
@@ -216,6 +220,17 @@ pub async fn questions(tx: &mut Tx<'_>, id: Uuid) -> Result<Vec<QuestionRow>, Ap
         "SELECT id, position, source_wordlist_id, source_membership_id, source_public_generation,
         entry_id, entry_archive_generation, publication_id, pos_id, sense_id, prompt_snapshot, answer_snapshot,
         cycle_unit_id, practice_kind, custom_item_id, translation_progress,
+        CASE WHEN adaptive_round IS NOT NULL THEN
+         (SELECT u.adaptive->>'result' FROM learning_cycle_units u JOIN learning_answers a ON a.id=u.covered_answer_id
+          WHERE u.id=q.cycle_unit_id AND a.question_id=q.id) END AS adaptive_result,
+        CASE WHEN adaptive_round<=2 THEN NOT EXISTS(
+           SELECT FROM learning_questions confirm JOIN learning_answers a ON a.question_id=confirm.id
+           WHERE confirm.run_id=q.run_id AND confirm.cycle_unit_id=q.cycle_unit_id
+           AND confirm.adaptive_round=CASE WHEN EXISTS(
+             SELECT FROM learning_questions first WHERE first.run_id=q.run_id AND first.cycle_unit_id=q.cycle_unit_id
+             AND first.adaptive_round=1 AND (first.answer_snapshot ? 'choice' OR first.answer_snapshot ? 'multi_select')
+           ) THEN 3 ELSE 2 END)
+           ELSE false END AS feedback_pending,
         EXISTS(SELECT FROM learning_question_spelling_hints h WHERE h.question_id=q.id) AS spelling_hint_seen
         FROM learning_questions q WHERE run_id=$1 ORDER BY position",
     )
@@ -755,49 +770,60 @@ pub fn question_view(
             Some(progress) => progress.view(example, Utc::now()),
             None => super::translation::TranslationProgress::default().view(example, Utc::now()),
         });
-    let feedback = a.filter(|_| visible).map(|a| LearningAnswerFeedback {
-        follow_along_outcome: (a.grading_version == super::follow_along::GRADING_VERSION)
-            .then_some(match a.submitted_answer.as_str() {
-                "confirmed" => LearningFollowAlongOutcome::Confirmed,
-                "uncertain" => LearningFollowAlongOutcome::Uncertain,
-                _ => LearningFollowAlongOutcome::Skipped,
-            }),
-        correct_option_ids: snapshot
-            .multi_select
-            .as_ref()
-            .map(|multi| multi.correct_option_ids()),
-        selected_option_ids,
-        answer_id: a.id,
-        submitted_answer: a.submitted_answer.clone(),
-        is_correct: a.is_correct,
-        accepted_at: a.accepted_at,
-        accepted_answers: if let Some(example) = &snapshot.translation {
-            vec![example.reference.clone()]
-        } else if let Some(multi) = &snapshot.multi_select {
-            multi
-                .options
-                .iter()
-                .filter(|o| o.correct)
-                .map(|o| o.definition.clone())
-                .collect()
-        } else if meaning_choice.is_some() {
-            snapshot
+    let pending = q.feedback_pending && a.is_some() && follow_along.is_none();
+    let mut translation = translation;
+    if pending && let Some(view) = &mut translation {
+        view.reference = None;
+        view.first_assessment = None;
+        view.rewrite_assessment = None;
+        view.target_word = None;
+        view.part_of_speech = None;
+    }
+    let feedback = a
+        .filter(|_| visible && !pending)
+        .map(|a| LearningAnswerFeedback {
+            follow_along_outcome: (a.grading_version == super::follow_along::GRADING_VERSION)
+                .then_some(match a.submitted_answer.as_str() {
+                    "confirmed" => LearningFollowAlongOutcome::Confirmed,
+                    "uncertain" => LearningFollowAlongOutcome::Uncertain,
+                    _ => LearningFollowAlongOutcome::Skipped,
+                }),
+            correct_option_ids: snapshot
+                .multi_select
+                .as_ref()
+                .map(|multi| multi.correct_option_ids()),
+            selected_option_ids,
+            answer_id: a.id,
+            submitted_answer: a.submitted_answer.clone(),
+            is_correct: a.is_correct,
+            accepted_at: a.accepted_at,
+            accepted_answers: if let Some(example) = &snapshot.translation {
+                vec![example.reference.clone()]
+            } else if let Some(multi) = &snapshot.multi_select {
+                multi
+                    .options
+                    .iter()
+                    .filter(|o| o.correct)
+                    .map(|o| o.definition.clone())
+                    .collect()
+            } else if meaning_choice.is_some() {
+                snapshot
+                    .choice
+                    .as_ref()
+                    .map(|choice| vec![choice.content.target.definition.clone()])
+                    .unwrap_or_default()
+            } else {
+                snapshot.answers
+            },
+            correct_option_id: snapshot
                 .choice
                 .as_ref()
-                .map(|choice| vec![choice.content.target.definition.clone()])
-                .unwrap_or_default()
-        } else {
-            snapshot.answers
-        },
-        correct_option_id: snapshot
-            .choice
-            .as_ref()
-            .map(|choice| choice.correct_option_id.clone()),
-        explanation: snapshot
-            .choice
-            .as_ref()
-            .map(|choice| choice.content.explanation.clone()),
-    });
+                .map(|choice| choice.correct_option_id.clone()),
+            explanation: snapshot
+                .choice
+                .as_ref()
+                .map(|choice| choice.content.explanation.clone()),
+        });
     let spoken = snapshot.follow_along.is_some();
     let form_spelling = (visible
         && snapshot.form_spelling
@@ -806,6 +832,8 @@ pub fn question_view(
         && multi_select.is_none())
     .then_some(true);
     Ok(LearningQuestion {
+        feedback_pending: pending.then_some(true),
+        adaptive_result: q.adaptive_result.clone(),
         follow_along,
         form_spelling,
         practice_kind: (q.practice_kind != "new").then(|| q.practice_kind.clone()),
@@ -900,6 +928,7 @@ pub async fn run_view(
     }
     let translation_summary = (translations.question_count > 0).then_some(translations);
     Ok(LearningRun {
+        adaptive: super::adaptive::progress(tx, row).await?,
         translation_summary,
         practice_mode: row.practice_mode.clone(),
         id: row.id,

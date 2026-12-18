@@ -212,6 +212,7 @@ pub(in crate::learning_tasks) async fn candidates(
                 form_ids.dedup();
                 let prompt = prompt(&example);
                 result.push(Candidate {
+                    alternatives: vec![],
                     custom_item_id: None,
                     source_wordlist_id: source.wordlist_id,
                     source_revision: source.revision,
