@@ -16,7 +16,7 @@ use crate::{error::AppError, question_bank::learning as choice};
 pub(crate) use inventory::prepare;
 use serde::{Deserialize, Serialize};
 pub(crate) use store::{freeze_slots, groups, progress, record, register, select_units};
-pub(crate) use store::{resume_preview, rotate_choices};
+pub(crate) use store::{replacement_budget, resume_preview, rotate_choices};
 use utoipa::ToSchema;
 pub(crate) const MODE: &str = "skill_v1";
 

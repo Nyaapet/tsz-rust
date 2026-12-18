@@ -4,6 +4,7 @@ use super::{
 };
 use crate::learning_tasks::{
     adaptive,
+    dto::LearningRunState,
     question::{AnswerSnapshot, business_window},
     repository::{QuestionRow, RunRow, conflict},
 };
@@ -202,6 +203,34 @@ pub(crate) async fn groups(
     Ok(())
 }
 
+/// A cancelled or invalidated run can only be replaced for its unused
+/// allowance. The effective state may already reflect a lost source that
+/// has not yet been persisted. Direct practice has no daily boundary.
+pub(crate) async fn replacement_budget(
+    tx: &mut Tx<'_>,
+    run: &RunRow,
+    state: LearningRunState,
+    cycle: Uuid,
+    day: NaiveDate,
+) -> Result<Option<usize>, AppError> {
+    if !matches!(
+        state,
+        LearningRunState::Cancelled | LearningRunState::Invalidated
+    ) || run.cycle_id != Some(cycle)
+        || run.business_day.is_some_and(|d| d != day)
+    {
+        return Ok(None);
+    }
+    let answered: i64 = sqlx::query_scalar("SELECT count(*) FROM learning_answers WHERE run_id=$1")
+        .bind(run.id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+    Ok(Some(
+        (run.target_count as usize).saturating_sub(answered as usize),
+    ))
+}
+
 /// The direct key includes the published members, settings and eligible materials.
 /// Do not advertise a fresh full batch when the same scope already has progress.
 pub(crate) async fn resume_preview(
@@ -213,13 +242,17 @@ pub(crate) async fn resume_preview(
 ) -> Result<Option<Uuid>, AppError> {
     let Some(cycle)=sqlx::query_scalar::<_,Uuid>("SELECT c.id FROM learning_tasks t JOIN learning_cycles c ON c.task_id=t.id WHERE t.user_id=$1 AND t.generation_policy='skill_v1' AND t.state='active' AND t.direct_practice_key=$2 AND c.state='active'")
  .bind(user).bind(key).fetch_optional(&mut **tx).await.map_err(AppError::internal)? else{return Ok(None)};
-    let current: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM learning_runs WHERE cycle_id=$1 AND state='active'")
-            .bind(cycle)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(AppError::internal)?;
-    if let Some(run) = current {
+    let current: Option<RunRow> = sqlx::query_as(
+        "SELECT * FROM learning_runs WHERE cycle_id=$1 ORDER BY started_at DESC,id DESC LIMIT 1",
+    )
+    .bind(cycle)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
+    if let Some(row) = &current
+        && row.state == LearningRunState::Active
+    {
+        let run = row.id;
         let groups:Vec<(String,i64,i64)>=sqlx::query_as("SELECT g.skill,count(*),count(*) FILTER(WHERE q.practice_kind='review') FROM learning_questions q JOIN learning_skill_goals g ON g.unit_id=q.cycle_unit_id JOIN learning_skill_slots s ON s.question_id=q.id LEFT JOIN learning_answers a ON a.question_id=q.id WHERE q.run_id=$1 AND a.id IS NULL GROUP BY s.group_index,g.skill ORDER BY s.group_index")
  .bind(run).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
         preview.main_count = groups.iter().map(|g| g.1 as i32).sum();
@@ -240,7 +273,17 @@ pub(crate) async fn resume_preview(
             .fetch_all(&mut **tx)
             .await
             .map_err(AppError::internal)?;
-    let (_, mut next) = plan_batch(tx, cycle, &ids, day, 20).await?;
+    let remaining = if let Some(row) = &current {
+        replacement_budget(tx, row, row.state, cycle, day).await?
+    } else {
+        None
+    };
+    let (_, mut next) = plan_batch(tx, cycle, &ids, day, remaining.unwrap_or(20)).await?;
+    if remaining.is_some_and(|n| next.main_count as usize != n) {
+        return Err(crate::learning_tasks::repository::conflict(
+            "剩余题源不足，已保留作答记录。请重新确认来源",
+        ));
+    }
     next.goal_count = preview.goal_count;
     next.exclusions = std::mem::take(&mut preview.exclusions);
     next.frequencies = std::mem::take(&mut preview.frequencies);

@@ -90,18 +90,9 @@ pub(super) async fn start_with_cache(
                 row.state = view.state;
             }
         }
-        // A replacement is a new, independently authorized batch. Preserve the
-        // original answers and never charge the learner a second full quota.
-        if skill
-            && matches!(
-                row.state,
-                LearningRunState::Invalidated | LearningRunState::Cancelled
-            )
-            && row.cycle_id == Some(c.id)
-            && row.business_day.is_none_or(|d| d == day)
-        {
-            let answered = answers(&mut tx, last).await?.len();
-            remainder = Some((row.target_count as usize).saturating_sub(answered));
+        if skill {
+            remainder =
+                super::skills::replacement_budget(&mut tx, &row, row.state, c.id, day).await?;
         }
         if row.state == LearningRunState::Active && row.expires_at.is_some_and(|e| e <= at) {
             sqlx::query("UPDATE learning_runs SET state='expired' WHERE id=$1")

@@ -704,19 +704,7 @@ async fn skill_refresh_never_restarts_daily_budget(pool: PgPool) {
     let (s, a, _, plan, run) = frozen_daily(&pool, 3).await;
     let path = format!("{PLANS}/{}", plan["task"]["id"].as_str().unwrap());
     for _ in 0..2 {
-        let detail = api(&s, &a, "GET", &path, Value::Null).await;
-        let mut input = json!({"after_cycle_id":detail["current_cycle"]["id"],"expected_revision":detail["task"]["revision"],"operation":"refresh_sources"});
-        let p = api(
-            &s,
-            &a,
-            "POST",
-            &format!("{path}/cycles/preview"),
-            input.clone(),
-        )
-        .await;
-        input["preview_fingerprint"] = p["preview"]["preview_fingerprint"].clone();
-        input["idempotency_key"] = json!(Uuid::now_v7());
-        api(&s, &a, "POST", &format!("{path}/cycles"), input).await;
+        reconfirm(&s, &a, &path).await;
     }
     let detail = api(&s, &a, "GET", &path, Value::Null).await;
     assert_eq!(detail["today_available_count"], 1);
@@ -791,4 +779,69 @@ async fn skill_preview_offers_unfinished_old_wordlist_run(pool: PgPool) {
     new["skill_config"] = json!({"entry":"wordlist","question_types":["spelling"]});
     let fresh = api(&s, &a, "POST", &format!("{PLANS}/preview"), new).await;
     assert_eq!(fresh["skill_preview"]["legacy_resume_run_id"], run["id"]);
+}
+
+async fn reconfirm(s: &AppState, a: &AuthUser, path: &str) {
+    let detail = api(s, a, "GET", path, Value::Null).await;
+    let mut input = json!({"after_cycle_id":detail["current_cycle"]["id"],"expected_revision":detail["task"]["revision"],"operation":"refresh_sources"});
+    let p = api(
+        s,
+        a,
+        "POST",
+        &format!("{path}/cycles/preview"),
+        input.clone(),
+    )
+    .await;
+    input["preview_fingerprint"] = p["preview"]["preview_fingerprint"].clone();
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    api(s, a, "POST", &format!("{path}/cycles"), input).await;
+}
+
+#[sqlx::test]
+async fn skill_direct_preview_matches_replacement_after_reconfirmation(pool: PgPool) {
+    let (mut s, a, list) = fixture(&pool, 1).await;
+    s.learning_skills_enabled = true;
+    for i in 0..24u8 {
+        sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,custom_word,position) VALUES($1,gen_random_uuid(),$2,$3)")
+   .bind(list).bind(json!({"word":format!("sample{}",char::from(b'a'+i)),"definition":format!("样本{i:02}")}))
+   .bind(i32::from(i)+1).execute(&pool).await.unwrap();
+    }
+    let mut input = preview_body(list, None);
+    input["practice_mode"] = json!("skill_v1");
+    input["skill_config"] = json!({"entry":"wordlist","question_types":["spelling"]});
+    let original = api(&s, &a, "POST", &format!("{PLANS}/preview"), input.clone()).await;
+    assert_eq!(original["skill_preview"]["main_count"], 20);
+    let mut b = input.clone();
+    b["preview_fingerprint"] = original["preview_fingerprint"].clone();
+    b["idempotency_key"] = json!(Uuid::now_v7());
+    b["name"] = json!("直练剩余");
+    let plan = api(&s, &a, "POST", PLANS, b).await;
+    let path = format!("{PLANS}/{}", plan["task"]["id"].as_str().unwrap());
+    let run = api(&s, &a, "POST", &format!("{path}/runs"), start_body(None)).await;
+    let qs = api(
+        &s,
+        &a,
+        "GET",
+        &format!(
+            "/api/v1/me/learning-runs/{}/questions",
+            run["id"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await;
+    for q in &qs["items"].as_array().unwrap()[..10] {
+        api(&s, &a, "POST", &answer_path(&run), answer_body(q, "wrong")).await;
+    }
+    reconfirm(&s, &a, &path).await;
+    let preview = api(&s, &a, "POST", &format!("{PLANS}/preview"), input).await;
+    let detail = api(&s, &a, "GET", &path, Value::Null).await;
+    let mut request = start_body(run["id"].as_str());
+    request["expected_revision"] = detail["task"]["revision"].clone();
+    let remaining = api(&s, &a, "POST", &format!("{path}/runs"), request).await;
+    assert_eq!(remaining["target_count"], 10);
+    assert_eq!(
+        preview["skill_preview"]["main_count"],
+        remaining["target_count"]
+    );
+    assert_eq!(detail["today_available_count"], remaining["target_count"]);
 }

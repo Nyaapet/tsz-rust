@@ -261,17 +261,11 @@ async fn plan_view(
                 .filter(|u| u.available)
                 .map(|u| u.id)
                 .collect::<Vec<_>>();
-            let remainder = current_run
-                .as_ref()
-                .filter(|r| {
-                    matches!(
-                        r.state,
-                        LearningRunState::Invalidated | LearningRunState::Cancelled
-                    ) && rr.as_ref().is_some_and(|last| {
-                        last.cycle_id == Some(c.id) && last.business_day.is_none_or(|d| d == day)
-                    })
-                })
-                .map(|r| (r.target_count as usize).saturating_sub(r.answered_count as usize));
+            let remainder = if let Some((run, view)) = rr.as_ref().zip(current_run.as_ref()) {
+                super::super::skills::replacement_budget(tx, run, view.state, c.id, day).await?
+            } else {
+                None
+            };
             let supply = super::super::skills::select_units(
                 tx,
                 c.id,
