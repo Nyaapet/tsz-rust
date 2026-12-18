@@ -178,6 +178,17 @@ impl QuestionHandle<'_> {
                 None
             }
         };
+        // First-pass adaptive questions defer the model answer and the guided rewrite.
+        if q.feedback_pending
+            && q.practice_kind == "new"
+            && work.is_none()
+            && progress
+                .first
+                .as_ref()
+                .is_some_and(|attempt| attempt.assessment.is_some() && !attempt.retryable)
+        {
+            progress.completed = true;
+        }
         // Admit remote work before committing the check lease, attempt and request key.
         let admission = match (&work, &self.state.translation_reviewer) {
             (Some(_), Some(reviewer)) => Some(reviewer.admit(self.state, self.auth.subject).await?),

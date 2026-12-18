@@ -10,6 +10,7 @@ pub mod service;
 
 pub mod plans;
 
+pub(crate) mod adaptive;
 pub(crate) mod mastery;
 
 pub mod audio;

@@ -1551,7 +1551,8 @@ pub(crate) async fn refresh_run(
     let rows: Vec<PlannedQuestion> = sqlx::query_as(
         "SELECT q.*, r.seed AS run_seed FROM learning_questions q
          JOIN learning_runs r ON r.id=q.run_id
-         WHERE q.run_id=$1 AND (q.answer_snapshot#>>'{multi_select,list_scoped}'='true'
+         WHERE q.run_id=$1 AND NOT EXISTS (SELECT FROM learning_answers a WHERE a.question_id=q.id)
+           AND (q.answer_snapshot#>>'{multi_select,list_scoped}'='true'
              OR q.answer_snapshot#>>'{choice,strategy_version}'=$2)
          ORDER BY q.position",
     )

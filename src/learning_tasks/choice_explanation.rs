@@ -47,7 +47,7 @@ pub async fn read(
         .choice
         .filter(|c| !c.deferred && c.options.len() == 4)
         .ok_or_else(missing)?;
-    if !answers(&mut tx, id).await?.contains_key(&question_id) {
+    if q.feedback_pending || !answers(&mut tx, id).await?.contains_key(&question_id) {
         return Err(AppError::forbidden(ErrorCode::Forbidden, "请先完成作答"));
     }
     let options = choice

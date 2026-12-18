@@ -417,9 +417,12 @@ async fn plan_view(
         )
     };
     let mastery = progress.map(|p| p.summary);
-    let can_next =
-        mastery.is_none() && open && cycle.as_ref().is_some_and(|c| c.state == "completed");
-    let can_restart = mastery.is_none()
+    let can_next = m.generation_policy != super::super::adaptive::MODE
+        && mastery.is_none()
+        && open
+        && cycle.as_ref().is_some_and(|c| c.state == "completed");
+    let can_restart = m.generation_policy != super::super::adaptive::MODE
+        && mastery.is_none()
         && open
         && cycle
             .as_ref()
@@ -483,6 +486,7 @@ async fn plan_view(
 
 pub struct PlanFilter {
     pub unsupported_types: Vec<&'static str>,
+    pub include_adaptive: bool,
     pub include_mastery: bool,
     pub include_configured: bool,
     pub include_follow_along: bool,
@@ -505,7 +509,7 @@ async fn page_rows(
             AND question_type <> ALL($3::text[]) AND ($4 OR generation_policy<>'mastery_v1')
             AND ($5 OR choice_policy IS DISTINCT FROM 'mixed_tiered_v1')
             AND ($6 OR follow_along_mode IS NULL) AND ($7 OR translation_mode IS NULL)
-            AND ($8 OR direct_practice_key IS NULL)
+            AND ($8 OR direct_practice_key IS NULL) AND ($11 OR generation_policy<>'adaptive_v1')
          ORDER BY created_at DESC,id DESC LIMIT $9 OFFSET $10",
     )
     .bind(auth.subject)
@@ -518,6 +522,7 @@ async fn page_rows(
     .bind(view == batch::View::Featured)
     .bind(i64::from(s))
     .bind(i64::from(p - 1) * i64::from(s))
+    .bind(filter.include_adaptive)
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::internal)

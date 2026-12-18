@@ -882,6 +882,8 @@ async fn remember(tx: &mut Tx<'_>, auth: &AuthUser, answer: Uuid, g: &Goal) -> R
         return Ok(());
     };
     let q = repository::QuestionRow {
+        adaptive_result: None,
+        feedback_pending: false,
         id: g.id,
         position: g.position,
         entry_id: g.entry_id,

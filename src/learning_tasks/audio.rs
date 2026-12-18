@@ -119,9 +119,13 @@ async fn read_in(
         .ok_or_else(unavailable)?;
     let answers = answers(&mut tx, id).await?;
     let answered = answers.contains_key(&question_id);
+    if answered && q.feedback_pending {
+        return Err(unavailable());
+    }
     let snapshot: AnswerSnapshot =
         serde_json::from_value(q.answer_snapshot.clone()).map_err(AppError::internal)?;
-    let structured = matches!(run.question_type.as_str(), MULTI_SELECT | FORM_SPELLING);
+    let structured = matches!(run.question_type.as_str(), MULTI_SELECT | FORM_SPELLING)
+        || run.practice_mode.as_deref() == Some(super::adaptive::MODE);
     let form_spelling = structured
         && snapshot.form_spelling
         && snapshot.choice.is_none()

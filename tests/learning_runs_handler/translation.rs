@@ -12,7 +12,7 @@ use tower::ServiceExt;
 use tsz_rust::{auth::extract::AuthUser, state::AppState};
 use uuid::Uuid;
 
-const CAPS: &str = "practice-config-v1,mastery-v1,translation-v1,choice-v1,strict-choice-v1,wordlist-spelling-v1,choice-en-to-zh-v1,multi-select-v1,mixed-follow-along-v1";
+const CAPS: &str = "practice-config-v1,mastery-v1,translation-v1,choice-v1,strict-choice-v1,wordlist-spelling-v1,choice-en-to-zh-v1,multi-select-v1,mixed-follow-along-v1,adaptive-wordlist-v1";
 const REFERENCE: &str = "Centre the picture on the wall.";
 const PROMPT: &str = "把画放在墙面正中央。";
 const PARAPHRASE: &str = "Put the picture in the middle of the wall.";
@@ -983,4 +983,60 @@ async fn translation_replays_failed_assessment_and_ignores_a_late_review_after_r
     assert_eq!(late["run"]["translation_summary"]["uncertain_count"], 1);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     server.abort();
+}
+
+#[sqlx::test]
+async fn adaptive_wordlist_translation_needs_distinct_examples_without_leaking_the_reference(
+    pool: PgPool,
+) {
+    let (state, auth, list) = direct_translation_list(&pool).await;
+    let plan=create_direct_plan(&state,&auth,json!({"task_type":"longterm","wordlist_ids":[list],"daily_question_count":null,"schedule":null,
+    "practice_mode":"adaptive_v1","translation_mode":"only_v1"}),true).await;
+    let run = ok(
+        &state,
+        &auth,
+        "POST",
+        &format!(
+            "/api/v1/me/learning-plans/{}/runs",
+            plan["task"]["id"].as_str().unwrap()
+        ),
+        learning_tasks_support::start_body(None),
+    )
+    .await;
+    let questions = format!(
+        "/api/v1/me/learning-runs/{}/questions",
+        run["id"].as_str().unwrap()
+    );
+    for i in 0..4 {
+        let page = ok(&state, &auth, "GET", &questions, Value::Null).await;
+        let q = &page["items"][i];
+        let answer = if i == 0 {
+            step("submit", Some(REFERENCE))
+        } else {
+            step("reveal", None)
+        };
+        let receipt = ok(
+            &state,
+            &auth,
+            "POST",
+            &format!("{questions}/{}/translation", q["id"].as_str().unwrap()),
+            answer,
+        )
+        .await;
+        if i == 0 {
+            assert_eq!(receipt["question"]["feedback_pending"], true);
+            assert!(
+                receipt["question"]["translation"]
+                    .get("reference")
+                    .is_none()
+            );
+        }
+        if receipt["run"]["state"] == "completed" {
+            assert!(i >= 1);
+            assert_eq!(receipt["run"]["adaptive"]["independent"], 0);
+            assert_eq!(receipt["run"]["adaptive"]["remaining"], 0);
+            return;
+        }
+    }
+    panic!("translation did not finish");
 }

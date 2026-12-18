@@ -326,9 +326,15 @@ pub(in crate::learning_tasks) async fn record(
     let at = now(tx).await?;
     let answer_id = Uuid::now_v7();
     sqlx::query("INSERT INTO learning_answers(id,run_id,question_id,request_key,request_hash,submitted_answer,normalized_answer,is_correct,accepted_at,grading_version,cycle_unit_id,is_repeat) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)").bind(answer_id).bind(id).bind(q.id).bind(request_key).bind(h).bind(submitted).bind(normalized).bind(correct).bind(at).bind(grading_version).bind(q.cycle_unit_id).bind(q.practice_kind!="new").execute(&mut **tx).await.map_err(AppError::internal)?;
-    plans::cover(tx, q.cycle_unit_id, answer_id).await?;
-    let mut target_count = row.target_count;
-    if row.practice_mode.is_some() {
+    use crate::learning_tasks::adaptive;
+    let adaptive_run = row.practice_mode.as_deref() == Some(adaptive::MODE);
+    let mut target_count = Some(row.target_count);
+    if adaptive_run {
+        target_count = adaptive::record(tx, &context, answer_id, &practice, correct).await?;
+    } else {
+        plans::cover(tx, q.cycle_unit_id, answer_id).await?;
+    }
+    if !adaptive_run && row.practice_mode.is_some() {
         match practice {
             PracticeEvidence::TranslationIndependent => mastery::record(tx, q, true, true).await?,
             PracticeEvidence::TranslationMistake => mastery::record(tx, q, false, true).await?,
@@ -357,7 +363,7 @@ pub(in crate::learning_tasks) async fn record(
                 })
                 .count();
             if mastery::retry(tx, row, q, remaining, ranking_enabled).await? {
-                target_count += 1;
+                target_count = Some(row.target_count + 1);
             }
         }
     }
@@ -369,7 +375,7 @@ pub(in crate::learning_tasks) async fn record(
     .await
     .map_err(AppError::internal)?;
     let mut completed = false;
-    if answered == i64::from(target_count) {
+    if let Some(target_count) = target_count.filter(|&target| answered == i64::from(target)) {
         completed = true;
         let completion_id = Uuid::now_v7();
         sqlx::query("INSERT INTO learning_completions(id,run_id,task_id,user_id,task_type,business_day,task_revision,target_count,answered_count,correct_count,completed_at,generation_version,grading_version,question_type) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)").bind(completion_id).bind(id).bind(task_id).bind(auth.subject).bind(row.task_type).bind(row.business_day).bind(row.task_revision).bind(target_count).bind(answered as i32).bind(correct_count as i32).bind(at).bind(&row.generation_version).bind(&row.grading_version).bind(&row.question_type).execute(&mut **tx).await.map_err(AppError::internal)?;
@@ -419,6 +425,7 @@ pub(in crate::learning_tasks) async fn record(
         plans::cancel_cycles(tx, task_id).await?;
     }
     if memory_enabled
+        && !adaptive_run
         && access.practice_run.is_none()
         && grading_version == GRADING_VERSION
         && q.practice_kind != "retry"

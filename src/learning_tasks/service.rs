@@ -99,15 +99,11 @@ pub(super) async fn pool_for_plan(
 ) -> Result<(CandidatePool, i64, LearningContext), AppError> {
     pool_for_policy(tx, auth, ids, question_type, true, policy, extra).await
 }
-async fn pool_for_policy(
+pub(super) async fn plan_sources(
     tx: &mut Tx<'_>,
     auth: &AuthUser,
     ids: &[Uuid],
-    question_type: Option<&str>,
-    wordlist: bool,
-    policy: Option<&str>,
-    extra: super::plans::dto::ExtraQuestions,
-) -> Result<(CandidatePool, i64, LearningContext), AppError> {
+) -> Result<(LearningContext, SourceAccess, i64), AppError> {
     let context = learner(tx, auth).await?;
     let access = sources(tx, auth, ids).await?;
     if access.lists.len() != ids.len() {
@@ -117,6 +113,20 @@ async fn pool_for_policy(
     if entries.len() > 1000 {
         return Err(invalid("来源超过 1000 个词条，请拆分任务"));
     }
+    let count = entries.len() as i64;
+    Ok((context, access, count))
+}
+
+async fn pool_for_policy(
+    tx: &mut Tx<'_>,
+    auth: &AuthUser,
+    ids: &[Uuid],
+    question_type: Option<&str>,
+    wordlist: bool,
+    policy: Option<&str>,
+    extra: super::plans::dto::ExtraQuestions,
+) -> Result<(CandidatePool, i64, LearningContext), AppError> {
+    let (context, access, entry_count) = plan_sources(tx, auth, ids).await?;
     let candidates = if extra.follow_along.is_some() || extra.translation.is_some() {
         super::plans::mixed_questions::pool(tx, &access, &context, question_type, policy, extra)
             .await?
@@ -135,7 +145,7 @@ async fn pool_for_policy(
     if candidates.candidates.len() > 2000 {
         return Err(invalid("候选超过 2000 题，请拆分任务"));
     }
-    Ok((candidates, entries.len() as i64, context))
+    Ok((candidates, entry_count, context))
 }
 pub(super) async fn candidates_for_sources(
     tx: &mut Tx<'_>,

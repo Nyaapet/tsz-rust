@@ -612,6 +612,7 @@ mod tests {
         fn slot(name: &str) -> Slot {
             let id = Uuid::now_v7();
             let base = Candidate {
+                alternatives: vec![],
                 custom_item_id: None,
                 source_wordlist_id: Uuid::nil(),
                 source_revision: 1,

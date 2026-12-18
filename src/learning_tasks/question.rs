@@ -45,8 +45,10 @@ pub struct AnswerSnapshot {
     pub keys: Vec<String>,
     pub normalization_version: i16,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Candidate {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) alternatives: Vec<Candidate>,
     pub custom_item_id: Option<Uuid>,
     pub source_wordlist_id: Uuid,
     pub source_revision: i64,
@@ -392,6 +394,7 @@ fn build_with_policy(
                     || !has_base
                     || contains_answer;
                 pool.candidates.push(Candidate {
+                    alternatives: vec![],
                     custom_item_id: None,
                     source_wordlist_id: source.wordlist_id,
                     source_revision: source.revision,
@@ -433,6 +436,7 @@ pub fn custom_candidate(
         return Err(CustomExclusion::AnswerInPrompt);
     }
     Ok(Candidate {
+        alternatives: vec![],
         custom_item_id: Some(source.item_id),
         source_wordlist_id: source.wordlist_id,
         source_revision: revision,

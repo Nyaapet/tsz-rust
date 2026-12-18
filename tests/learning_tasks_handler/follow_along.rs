@@ -1180,3 +1180,122 @@ async fn task_call_with_capability(
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     )
 }
+
+#[sqlx::test]
+async fn adaptive_wordlist_mixes_spelling_and_follow_along_without_voice_mastery(pool: PgPool) {
+    let (state, auth, list, _, _) = equipped(&pool).await;
+    tsz_rust::lexicon_next::backfill_learning_publications(&pool)
+        .await
+        .unwrap();
+    let caps = ",choice-v1,choice-en-to-zh-v1,strict-choice-v1,multi-select-v1,adaptive-wordlist-v1,practice-readiness-v1";
+    let mut body = json!({"task_type":"longterm","wordlist_ids":[list],"schedule":null,"daily_question_count":null,
+        "practice_mode":"adaptive_v1","follow_along_mode":"mixed_v1"});
+    let plans = "/api/v1/me/learning-plans";
+    let (status, p) = task_call_with_capability(
+        &state,
+        &auth,
+        "POST",
+        &format!("{plans}/preview"),
+        body.clone(),
+        caps,
+    )
+    .await;
+    assert_eq!(status, 200, "{p}");
+    assert_eq!(p["can_create"], true, "{p}");
+    assert!(
+        p.get("practice_readiness").is_none(),
+        "adaptive runs use word counts"
+    );
+    body["idempotency_key"] = json!(Uuid::now_v7());
+    body["preview_fingerprint"] = p["preview_fingerprint"].clone();
+    body["name"] = json!("跟读混练");
+    body["reuse_active"] = json!(true);
+    let (status, plan) = task_call_with_capability(&state, &auth, "POST", plans, body, caps).await;
+    assert_eq!(status, 200, "{plan}");
+    let (status, run) = task_call_with_capability(
+        &state,
+        &auth,
+        "POST",
+        &format!("{plans}/{}/runs", plan["task"]["id"].as_str().unwrap()),
+        json!({"idempotency_key":Uuid::now_v7(),"expected_revision":1,"after_run_id":null}),
+        caps,
+    )
+    .await;
+    assert_eq!(status, 200, "{run}");
+    let path = format!("/api/v1/me/learning-runs/{}", run["id"].as_str().unwrap());
+    let mut spoken = 0;
+    for turn in 1..=4 {
+        let (_, page) = task_call_with_capability(
+            &state,
+            &auth,
+            "GET",
+            &format!("{path}/questions"),
+            Value::Null,
+            caps,
+        )
+        .await;
+        for q in page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|q| q["answered"] == false)
+        {
+            let mut submission = json!({"question_id":q["id"],"idempotency_key":Uuid::now_v7()});
+            if q["follow_along"].is_object() {
+                spoken += 1;
+                submission["answer"] = json!("");
+                submission["follow_along_attempt_id"] = Value::Null;
+            } else {
+                let expected: String = sqlx::query_scalar(
+                    "SELECT answer_snapshot->'answers'->>0 FROM learning_questions WHERE id=$1",
+                )
+                .bind(serde_json::from_value::<Uuid>(q["id"].clone()).unwrap())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                submission["answer"] = json!(expected);
+            }
+            let (status, a) = task_call_with_capability(
+                &state,
+                &auth,
+                "POST",
+                &format!("{path}/answers"),
+                submission,
+                caps,
+            )
+            .await;
+            assert_eq!(status, 200, "{a}");
+            if a["run"]["state"] == "completed" {
+                assert!(turn >= 2);
+                assert_eq!(spoken, 2);
+                assert_eq!(a["run"]["adaptive"]["spoken"], 0);
+                return;
+            }
+        }
+    }
+    panic!("four-turn limit exceeded");
+}
+
+#[sqlx::test]
+async fn adaptive_wordlist_keeps_custom_spelling_when_no_demo_exists(pool: PgPool) {
+    let (state, auth, _, _, _) = equipped(&pool).await;
+    let (status,list)=call(&state,&auth,"POST","/api/v1/me/wordlists",
+        json!({"idempotency_key":Uuid::now_v7(),"name":"自定义词","items":[{"item_id":Uuid::now_v7(),"custom_word":{"word":"sun","definition":"太阳"},"private_note":""}]})).await;
+    assert_eq!(status, 200, "{list}");
+    let mut body = json!({"task_type":"longterm","wordlist_ids":[list["id"]],"schedule":null,"daily_question_count":null,
+        "practice_mode":"adaptive_v1","follow_along_mode":"mixed_v1"});
+    for (mode, expected) in [("mixed_v1", true), ("only_v1", false)] {
+        body["follow_along_mode"] = json!(mode);
+        let (status, p) = task_call_with_capability(
+            &state,
+            &auth,
+            "POST",
+            "/api/v1/me/learning-plans/preview",
+            body.clone(),
+            ",adaptive-wordlist-v1",
+        )
+        .await;
+        assert_eq!(status, 200, "{p}");
+        assert_eq!(p["can_create"], expected, "{p}");
+    }
+}

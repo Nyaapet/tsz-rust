@@ -347,7 +347,7 @@ pub async fn validate_question(
 
 /// Validate the same four options per question, projecting each current entry
 /// only once for this batch. The publication locks are held until commit.
-pub(super) async fn validate_batch(
+pub(crate) async fn validate_batch(
     tx: &mut Tx<'_>,
     contents: &[&BankQuestionContent],
     profile: &str,

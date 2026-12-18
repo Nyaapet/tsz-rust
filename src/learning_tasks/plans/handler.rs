@@ -246,6 +246,7 @@ fn plan_filter(headers: &HeaderMap) -> PlanFilter {
     .collect();
     PlanFilter {
         unsupported_types: unsupported,
+        include_adaptive: super::super::adaptive::capable(headers),
         include_mastery: super::super::mastery::capable(headers),
         include_configured: choice::practice_config_capable(headers),
         include_follow_along: mixed_follow_along_capable(headers),

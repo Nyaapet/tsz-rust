@@ -1,4 +1,4 @@
-mod algorithm;
+pub(crate) mod algorithm;
 pub mod dto;
 pub mod handler;
 pub(crate) mod learning;

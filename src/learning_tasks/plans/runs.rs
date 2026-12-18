@@ -69,6 +69,7 @@ pub(super) async fn start_with_cache(
     if input.after_run_id.is_some() && input.after_run_id != last {
         return Err(conflict("已有新的练习批次，请刷新后恢复进度"));
     }
+    let adaptive = m.generation_policy == super::adaptive::MODE;
     let multi = t.question_type.as_deref() == Some(choice_learning::MULTI_SELECT);
     let mut recover = None;
     if let Some(last) = last {
@@ -118,6 +119,9 @@ pub(super) async fn start_with_cache(
                 return Err(conflict("今日任务已完成，请下个学习日继续"));
             }
         }
+        if adaptive && last.is_some() {
+            return Err(conflict("词表来源已变化，请从词表重新开始"));
+        }
         let mut rows = units(&mut tx, c.id).await?;
         let refs: Vec<_> = rows.iter().map(|u| &u.question).collect();
         let mut access = sources_for_units(&mut tx, auth, &lists, &refs).await?;
@@ -150,7 +154,15 @@ pub(super) async fn start_with_cache(
             return Err(conflict("来源不可用，已保留本轮进度，请检查来源"));
         }
         let daily = t.task_type == LearningTaskType::Daily;
-        let selected: Vec<Uuid> = if m.generation_policy == mastery::MODE {
+        let selected: Vec<Uuid> = if adaptive {
+            use rand::seq::SliceRandom;
+            if pending.len() != rows.len() {
+                return Err(unavailable());
+            }
+            let mut ids: Vec<_> = pending.iter().map(|u| u.question.id).collect();
+            ids.shuffle(&mut rand::rng());
+            ids
+        } else if m.generation_policy == mastery::MODE {
             let eligible = if multi {
                 mastery::eligible_structured(&mut tx, c.id, day).await?
             } else {
@@ -228,7 +240,7 @@ pub(super) async fn start_with_cache(
                 .iter()
                 .filter(|u| {
                     selected.contains(&u.question.id)
-                        && (!multi
+                        && (!(multi || adaptive)
                             || u.question
                                 .answer_snapshot
                                 .get("choice")
@@ -272,8 +284,15 @@ pub(super) async fn start_with_cache(
         let run_id = Uuid::now_v7();
         let expires = daily.then(|| t.ends_at.map_or(window_end, |e| e.min(window_end)));
         sqlx::query("INSERT INTO learning_runs(id,task_id,user_id,task_revision,task_type,business_day,window_start,window_end,expires_at,settings_snapshot,seed,target_count,state,generation_version,grading_version,cycle_id,question_type,practice_mode) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'active',$13,$14,$15,$16,$17)")
-  .bind(run_id).bind(id).bind(auth.subject).bind(t.revision).bind(t.task_type).bind(daily.then_some(day)).bind(daily.then_some(window_start)).bind(daily.then_some(window_end)).bind(expires).bind(&c.settings_snapshot).bind(Uuid::now_v7()).bind(selected.len() as i32).bind(&c.generation_version).bind(if c.generation_version == WORDLIST_GENERATION_VERSION && choice_task {WORDLIST_GRADING_VERSION} else {&c.grading_version}).bind(c.id).bind(t.question_type.as_deref().unwrap_or("spelling_zh_to_en")).bind((m.generation_policy==mastery::MODE).then_some(mastery::MODE)).execute(&mut *tx).await.map_err(AppError::internal)?;
+  .bind(run_id).bind(id).bind(auth.subject).bind(t.revision).bind(t.task_type).bind(daily.then_some(day)).bind(daily.then_some(window_start)).bind(daily.then_some(window_end)).bind(expires).bind(&c.settings_snapshot).bind(Uuid::now_v7()).bind(selected.len() as i32).bind(&c.generation_version).bind(if c.generation_version == WORDLIST_GENERATION_VERSION && choice_task {WORDLIST_GRADING_VERSION} else {&c.grading_version}).bind(c.id).bind(t.question_type.as_deref().unwrap_or("spelling_zh_to_en")).bind((adaptive || m.generation_policy==mastery::MODE).then_some(&m.generation_policy)).execute(&mut *tx).await.map_err(AppError::internal)?;
         sqlx::query("INSERT INTO learning_questions(id,run_id,cycle_id,cycle_unit_id,position,source_wordlist_id,source_revision,source_membership_id,source_public_generation,entry_id,entry_archive_generation,publication_id,pos_id,sense_id,definition_id,form_ids,unit_key,prompt_snapshot,answer_snapshot,fingerprint,custom_item_id,practice_kind) SELECT gen_random_uuid(),$1,cycle_id,id,(row_number() OVER(ORDER BY array_position($2::uuid[],id))-1)::integer,source_wordlist_id,source_revision,source_membership_id,source_public_generation,entry_id,entry_archive_generation,publication_id,pos_id,sense_id,definition_id,form_ids,unit_key,prompt_snapshot,answer_snapshot,fingerprint,custom_item_id,CASE WHEN covered_answer_id IS NULL THEN 'new' ELSE 'review' END FROM learning_cycle_units WHERE id=ANY($2) ORDER BY position").bind(run_id).bind(&selected).execute(&mut *tx).await.map_err(AppError::internal)?;
+        if adaptive {
+            sqlx::query("UPDATE learning_questions SET adaptive_round=1 WHERE run_id=$1")
+                .bind(run_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(AppError::internal)?;
+        }
         if multi {
             mastery::prepare_review(
                 &mut tx,

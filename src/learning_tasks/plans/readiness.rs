@@ -52,8 +52,13 @@ impl TypeSupply {
 }
 
 impl Kind {
-    pub(super) fn from_candidate(candidate: &Candidate) -> Self {
-        let answer = &candidate.answer;
+    pub(in crate::learning_tasks) fn from_candidate(candidate: &Candidate) -> Self {
+        Self::from_answer(&candidate.answer)
+    }
+
+    pub(in crate::learning_tasks) fn from_answer(
+        answer: &crate::learning_tasks::question::AnswerSnapshot,
+    ) -> Self {
         if answer.follow_along.is_some() {
             Self::FollowAlong
         } else if answer.translation.is_some() {
