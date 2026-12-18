@@ -244,6 +244,11 @@ pub const ROUTE_POLICIES: &[(&str, &str, RoutePolicy)] = &[
     ),
     (
         "POST",
+        "/lexicon-next/studio/yuque",
+        RoutePolicy::All(&["words.access", "words.edit"]),
+    ),
+    (
+        "POST",
         "/lexicon-next/studio/chat",
         RoutePolicy::All(&["words.access", "words.edit"]),
     ),

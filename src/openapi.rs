@@ -357,6 +357,7 @@ use utoipa::{
         crate::lexicon_next::studio::read,
         crate::lexicon_next::studio::save,
         crate::lexicon_next::studio::chat,
+        crate::lexicon_next::studio::yuque::read_yuque,
         crate::lexicon_next::studio::parts::threads,
         crate::lexicon_next::studio::parts::thread,
         crate::lexicon_next::studio::parts::catalog,

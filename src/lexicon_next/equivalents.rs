@@ -22,7 +22,7 @@ pub(super) fn key(text: &str) -> String {
 pub(super) fn score_units(value: &str) -> Option<u16> {
     let (whole, fraction) = value.split_once('.').unwrap_or((value, "0"));
     if whole.is_empty()
-        || whole.len() > 2
+        || (whole.len() > 2 && whole != "100")
         || !whole.bytes().all(|c| c.is_ascii_digit())
         || fraction.len() != 1
         || !fraction.bytes().all(|c| c.is_ascii_digit())
@@ -30,7 +30,7 @@ pub(super) fn score_units(value: &str) -> Option<u16> {
         return None;
     }
     let units = whole.parse::<u16>().ok()? * 10 + fraction.parse::<u16>().ok()?;
-    (1..=999).contains(&units).then_some(units)
+    (1..=1000).contains(&units).then_some(units)
 }
 
 pub(super) fn has_metadata(draft: &NextDraft) -> bool {
@@ -138,7 +138,7 @@ pub(super) async fn prepare(
                     return Err(invalid("每个领域只能有一个独立评分"));
                 }
                 let units = score_units(&score.score)
-                    .ok_or_else(|| invalid("常见度必须为 0.1–99.9，最多一位小数"))?;
+                    .ok_or_else(|| invalid("常见度必须为 0.1–100，最多一位小数"))?;
                 score.score = format!("{}.{:01}", units / 10, units % 10);
                 if let Some(id) = score.domain_id
                     && (id.is_nil()
@@ -198,10 +198,19 @@ mod tests {
 
     #[test]
     fn exact_scores_and_unicode_deduplication() {
-        for (value, units) in [("0.1", 1), ("95", 950), ("99.9", 999)] {
+        for (value, units) in [
+            ("0.1", 1),
+            ("95", 950),
+            ("99.9", 999),
+            ("100", 1000),
+            ("100.0", 1000),
+        ] {
             assert_eq!(score_units(value), Some(units));
         }
-        for value in ["0", "100", "-1", "0.01", "95.00", "NaN", "1e1", "1.", ".1"] {
+        for value in [
+            "0", "100.1", "100.00", "101", "000.1", "095", "-1", "0.01", "95.00", "NaN", "1e1",
+            "1.", ".1",
+        ] {
             assert_eq!(score_units(value), None, "{value}");
         }
         assert_eq!(key(" ＪＯＢ "), key("job"));

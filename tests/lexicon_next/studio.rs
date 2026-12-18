@@ -48,6 +48,7 @@ async fn studio_requires_edit_access_before_parsing_or_dispatching(pool: PgPool)
         ("GET", "/studio"),
         ("PUT", "/studio"),
         ("POST", "/studio/chat"),
+        ("POST", "/studio/yuque"),
         ("GET", "/studio/threads"),
         ("GET", "/studio/threads/id"),
         ("GET", "/studio/catalog"),
@@ -65,6 +66,23 @@ async fn studio_requires_edit_access_before_parsing_or_dispatching(pool: PgPool)
             );
         }
     }
+}
+
+#[sqlx::test]
+async fn yuque_validates_the_public_link_without_dispatching_untrusted_requests(pool: PgPool) {
+    let editor = admin(&pool, &["words.access", "words.edit"]).await;
+    let state = AppState::for_test(pool);
+    let read = |input| call(&state, Some(editor), "POST", "/studio/yuque", input);
+    let (status, error) = read(json!({"url":"https://www.yuque.com@localhost/a/b/c"})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(error["code"], "invalid_request_body");
+    assert_eq!(error["meta"]["code"], "yuque_invalid_url");
+    let extra = json!({"url":"https://www.yuque.com/a/b/c", "token":"unexpected"});
+    assert_eq!(read(extra).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        read(json!({"url":"a".repeat(17 * 1024)})).await.0,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
 }
 
 #[sqlx::test]
