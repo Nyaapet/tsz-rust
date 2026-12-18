@@ -4,6 +4,7 @@ pub mod api;
 pub mod auth;
 pub mod avatar;
 pub mod catalog;
+pub mod check_ins;
 pub mod coins;
 pub mod config;
 pub mod constant;
@@ -111,6 +112,7 @@ pub fn router(state: AppState) -> Router {
         .merge(dictionary::handler::router())
         .merge(follow_along::router())
         .merge(wordlists::handler::router())
+        .merge(check_ins::router())
         .merge(learning_tasks::handler::router())
         .merge(question_bank::handler::router())
         .merge(learning_memory::handler::router())
@@ -296,6 +298,7 @@ pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> a
     // 并发安全：sqlx 迁移持有 Postgres advisory lock，多实例同时启动只有一个真正执行。
     sqlx::migrate!("./migrations").run(&pool).await?;
     lexicon_next::backfill_learning_publications(&pool).await?;
+    check_ins::backfill_legacy(&pool).await?;
     speech::preview::PreviewRepository::new(pool.clone())
         .ensure_catalog_voices()
         .await?;

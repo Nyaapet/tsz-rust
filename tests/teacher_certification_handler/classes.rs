@@ -1558,6 +1558,14 @@ async fn publication_grants_do_not_follow_privacy_or_roster_changes(pool: PgPool
         .execute(&pool)
         .await
         .unwrap();
+    let interval: (bool, bool) = sqlx::query_as(
+        "SELECT starts_on=check_in_day(now()),ends_before=check_in_day(now())+1 FROM check_in_slots WHERE task_id=$1")
+        .bind(work.parse::<Uuid>().unwrap()).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        interval,
+        (true, true),
+        "deletion grace ends at the learning day boundary"
+    );
     let during_grace = get(state.clone(), &path, Some(student.clone())).await.1;
     assert_eq!(during_grace["question"], first["question"]);
     assert!(!during_grace.to_string().contains("未分享的新标题"));
@@ -1805,4 +1813,70 @@ async fn student_ranks_precede_search_and_hide_unavailable_teacher(pool: PgPool)
     assert_eq!(former["items"][0]["status"], "removed");
     assert_eq!(former["items"][0]["teacher_name"], "");
     assert!(former["items"][0]["campus_name"].is_null());
+}
+
+#[sqlx::test]
+async fn check_in_counts_one_shared_assignment_and_caps_last_day(pool: PgPool) {
+    let (owner, learner, class, list) = class_task_fixture(pool.clone()).await;
+    let second = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO teacher_classes(id,name,code,teacher_id) VALUES($1,'二班','COUNT8',$2)",
+    )
+    .bind(second)
+    .bind(owner)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO class_members(id,class_id,student_id,status,joined_at) VALUES(gen_random_uuid(),$1,$2,'approved',now())")
+        .bind(second).bind(learner).execute(&pool).await.unwrap();
+    let state = AppState::for_test(pool);
+    let teacher = state.token_manager.generate(owner, "student").unwrap();
+    let student = state.token_manager.generate(learner, "student").unwrap();
+    let mut draft = json!({"class_ids":[class,second],"name":"每日数字","kind":"daily","question_type":"spelling","wordlist_ids":[list],"start_date":null,"end_date":null,"daily_count":5});
+    let (status, preview) = send(
+        &state,
+        "POST",
+        "/api/v1/teacher/tasks/preview",
+        &teacher,
+        draft.clone(),
+    )
+    .await;
+    assert_eq!(status, 200, "{preview}");
+    draft["fingerprint"] = preview["fingerprint"].clone();
+    draft["idempotency_key"] = json!(Uuid::now_v7());
+    let (status, published) = send(&state, "POST", "/api/v1/teacher/tasks", &teacher, draft).await;
+    assert_eq!(status, 201, "{published}");
+    let calendar = "/api/v1/me/check-ins";
+    let month = student_read(&state, &student, calendar).await;
+    let day = format!("{calendar}/{}", month["business_day"].as_str().unwrap());
+    let before = student_read(&state, &student, &day).await;
+    assert_eq!(
+        before["tasks"],
+        json!([{"source":"class","name":"每日数字","answered":0,"total":1}])
+    );
+    for verified in [false, true] {
+        sqlx::query("UPDATE teacher_profiles SET verified=$2 WHERE user_id=$1")
+            .bind(owner)
+            .bind(verified)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        let projected = student_read(&state, &student, &day).await;
+        assert_eq!(
+            projected["day"]["total"],
+            i32::from(verified),
+            "{projected}"
+        );
+    }
+    let work = student_read(&state, &student, "/api/v1/me/class-tasks").await;
+    let id = work["items"][0]["id"].as_str().unwrap();
+    let path = format!("/api/v1/me/class-tasks/{id}");
+    let q = student_read(&state, &student, &format!("{path}/next")).await;
+    let body = json!({"question_id":q["question"]["id"],"answer":"wrong","idempotency_key":Uuid::now_v7()});
+    let (code, answer) = send(&state, "POST", &format!("{path}/answers"), &student, body).await;
+    assert_eq!(code, 200, "{answer}");
+    let after = student_read(&state, &student, &day).await;
+    assert_eq!(after["day"]["status"], "completed", "{after}");
+    assert_eq!(after["tasks"][0]["answered"], 1);
+    assert_eq!(student_read(&state, &student, calendar).await["streak"], 1);
 }

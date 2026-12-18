@@ -597,3 +597,9 @@ Rust 重建候选上下文并调用 Agent 的 `POST /v2/lexicon/form-assistant`�
 `POST /api/v1/admin/lexicon-next/entries/{id}/generation/example-assistant` 需要 `x-tsz-next-section-candidates: v1`、词条编辑及归属权限和 `sentences.access`。使用原单词义输入作为 `generation`，禁止强制刷新。传入候选查询返回的 `source_run_id`、原始下标 `target.index`、编辑副本 `current` 以及与词形问答相同的请求编号、版本、提问和历史。副本的 `text` 和 `translation` 最多各 500 个字符，无译文传空字符串，`level` 为 CEFR 等级。
 
 Rust 重建当前上下文后调用 Agent 的 `POST /v2/lexicon/example-assistant`。仅 `proposal` 允许并要求非空变更，`field` 限 `text`、`level`、`translation` 且不得重复。每项 `before` 必须与副本一致，`after` 必须非空且有变化。词形和逐句问答共用编辑者提问限额、响应类型和错误处理。来源失效返回 409，结果未知返回 503，均不自动重试。问答不修改草稿。先更新 Agent，再更新 Rust 和 Admin，无数据库迁移。
+
+## 学生打卡记录
+
+主记录见 Web 仓库 `docs/features/student-check-ins/README.md`。新增 `GET /api/v1/me/check-ins?month=YYYY-MM` 和 `GET /api/v1/me/check-ins/{date}`，仅查询本人。月份省略时取北京时间 04:00 划分的当前学习月。按 `business_day` 和 `next_day_at` 刷新，`rest` 显示 100%，不增减连续天数。按题量合计，不涉及奖励。
+
+迁移 `20261218100000` 保存每日任务和进度。旧版任务在服务启动时按现有出题资格补齐，启用前不追算历史。旧服务缺少查询路径，先升级 API 再开放 Web。已有打卡记录时拒绝破坏性 down。

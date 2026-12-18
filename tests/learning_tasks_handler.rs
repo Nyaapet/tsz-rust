@@ -166,6 +166,9 @@ async fn private_practice_requires_the_exact_student_list_and_live_batch(pool: P
     assert_eq!(count, 0, "transaction scope must not leak to the next user");
     let mixed = json!({"task_type":"longterm","wordlist_ids":[list,ordinary]});
     assert_eq!(call(&state, &owner, "POST", path, mixed).await.0, 404);
+    create(&state, &owner, list, "daily").await;
+    let (_, calendar) = call(&state, &owner, "GET", "/api/v1/me/check-ins", Value::Null).await;
+    assert_eq!(calendar["days"][0]["status"], "rest", "{calendar}");
     let normal_task = create(&state, &owner, ordinary, "longterm").await;
     let task = create(&state, &owner, list, "longterm").await;
     let run = start(&state, &owner, &task).await;
@@ -1578,3 +1581,6 @@ async fn wordlist_learning_progress_does_not_apply_the_task_size_limit(pool: PgP
     assert_eq!(data["items"].as_array().unwrap().len(), 1);
     assert_eq!(data["items"][0]["units"].as_array().unwrap().len(), 2);
 }
+
+#[path = "learning_tasks_handler/check_ins.rs"]
+mod check_ins;

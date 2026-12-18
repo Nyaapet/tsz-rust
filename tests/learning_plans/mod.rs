@@ -1309,3 +1309,58 @@ async fn cycle_candidate_lock_wait_cannot_cross_the_last_scheduled_day(pool: PgP
     }
     timed.close().await;
 }
+
+#[sqlx::test]
+async fn check_in_scheduled_coverage_uses_actual_batch_and_freezes_across_rollover(pool: PgPool) {
+    let timed = controlled_clock(&pool).await;
+    // The plan fixture clock also drives calendar reads and deferred assignment triggers.
+    sqlx::raw_sql("CREATE FUNCTION plan_clock.statement_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE AS 'SELECT at FROM plan_clock.instant';
+        CREATE FUNCTION plan_clock.transaction_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE AS 'SELECT at FROM plan_clock.instant';
+        UPDATE check_in_calendar SET enabled_day='2026-10-17';")
+        .execute(&timed).await.unwrap();
+    let (state, auth, list) = fixture(&timed, 3).await;
+    sqlx::query("UPDATE users SET created_at='2026-10-16 00:00+08' WHERE id=$1")
+        .bind(auth.subject)
+        .execute(&timed)
+        .await
+        .unwrap();
+    let (plan, _) = create_plan(&state, &auth, list, Some(2)).await;
+    let root = "/api/v1/me/check-ins";
+    let first = call(&state, &auth, "GET", root, Value::Null).await.1;
+    assert_eq!(first["days"][0]["total"], 2, "{first}");
+    let run = open(&state, &auth, &plan).await;
+    answer_n(&state, &auth, &run, 2).await;
+    sqlx::query("UPDATE plan_clock.instant SET at='2026-10-18T03:59:59+08:00'")
+        .execute(&timed)
+        .await
+        .unwrap();
+    let before = call(&state, &auth, "GET", root, Value::Null).await.1;
+    assert_eq!(before["streak"], 1, "{before}");
+    assert_eq!(before["business_day"], "2026-10-17");
+    sqlx::query("UPDATE plan_clock.instant SET at='2026-10-18T04:00:00+08:00'")
+        .execute(&timed)
+        .await
+        .unwrap();
+    let after = call(&state, &auth, "GET", root, Value::Null).await.1;
+    assert_eq!(after["days"][1]["total"], 1, "{after}");
+    assert_eq!(after["days"][0]["status"], "completed");
+    assert_eq!(after["streak"], 1);
+    sqlx::query("UPDATE plan_clock.instant SET at='2026-10-21T04:00:00+08:00'")
+        .execute(&timed)
+        .await
+        .unwrap();
+    let late = call(&state, &auth, "GET", root, Value::Null).await.1;
+    assert_eq!(late["streak"], 0, "{late}");
+    assert_eq!(late["days"][3]["status"], "incomplete");
+    let last = open(&state, &auth, &plan).await;
+    answer_n(&state, &auth, &last, 1).await;
+    sqlx::query("UPDATE plan_clock.instant SET at='2026-10-22T04:00:00+08:00'")
+        .execute(&timed)
+        .await
+        .unwrap();
+    let rest = call(&state, &auth, "GET", root, Value::Null).await.1;
+    assert_eq!(rest["days"][5]["status"], "rest", "{rest}");
+    assert_eq!(rest["completed_days"], 2);
+    assert_eq!(rest["streak"], 1);
+    timed.close().await;
+}

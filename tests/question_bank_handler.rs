@@ -5323,3 +5323,32 @@ async fn adaptive_wordlist_keeps_last_answer_when_no_safe_next_question_exists(p
     assert_ne!(next["id"], run["id"]);
     assert_eq!(next["state"], "active");
 }
+
+#[sqlx::test]
+async fn check_in_tracks_mastery_retries_once_under_answer_replay(pool: PgPool) {
+    let mut f = fixture(&pool).await;
+    let ids = f.entries.clone();
+    fixture_list(&mut f, &ids).await;
+    let p = mastery_plan(&f, "daily", true, 20).await;
+    let calendar = "/api/v1/me/check-ins";
+    let (code, before) = call(&f, "GET", calendar, Value::Null).await;
+    assert_eq!(code, 200, "{before}");
+    assert_eq!(before["days"][0]["total"], 4, "{before}");
+    let run = open(&f, &p).await;
+    let qs = questions(&f, &run).await;
+    let path = format!(
+        "/api/v1/me/learning-runs/{}/answers",
+        run["id"].as_str().unwrap()
+    );
+    let input = json!({"idempotency_key":Uuid::now_v7(),"question_id":qs["items"][0]["id"],"answer":"不确定"});
+    let (a, b) = tokio::join!(
+        call(&f, "POST", &path, input.clone()),
+        call(&f, "POST", &path, input)
+    );
+    assert_eq!(a.0, 200, "{}", a.1);
+    assert_eq!(b.0, 200, "{}", b.1);
+    assert_eq!(a.1["answer_id"], b.1["answer_id"]);
+    let (_, after) = call(&f, "GET", calendar, Value::Null).await;
+    assert_eq!(after["days"][0]["total"], 5, "{after}");
+    assert_eq!(after["days"][0]["answered"], 1);
+}
