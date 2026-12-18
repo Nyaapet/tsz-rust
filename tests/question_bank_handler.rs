@@ -1857,6 +1857,8 @@ async fn source_withdrawal_hides_unanswered_choice_and_blocks_answers(pool: PgPo
     )
     .await;
     assert_eq!(result.0, 409);
+    let (_, m) = call(&f, "GET", "/api/v1/me/check-ins", Value::Null).await;
+    assert_eq!(m["days"][0]["status"], "rest", "{m}");
 }
 async fn longterm_spelling_plan(f: &Fixture) -> Value {
     let mut input = preview(f);
@@ -5322,4 +5324,111 @@ async fn adaptive_wordlist_keeps_last_answer_when_no_safe_next_question_exists(p
     let next = open_adaptive_choice(&f, "mixed_tiered_v1").await;
     assert_ne!(next["id"], run["id"]);
     assert_eq!(next["state"], "active");
+}
+
+#[sqlx::test]
+async fn check_in_tracks_mastery_retries_once_under_answer_replay(pool: PgPool) {
+    let mut f = fixture(&pool).await;
+    let ids = f.entries.clone();
+    fixture_list(&mut f, &ids).await;
+    let p = mastery_plan(&f, "daily", true, 20).await;
+    let calendar = "/api/v1/me/check-ins";
+    let (code, before) = call(&f, "GET", calendar, Value::Null).await;
+    assert_eq!(code, 200, "{before}");
+    assert_eq!(before["days"][0]["total"], 4, "{before}");
+    let run = open(&f, &p).await;
+    let qs = questions(&f, &run).await;
+    let path = format!(
+        "/api/v1/me/learning-runs/{}/answers",
+        run["id"].as_str().unwrap()
+    );
+    let input = json!({"idempotency_key":Uuid::now_v7(),"question_id":qs["items"][0]["id"],"answer":"不确定"});
+    let (a, b) = tokio::join!(
+        call(&f, "POST", &path, input.clone()),
+        call(&f, "POST", &path, input)
+    );
+    assert_eq!(a.0, 200, "{}", a.1);
+    assert_eq!(b.0, 200, "{}", b.1);
+    assert_eq!(a.1["answer_id"], b.1["answer_id"]);
+    let (_, after) = call(&f, "GET", calendar, Value::Null).await;
+    assert_eq!(after["days"][0]["total"], 5, "{after}");
+    assert_eq!(after["days"][0]["answered"], 1);
+}
+
+#[sqlx::test]
+async fn check_in_retains_answers_when_mastery_sources_are_refreshed(pool: PgPool) {
+    let mut f = fixture(&pool).await;
+    let ids = f.entries.clone();
+    fixture_list(&mut f, &ids).await;
+    let plan = mastery_plan(&f, "daily", true, 4).await;
+    let run = open(&f, &plan).await;
+    let qs = questions(&f, &run).await;
+    let q = &qs["items"][0];
+    let correct:String=sqlx::query_scalar("SELECT answer_snapshot->'choice'->>'correct_option_id' FROM learning_questions WHERE id=$1")
+        .bind(Uuid::parse_str(q["id"].as_str().unwrap()).unwrap()).fetch_one(&pool).await.unwrap();
+    let answer = call(
+        &f,
+        "POST",
+        &learning_tasks_support::answer_path(&run),
+        learning_tasks_support::answer_body(q, &correct),
+    )
+    .await;
+    assert_eq!(answer.0, 200, "{}", answer.1);
+    let preview = preview_source_refresh(&f, &plan).await;
+    let response = call(
+        &f,
+        "POST",
+        &cycle_path(&plan),
+        refresh_confirmation(&plan, &preview, Uuid::now_v7()),
+    )
+    .await;
+    assert_eq!(response.0, 200, "{}", response.1);
+    for reopen in [false, true] {
+        if reopen {
+            let path = format!(
+                "/api/v1/me/learning-plans/{}/runs",
+                plan["task"]["id"].as_str().unwrap()
+            );
+            let r=call(&f,"POST",&path,json!({"idempotency_key":Uuid::now_v7(),"expected_revision":plan["task"]["revision"],"after_run_id":run["id"]})).await;
+            assert_eq!(r.0, 200, "{}", r.1);
+        }
+        let (_, m) = call(&f, "GET", "/api/v1/me/check-ins", Value::Null).await;
+        assert_eq!(m["days"][0]["answered"], 1, "{m}");
+        assert_eq!(m["days"][0]["total"], 4, "{m}");
+    }
+}
+
+#[sqlx::test]
+async fn check_in_custom_item_identity_includes_list(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let other = Uuid::now_v7();
+    sqlx::query("INSERT INTO wordlists(id,name,owner_user_id,create_key,create_hash) VALUES ($1,'另一组',$2,$1,'hash')")
+        .bind(other).bind(f.auth.subject).execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM wordlist_items WHERE wordlist_id=$1")
+        .bind(f.list)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let item = Uuid::now_v7();
+    for (list, word, meaning) in [(f.list, "bright", "明亮"), (other, "quiet", "安静")] {
+        sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,position,custom_word) VALUES ($1,$2,0,$3)")
+            .bind(list).bind(item).bind(json!({"word":word,"definition":meaning})).execute(&pool).await.unwrap();
+    }
+    let mut input = json!({"wordlist_ids":[f.list,other],"practice_mode":"mastery_v1","task_type":"daily","question_type":"spelling_zh_to_en","daily_question_count":2,"schedule":null});
+    let (code, p) = call(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        input.clone(),
+    )
+    .await;
+    assert_eq!(code, 200, "{p}");
+    input["name"] = json!("自定义词");
+    input["preview_fingerprint"] = p["preview_fingerprint"].clone();
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    let (code, p) = call(&f, "POST", "/api/v1/me/learning-plans", input).await;
+    assert_eq!(code, 200, "{p}");
+    let (_, m) = call(&f, "GET", "/api/v1/me/check-ins", Value::Null).await;
+    assert_eq!(open(&f, &p).await["target_count"], 2);
+    assert_eq!(m["days"][0]["total"], 2, "{m}");
 }

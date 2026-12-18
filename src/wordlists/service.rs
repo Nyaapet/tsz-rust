@@ -502,6 +502,7 @@ pub async fn update(
         write_items(&mut tx, id, &items).await?;
         sqlx::query("UPDATE wordlist_review_requests SET state='cancelled',decided_at=clock_timestamp() WHERE wordlist_id=$1 AND state='pending'").bind(id).execute(&mut *tx).await.map_err(AppError::internal)?;
         sqlx::query("UPDATE wordlists SET name=$2,state='draft',review_state='none',revision=revision+1,updated_at=clock_timestamp() WHERE id=$1").bind(id).bind(c.name.trim()).execute(&mut *tx).await.map_err(AppError::internal)?;
+        crate::check_ins::list_changed(&mut tx, id).await?;
     }
     super::custom_audio::reconcile_in(&mut tx, id).await?;
     if let Some(request) = &input.audio_generation {

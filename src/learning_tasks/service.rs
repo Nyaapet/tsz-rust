@@ -444,7 +444,15 @@ pub async fn create(
             return Err(unavailable());
         }
         let id = Uuid::now_v7();
-        sqlx::query("INSERT INTO learning_tasks(id,user_id,name,task_type,wordlist_ids,daily_question_count,ends_at,create_key,create_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(id).bind(auth.subject).bind(input.name.trim()).bind(input.task_type).bind(&input.wordlist_ids).bind(input.daily_question_count).bind(input.ends_at).bind(input.idempotency_key).bind(h).execute(&mut *tx).await.map_err(AppError::internal)?;
+        if input.task_type == LearningTaskType::Daily && access.practice_run.is_none() {
+            crate::check_ins::ensure_supply(&mut tx, &input.wordlist_ids).await?;
+        }
+        sqlx::query("INSERT INTO learning_tasks(id,user_id,name,task_type,wordlist_ids,daily_question_count,ends_at,create_key,create_hash,legacy_supply_ready)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,true)")
+            .bind(id).bind(auth.subject).bind(input.name.trim()).bind(input.task_type)
+            .bind(&input.wordlist_ids).bind(input.daily_question_count).bind(input.ends_at)
+            .bind(input.idempotency_key).bind(h).execute(&mut *tx)
+            .await.map_err(AppError::internal)?;
         id
     };
     let result = task(&mut tx, auth, id).await?;

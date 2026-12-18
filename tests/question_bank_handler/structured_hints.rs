@@ -380,3 +380,103 @@ async fn spelling_uses_only_the_frozen_accent_and_explicit_strong_weak_rows(pool
     assert_eq!(old.0, 200);
     assert!(old.1.get("readings").is_none());
 }
+
+#[sqlx::test]
+async fn check_in_preserves_daily_batch_with_a_spelling_replacement(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let list = structured_cricket_list(&pool, &f).await;
+    let mut body = json!({"task_type":"daily","wordlist_ids":[list],"daily_question_count":2,"schedule":null,"question_type":"multi_select_en_to_zh","choice_policy":"mixed_tiered_v1"});
+    let root = "/api/v1/me/learning-plans";
+    let preview = structured_request(&f, "POST", &format!("{root}/preview"), body.clone()).await;
+    body["name"] = json!("每日多选");
+    body["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    body["idempotency_key"] = json!(Uuid::now_v7());
+    let plan = structured_request(&f, "POST", root, body).await;
+    let path = format!("{root}/{}/runs", plan["task"]["id"].as_str().unwrap());
+    let run = structured_request(&f, "POST", &path, learning_tasks_support::start_body(None)).await;
+    let polo: Uuid =
+        sqlx::query_scalar("SELECT id FROM lexicon_next.entries WHERE headword='polo'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE users SET status='disabled' WHERE id=$1")
+        .bind(f.auth.subject)
+        .execute(&pool)
+        .await
+        .unwrap();
+    wordlists_support::next::set_archived(&pool, polo, true).await;
+    sqlx::query("UPDATE users SET status='active' WHERE id=$1")
+        .bind(f.auth.subject)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, m) = call(&f, "GET", "/api/v1/me/check-ins", Value::Null).await;
+    let replacement = structured_request(
+        &f,
+        "POST",
+        &path,
+        learning_tasks_support::start_body(run["id"].as_str()),
+    )
+    .await;
+    assert_eq!(replacement["target_count"], 2);
+    assert_eq!(m["days"][0]["total"], replacement["target_count"], "{m}");
+}
+
+#[sqlx::test]
+async fn check_in_counts_single_choice_replacements(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let list = structured_cricket_list(&pool, &f).await;
+    let list_id: Uuid = serde_json::from_value(list.clone()).unwrap();
+    for (pos, id) in f.entries.iter().enumerate() {
+        sqlx::query("INSERT INTO wordlist_items(wordlist_id,entry_id,position) VALUES($1,$2,$3)")
+            .bind(list_id)
+            .bind(id)
+            .bind(pos as i32 + 1)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let mut body = json!({
+        "task_type":"daily", "wordlist_ids":[list], "practice_mode":"mastery_v1",
+        "daily_question_count":5, "schedule":null, "question_type":"multi_select_en_to_zh",
+        "choice_policy":"multi_single_v1"
+    });
+    let path = "/api/v1/me/learning-plans";
+    let preview = structured_request(&f, "POST", &format!("{path}/preview"), body.clone()).await;
+    body["idempotency_key"] = json!(Uuid::now_v7());
+    body["name"] = json!("替代题检查");
+    body["accept_partial_choice"] = json!(true);
+    body["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    let plan = structured_request(&f, "POST", path, body).await;
+    let polo: Uuid =
+        sqlx::query_scalar("SELECT id FROM lexicon_next.entries WHERE headword='polo'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    wordlists_support::next::set_archived(&pool, polo, true).await;
+
+    // Simulate a stale batch predating the calendar migration. No new
+    // entry event or visit to a practice page should be required.
+    let tid: Uuid = serde_json::from_value(plan["task"]["id"].clone()).unwrap();
+    sqlx::query("DELETE FROM check_in_replacements WHERE task_id=$1")
+        .bind(tid)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("SELECT check_in_personal($1,check_in_day(now()))")
+        .bind(tid)
+        .execute(&pool)
+        .await
+        .unwrap();
+    tsz_rust::check_ins::backfill(&pool).await.unwrap();
+    let (_, m) = call(&f, "GET", "/api/v1/me/check-ins", Value::Null).await;
+    let run = structured_request(
+        &f,
+        "POST",
+        &format!("{path}/{}/runs", plan["task"]["id"].as_str().unwrap()),
+        learning_tasks_support::start_body(None),
+    )
+    .await;
+    assert_eq!(run["target_count"], 5, "{run}");
+    assert_eq!(m["days"][0]["total"], run["target_count"], "{m}");
+}
