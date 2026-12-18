@@ -380,3 +380,34 @@ async fn spelling_uses_only_the_frozen_accent_and_explicit_strong_weak_rows(pool
     assert_eq!(old.0, 200);
     assert!(old.1.get("readings").is_none());
 }
+
+#[sqlx::test]
+async fn check_in_preserves_daily_batch_with_a_spelling_replacement(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let list = structured_cricket_list(&pool, &f).await;
+    let mut body = json!({"task_type":"daily","wordlist_ids":[list],"daily_question_count":1,"schedule":null,"question_type":"multi_select_en_to_zh","choice_policy":"mixed_tiered_v1"});
+    let root = "/api/v1/me/learning-plans";
+    let preview = structured_request(&f, "POST", &format!("{root}/preview"), body.clone()).await;
+    body["name"] = json!("每日多选");
+    body["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    body["idempotency_key"] = json!(Uuid::now_v7());
+    let plan = structured_request(&f, "POST", root, body).await;
+    let path = format!("{root}/{}/runs", plan["task"]["id"].as_str().unwrap());
+    let run = structured_request(&f, "POST", &path, learning_tasks_support::start_body(None)).await;
+    let polo: Uuid =
+        sqlx::query_scalar("SELECT id FROM lexicon_next.entries WHERE headword='polo'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    wordlists_support::next::set_archived(&pool, polo, true).await;
+    let (_, m) = call(&f, "GET", "/api/v1/me/check-ins", Value::Null).await;
+    let replacement = structured_request(
+        &f,
+        "POST",
+        &path,
+        learning_tasks_support::start_body(run["id"].as_str()),
+    )
+    .await;
+    assert_eq!(replacement["target_count"], 1);
+    assert_eq!(m["days"][0]["total"], 1, "{m}");
+}

@@ -195,6 +195,18 @@ async fn check_in_does_not_require_unstartable_legacy_work(pool: PgPool) {
         let (_, cal) = call(&state, &auth, "GET", ROOT, Value::Null).await;
         assert_eq!(cal["days"][0]["total"], total, "{cal}");
         if rev == 1 {
+            sqlx::query("UPDATE student_profiles SET english_variant='AmE' WHERE user_id=$1")
+                .bind(auth.subject)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE learning_tasks SET name='切换英语偏好' WHERE user_id=$1")
+                .bind(auth.subject)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let (_, cal) = call(&state, &auth, "GET", ROOT, Value::Null).await;
+            assert_eq!(cal["days"][0]["total"], 3, "{cal}");
             start(&state, &auth, &task).await;
         }
     }
@@ -302,4 +314,69 @@ async fn check_in_source_update_does_not_lock_the_borrowers_account(pool: PgPool
         .unwrap();
     writer.commit().await.unwrap();
     reader.rollback().await.unwrap();
+}
+
+#[sqlx::test]
+async fn check_in_legacy_losing_answered_sources_does_not_leave_an_impossible_batch(pool: PgPool) {
+    let (state, auth, list) = setup(&pool).await;
+    let keep: Uuid = sqlx::query_scalar("SELECT entry_id FROM wordlist_items WHERE wordlist_id=$1")
+        .bind(list)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let removed = wordlists_support::next::full_entry(&pool, "banana").await;
+    let path = format!("/api/v1/me/wordlists/{list}");
+    let (status,result)=call(&state,&auth,"PUT",&path,
+        json!({"expected_revision":1,"content":{"name":"四道题","entry_ids":[keep,removed]},"note_updates":[]})).await;
+    assert_eq!(status, 200, "{result}");
+    let mut input = create_body(list, "daily");
+    input["daily_question_count"] = json!(4);
+    let (status, task) = call(&state, &auth, "POST", "/api/v1/me/learning-tasks", input).await;
+    assert_eq!(status, 200, "{task}");
+    let run = start(&state, &auth, &task).await;
+    let r: Uuid = serde_json::from_value(run["id"].clone()).unwrap();
+    let qs: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM learning_questions WHERE run_id=$1 AND entry_id=$2")
+            .bind(r)
+            .bind(removed)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(qs.len(), 2);
+    for q in qs {
+        let (code, answer) = call(
+            &state,
+            &auth,
+            "POST",
+            &answer_path(&run),
+            answer_body(&json!({"id":q}), "banana"),
+        )
+        .await;
+        assert_eq!(code, 200, "{answer}");
+    }
+    let (status,result)=call(&state,&auth,"PUT",&path,
+        json!({"expected_revision":2,"content":{"name":"两道题","entry_ids":[keep]},"note_updates":[]})).await;
+    assert_eq!(status, 200, "{result}");
+    let (_, cal) = call(&state, &auth, "GET", ROOT, Value::Null).await;
+    assert_eq!(cal["days"][0]["answered"], 2, "{cal}");
+    assert_eq!(cal["days"][0]["total"], 2, "{cal}");
+}
+
+#[sqlx::test]
+async fn check_in_legacy_skips_lists_above_the_start_limit(pool: PgPool) {
+    let (state, auth, list) = setup(&pool).await;
+    create(&state, &auth, list, "daily").await;
+    let admin = wordlists_support::admin(&pool).await;
+    sqlx::query("WITH entries AS (
+        INSERT INTO lexicon.entries(id,content_schema_version,language,kind,detection_snapshot,created_by_admin_id,updated_by_admin_id)
+        SELECT gen_random_uuid(),3,'en','word','{}',$1,$1 FROM generate_series(1,1000) RETURNING id
+    ) INSERT INTO wordlist_items(wordlist_id,entry_id,position)
+    SELECT $2,id,row_number() OVER () FROM entries").bind(admin).bind(list).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE wordlists SET revision=revision+1 WHERE id=$1")
+        .bind(list)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, cal) = call(&state, &auth, "GET", ROOT, Value::Null).await;
+    assert_eq!(cal["days"][0]["status"], "rest", "{cal}");
 }

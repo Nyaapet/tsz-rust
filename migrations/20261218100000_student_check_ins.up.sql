@@ -26,18 +26,15 @@ CREATE TABLE check_in_slots (
 );
 CREATE INDEX check_in_calendar_user ON check_in_slots(user_id,ends_before,starts_on);
 
--- Legacy tasks have no cycle units. Record candidate entries (one per
--- eligible question) from the same selection as their preview.
-ALTER TABLE learning_tasks ADD COLUMN legacy_daily_entries uuid[];
-CREATE TABLE check_in_list_supply (
-    wordlist_id uuid NOT NULL REFERENCES wordlists ON DELETE CASCADE,
-    cefr_level text NOT NULL,
-    english_variant text NOT NULL,
-    entries uuid[] NOT NULL,
-    PRIMARY KEY (wordlist_id,cefr_level,english_variant)
+-- The same publication is shared by all legacy tasks. Store counts for
+-- both dialects and all learner levels, never student answers or content.
+ALTER TABLE learning_tasks ADD COLUMN legacy_supply_ready boolean NOT NULL DEFAULT false;
+CREATE TABLE check_in_legacy_supply (
+    publication_id uuid PRIMARY KEY,
+    counts jsonb NOT NULL
 );
 CREATE INDEX check_in_legacy_pending ON learning_tasks(id)
-    WHERE task_type='daily' AND generation_policy='legacy_v1' AND state='active' AND legacy_daily_entries IS NULL;
+    WHERE task_type='daily' AND generation_policy='legacy_v1' AND state='active' AND NOT legacy_supply_ready;
 CREATE INDEX check_in_source_tasks ON learning_tasks USING gin(wordlist_ids)
     WHERE task_type='daily' AND state='active';
 
@@ -96,6 +93,7 @@ DECLARE
     done integer;
     prior integer;
     quota integer;
+    whole_run boolean;
 BEGIN
     IF pg_trigger_depth()>0 THEN
         PERFORM pg_advisory_xact_lock(hashtextextended('check-ins/' || tid::text,0));
@@ -123,8 +121,11 @@ BEGIN
         quota := r.target_count;
         IF done < quota THEN
             -- Deleted public lists can still grant the existing run a grace period.
-            SELECT done + count(*) INTO quota FROM learning_questions q
-            WHERE q.run_id=r.id AND NOT EXISTS(SELECT FROM learning_answers a WHERE a.question_id=q.id)
+            -- Legacy, mastery and structured runs are invalidated as a whole,
+            -- including when only the source of an answered question disappears.
+            whole_run := t.generation_policy IN ('legacy_v1','mastery_v1') OR t.question_type='multi_select_en_to_zh';
+            SELECT CASE WHEN whole_run THEN 0 ELSE done END + count(*) INTO quota FROM learning_questions q
+            WHERE q.run_id=r.id AND (whole_run OR NOT EXISTS(SELECT FROM learning_answers a WHERE a.question_id=q.id))
             AND check_in_available(q.answer_snapshot,true)
             AND (q.entry_id IS NULL OR EXISTS(SELECT FROM learning_source.current_publications p
                     WHERE p.entry_id=q.entry_id AND p.teaching_eligible AND p.wordlist_archive_generation=q.entry_archive_generation))
@@ -139,9 +140,8 @@ BEGIN
                     AND e.deleted_at>r.started_at AND e.grace_until>statement_timestamp()
                     AND (q.source_public_generation IS NULL OR e.public_generation=q.source_public_generation)));
         END IF;
-        IF t.generation_policy='legacy_v1' AND quota<r.target_count THEN
-            -- A legacy run cannot resume partially. A fresh batch is required
-            -- only when the current pool below can still fill the entire quota.
+        IF whole_run AND quota<r.target_count THEN
+            -- Keep earlier answers and derive the replacement from current supply.
             prior := prior+done;
         ELSE
             IF prior+quota > 0 THEN
@@ -160,29 +160,16 @@ BEGIN
         -- Legacy starts require every list and enough eligible questions.
         IF (SELECT count(*) FROM wordlists WHERE id=ANY(t.wordlist_ids) AND deleted_at IS NULL
             AND check_in_owner_enabled(owner_user_id) AND (owner_user_id=t.user_id OR state='published')) <> cardinality(t.wordlist_ids) THEN RETURN; END IF;
-        IF t.legacy_daily_entries IS NULL THEN
-            -- Pre-upgrade tasks lack a preview snapshot. Use their prior successful
-            -- batch size only while the original source is still reachable.
-            SELECT max(target_count) INTO quota FROM learning_runs WHERE task_id=tid;
-        ELSE
-            -- Count each sense once even if several lists contain the same entry.
-            WITH supply AS (
-                SELECT NULL::uuid AS list_id, t.legacy_daily_entries AS ids
-                UNION ALL
-                SELECT s.wordlist_id,s.entries FROM check_in_list_supply s JOIN student_profiles p
-                  ON p.user_id=t.user_id AND p.cefr_level=s.cefr_level AND p.english_variant=s.english_variant
-                WHERE s.wordlist_id=ANY(t.wordlist_ids)
-            ), counts AS (
-                SELECT e.id,list_id,count(*) AS n FROM supply CROSS JOIN LATERAL unnest(ids) e(id)
-                GROUP BY e.id,list_id
-            )
-            SELECT coalesce(sum(n),0) INTO quota FROM (
-                SELECT c.id,max(c.n) n FROM counts c WHERE EXISTS(
-                     SELECT FROM wordlist_items i JOIN learning_source.current_publications p ON p.entry_id=i.entry_id
-                     WHERE i.wordlist_id=ANY(t.wordlist_ids) AND i.entry_id=c.id AND p.is_next AND p.teaching_eligible)
-                GROUP BY c.id
-            ) usable;
-        END IF;
+        WITH members AS (
+            SELECT DISTINCT entry_id FROM wordlist_items
+            WHERE wordlist_id=ANY(t.wordlist_ids) AND entry_id IS NOT NULL
+            LIMIT 1001
+        )
+        SELECT CASE WHEN count(*)<=1000 THEN coalesce(sum(
+            (s.counts->>(sp.cefr_level || '/' || sp.english_variant))::integer),0) ELSE 0 END
+        INTO quota FROM members i JOIN student_profiles sp ON sp.user_id=t.user_id
+        LEFT JOIN learning_source.current_publications p ON p.entry_id=i.entry_id AND p.is_next AND p.teaching_eligible
+        LEFT JOIN check_in_legacy_supply s ON s.publication_id=p.publication_id;
         IF quota BETWEEN t.daily_question_count AND 2000 THEN
             IF prior>0 AND first_day=d THEN
                 UPDATE check_in_slots SET total=prior+t.daily_question_count WHERE source='personal' AND task_id=tid AND starts_on=d;
@@ -210,7 +197,14 @@ BEGIN
         JOIN wordlists w ON w.id=u.source_wordlist_id AND w.deleted_at IS NULL
         JOIN wordlist_items i ON i.wordlist_id=w.id AND i.learning_membership_id=u.source_membership_id
         WHERE u.cycle_id=t.cycle
-          AND check_in_owner_enabled(w.owner_user_id) AND check_in_available(u.answer_snapshot,true)
+          AND check_in_owner_enabled(w.owner_user_id)
+          -- A frozen distractor cannot be used again, but a mixed structured
+          -- batch may replace it over the same authorized target and publication.
+          AND (check_in_available(u.answer_snapshot,true) OR (
+               t.question_type='multi_select_en_to_zh' AND u.answer_snapshot->>'multi_select' IS NOT NULL
+               AND t.choice_policy IN ('mixed_tiered_v1','multi_single_spelling_v1')
+               AND EXISTS(SELECT FROM learning_source.current_publications p
+                          WHERE p.entry_id=u.entry_id AND p.publication_id=u.publication_id)))
           AND (w.owner_user_id=t.user_id OR (w.state='published' AND w.learning_public_generation=u.source_public_generation))
           AND (u.covered_answer_id IS NULL OR (t.generation_policy='mastery_v1' AND u.practice_next_day IS NOT NULL))
           AND (u.custom_item_id IS NULL OR (i.custom_word->>'word'=u.answer_snapshot#>>'{custom_word,word}'
@@ -303,7 +297,7 @@ BEGIN
     PERFORM check_in_personal(tid,coalesce(d,check_in_day(statement_timestamp())));
     RETURN NULL;
 END $$;
-CREATE CONSTRAINT TRIGGER check_in_assignment AFTER INSERT OR UPDATE OF name,state,legacy_daily_entries ON learning_tasks
+CREATE CONSTRAINT TRIGGER check_in_assignment AFTER INSERT OR UPDATE OF name,state,legacy_supply_ready ON learning_tasks
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.task_type='daily') EXECUTE FUNCTION check_in_learning_event();
 CREATE CONSTRAINT TRIGGER check_in_cycle AFTER INSERT ON learning_cycle_requests
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_in_learning_event();
@@ -342,6 +336,11 @@ BEGIN
         WHEN 'users' THEN
             teacher := NEW.id;
             SELECT array_agg(id) INTO lists FROM wordlists WHERE owner_user_id=NEW.id;
+        WHEN 'student_profiles' THEN
+            PERFORM check_in_personal(id,d) FROM learning_tasks
+                WHERE user_id=NEW.user_id AND state='active' AND task_type='daily'
+                  AND generation_policy='legacy_v1' ORDER BY id;
+            RETURN NULL;
         WHEN 'teacher_profiles' THEN teacher := NEW.user_id;
         ELSE
             dependency := CASE WHEN TG_OP='DELETE' THEN OLD.id ELSE NEW.id END;
@@ -381,6 +380,10 @@ CREATE CONSTRAINT TRIGGER check_in_entry AFTER UPDATE OF archived_at ON lexicon.
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
     WHEN (NEW.archived_at IS DISTINCT FROM OLD.archived_at) EXECUTE FUNCTION check_in_source_event();
 
+CREATE CONSTRAINT TRIGGER check_in_profile AFTER UPDATE OF cefr_level,english_variant ON student_profiles
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+    WHEN (NEW.cefr_level IS DISTINCT FROM OLD.cefr_level OR NEW.english_variant IS DISTINCT FROM OLD.english_variant)
+    EXECUTE FUNCTION check_in_source_event();
 CREATE CONSTRAINT TRIGGER check_in_teacher AFTER UPDATE OF verified ON teacher_profiles
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.verified<>OLD.verified)
     EXECUTE FUNCTION check_in_source_event();

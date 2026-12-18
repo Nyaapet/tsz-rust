@@ -116,6 +116,7 @@ pub(super) async fn project_current(
             index_candidates(tx, entry, publication).await?;
         }
     }
+    crate::check_ins::publication_changed(tx, entry).await?;
     Ok(())
 }
 

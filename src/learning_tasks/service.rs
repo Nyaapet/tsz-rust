@@ -444,19 +444,14 @@ pub async fn create(
             return Err(unavailable());
         }
         let id = Uuid::now_v7();
-        // Legacy tasks do not have a learning cycle. Save only candidate
-        // identities, using exactly the spelling pool used by start().
-        let entries = if input.task_type == LearningTaskType::Daily {
-            let context = learner(&mut tx, auth).await?;
-            Some(crate::check_ins::legacy_entries(&access, &context)?)
-        } else {
-            None
-        };
-        sqlx::query("INSERT INTO learning_tasks(id,user_id,name,task_type,wordlist_ids,daily_question_count,ends_at,create_key,create_hash,legacy_daily_entries)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+        if input.task_type == LearningTaskType::Daily && access.practice_run.is_none() {
+            crate::check_ins::ensure_supply(&mut tx, &input.wordlist_ids).await?;
+        }
+        sqlx::query("INSERT INTO learning_tasks(id,user_id,name,task_type,wordlist_ids,daily_question_count,ends_at,create_key,create_hash,legacy_supply_ready)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,true)")
             .bind(id).bind(auth.subject).bind(input.name.trim()).bind(input.task_type)
             .bind(&input.wordlist_ids).bind(input.daily_question_count).bind(input.ends_at)
-            .bind(input.idempotency_key).bind(h).bind(entries).execute(&mut *tx)
+            .bind(input.idempotency_key).bind(h).execute(&mut *tx)
             .await.map_err(AppError::internal)?;
         id
     };
