@@ -122,7 +122,10 @@ pub struct NextEquivalentScore {
     #[schema(nullable = false)]
     pub domain_id: Option<Uuid>,
     /// Manual estimate, not a percentage. Exactly one decimal place on output.
-    #[schema(pattern = "^(?:[0-9]|[1-9][0-9])(?:\\.[0-9])?$", example = "95.0")]
+    #[schema(
+        pattern = "^(?:0?0\\.[1-9]|(?:0?[1-9]|[1-9][0-9])(?:\\.[0-9])?|100(?:\\.0)?)$",
+        example = "95.0"
+    )]
     pub score: String,
     /// Set by the server; unchanged scores retain their original assessment time.
     #[serde(

@@ -143,6 +143,12 @@ pub fn router() -> Router<AppState> {
                 .layer(private_headers.clone()),
         )
         .route(
+            "/studio/yuque",
+            axum::routing::post(studio::yuque::read_yuque)
+                .layer(DefaultBodyLimit::max(16 * 1024))
+                .layer(private_headers.clone()),
+        )
+        .route(
             "/studio/chat",
             axum::routing::post(studio::chat)
                 .layer(DefaultBodyLimit::max(40 * 1024 * 1024))

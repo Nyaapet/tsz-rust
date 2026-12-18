@@ -42,6 +42,9 @@ pub async fn boundary(mut request: Request, next: Next) -> Response {
             tokio::time::Instant::now() + Duration::from_secs(26),
         ));
         28
+    } else if route == "/api/v1/admin/lexicon-next/studio/yuque" {
+        // Leave time after the 25s download for decoding and a fresh access check.
+        28
     } else if route == "/api/v1/admin/lexicon-next/studio/chat"
         && request.method() == axum::http::Method::POST
     {

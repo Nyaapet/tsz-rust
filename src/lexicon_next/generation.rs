@@ -204,11 +204,23 @@ pub struct NextAgentEquivalent {
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NextAgentEquivalentSuggestion {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false, minimum = 0.1, maximum = 99.9)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "commonness"
+    )]
+    #[schema(nullable = false, minimum = 0.1, maximum = 100, multiple_of = 0.1)]
     pub commonness: Option<f64>,
     pub registers: Vec<NextAgentEquivalentOption>,
     pub domains: Vec<NextAgentEquivalentOption>,
+}
+
+fn commonness<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    let score = f64::deserialize(deserializer)?;
+    if !(0.1..=100.0).contains(&score) || (score * 10.0).fract() != 0.0 {
+        return Err(serde::de::Error::custom("invalid equivalent commonness"));
+    }
+    Ok(Some(score))
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -1198,6 +1210,21 @@ mod tests {
     use super::*;
     use crate::admin::{AdminRepository, AdminRole, NewAdmin};
     use sqlx::PgPool;
+
+    #[test]
+    fn equivalent_suggestions_accept_full_marks_and_reject_imprecise_scores() {
+        let suggestion = |commonness| {
+            serde_json::from_value::<NextAgentEquivalentSuggestion>(json!({
+                "commonness": commonness, "registers": [], "domains": []
+            }))
+        };
+        for score in [0.1, 99.9, 100.0] {
+            assert_eq!(suggestion(score).unwrap().commonness, Some(score));
+        }
+        for score in [0.0, 0.11, 99.99, 100.1] {
+            assert!(suggestion(score).is_err(), "{score}");
+        }
+    }
 
     #[test]
     fn translated_examples_need_a_unique_translation_for_every_original_index() {

@@ -5480,7 +5480,7 @@ async fn equivalent_metadata_roundtrip_legacy_preservation_and_reference_protect
     let entry = create(&state, actor).await;
     let path = format!("{ROOT}/entries/{}", entry["id"].as_str().unwrap());
     let mut content = draft();
-    content["senses"][0]["equivalents"][0]["metadata"] = json!({"register_ids":[register],"domain_ids":[domain],"commonness":[{"score":"95"},{"domain_id":domain,"score":"80.0","assessed_at":"2000-01-01T00:00:00Z"}]});
+    content["senses"][0]["equivalents"][0]["metadata"] = json!({"register_ids":[register],"domain_ids":[domain],"commonness":[{"score":"100"},{"domain_id":domain,"score":"100.0","assessed_at":"2000-01-01T00:00:00Z"}]});
     content["senses"][0]["no_equivalents"] = json!(["zh-Hant"]);
     // The fixture also has a Traditional equivalent; remove it before declaring none.
     content["senses"][0]["equivalents"]
@@ -5498,7 +5498,10 @@ async fn equivalent_metadata_roundtrip_legacy_preservation_and_reference_protect
     .await;
     assert_eq!(status, StatusCode::OK, "{saved}");
     let metadata = saved["draft"]["senses"][0]["equivalents"][0]["metadata"].clone();
-    assert_eq!(metadata["commonness"][0]["score"], "95.0");
+    for i in 0..2 {
+        assert_eq!(metadata["commonness"][i]["score"], "100.0");
+        assert!(metadata["commonness"][i]["assessed_at"].is_string());
+    }
     assert_ne!(
         metadata["commonness"][1]["assessed_at"],
         "2000-01-01T00:00:00Z"
@@ -5643,7 +5646,7 @@ async fn equivalent_catalog_permission_and_invalid_metadata(pool: PgPool) {
         json!({"register_ids":[Uuid::now_v7()]}),
         json!({"domain_ids":[register]}),
         json!({"commonness":[{"score":"0"}]}),
-        json!({"commonness":[{"score":"100"}]}),
+        json!({"commonness":[{"score":"100.1"}]}),
         json!({"commonness":[{"score":"1.01"}]}),
         json!({"commonness":[{"score":"1"},{"score":"2"}]}),
         json!({"commonness":null}),

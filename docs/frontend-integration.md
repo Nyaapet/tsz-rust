@@ -26,6 +26,10 @@ Rust 通过 Agent 的 `/v1/model-probes` 和 `/v1/model-selection` 访问模型�
 
 主记录见 `tsz-admin/docs/features/lexicon-ai-studio/plan.md`。工作台接口均需 `words.access` 和 `words.edit`。在 `/api/v1/admin/lexicon-next/studio` 读取和保存当前管理员的私有文档。首次 GET 返回版本 0 和空串。PUT 传当前版本及最多 32 MiB 的 UTF-8 JSON 原文，成功后版本加一。遇到 409 应保留本地编辑并重新读取，旧 API 的 404 不代表空文档或保存成功。
 
+语雀导入见 `tsz-admin/docs/features/lexicon-ai-studio/yuque-import.md`。`POST /api/v1/admin/lexicon-next/studio/yuque` 只收 `{ url }`，无需开启模型能力。仅支持 `https://www.yuque.com/账号/知识库/文档`，三段标识只允许 ASCII 字母、数字、连字符和下划线，完整链接最多 2048 字符。服务端丢弃查询参数和锚点，匿名读取已发布的公开文档，不跟随跳转。返回 `{ title, body_html }`，客户端须惰性解析正文，不可直接渲染或加载嵌入资源。
+
+每个账号每分钟最多读取 12 次，每个服务进程最多同时读取 4 篇，单次下载限 25 秒、16 MiB。HTTP 422 的 `meta.code` 区分链接错误 `yuque_invalid_url`、无法公开访问 `yuque_not_public`、文档失效 `yuque_not_found` 和格式不支持 `yuque_format`。超大返回 413，限流或并发占满返回 429，上游超时或不可用返回 503。读取失败时保留输入，允许重试，不调用模型猜测内容。
+
 `POST /api/v1/admin/lexicon-next/studio/chat` 仅传本轮对话所需内容。可选的 `images` 数组按顺序携带本轮原图，每项提供 `name` 和 `data_url`。无图时省略或传空数组，不能传 `null`。仅接受 PNG、JPEG 和 WebP 的标准 Base64 数据地址，JPEG 使用 `image/jpeg`。Rust 校验文件签名，不访问外部图片地址，不把原图写入工作台文档。每次最多 8 张，解码后单张最多 10 MiB、合计最多 16 MiB。整个对话请求上限为 40 MiB，扣除图片数据地址后仍限 16 MiB。
 
 工作台的 `chat` 和 `estimate` 共用可选字段 `model`（默认 `deepseek-flash`，可选 `deepseek-v4-pro`）与 `reasoning_effort`（默认 `none`，可选 `low`、`high`、`max`）。两者均不接受 `null`。V4 Pro 仅支持文字，请求带图时返回 422，不丢弃图片或自动更换模型。旧调用省略这两个字段，保持 Flash 关闭推理。先升级 Agent，再升级 Rust 和后台，旧服务会拒绝新增字段。
@@ -542,7 +546,7 @@ TASK#190 与后续 #402 的耦合：录音 `is_default` 保留 absent／true／f
 配套主记录：前端 `docs/features/lexicon-medium-equivalents/README.md`。首批仅手工编辑，不开放 AI 生成或审核。
 
 - `x-tsz-next-equivalents: v1` 协商后，capabilities 返回 `equivalent_metadata: true`；译词可带 `metadata: { register_ids, domain_ids, commonness }`。未协商读取省略扩展，保存按稳定译词 ID 保留隐藏元数据；已有译词不能改媒介语。
-- 独立评分为 `{ domain_id?, score, assessed_at? }`，省略 domain_id 表示通用维度。score 为 0.1–99.9、最多一位小数的十进制字符串，响应规范为一位小数。assessed_at 由服务端维护，当前写入均为人工估计；继承分不存储。
+- 独立评分为 `{ domain_id?, score, assessed_at? }`，省略 `domain_id` 表示通用维度。通用和领域 `score` 均为 0.1–100、最多一位小数的十进制字符串。`"100"` 和 `"100.0"` 均返回 `"100.0"`。服务端维护 `assessed_at`，分值不变时保留原评估时间，继承分不存储。AI 建议的 `commonness` 使用同范围和精度的 JSON 数值。先升级 Rust 及共享客户端与后台，再允许 Agent 输出满分。写入满分后，旧版保存校验会拒绝这些草稿。
 - `NextSense.no_equivalents` 为明确无译词的媒介语列表；同语言不可同时有译词。语言 view 返回当前媒介语的布尔值，并据此区分缺项。
 - `GET /api/v1/admin/lexicon-next/equivalent-catalog` 需要 words.access，一次返回完整 registers/domains 两类选项，无配置管理权限的词库用户可读取，目录管理权限不变。
 - 新迁移 `20261115100000` 增加当前元数据投影和按保留 revision 的真实目录引用。被当前/历史引用的目录删除返回 409 taxonomy_conflict；永久删除词条后引用随 revision 清理。保存与目录删除由行锁及外键保护。

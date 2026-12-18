@@ -3,6 +3,7 @@
 mod document;
 pub(crate) mod parts;
 pub(crate) mod usage;
+pub(crate) mod yuque;
 use super::generation::{decode_body, present};
 use crate::{
     admin::{AdminAuth, permissions},
