@@ -1329,3 +1329,80 @@ async fn lookup_keeps_sentence_style_and_equivalent_only_senses(pool: PgPool) {
     assert_eq!(senses[0]["gloss"], "人们在这里存钱。");
     assert_eq!(senses[1]["gloss"], "河岸");
 }
+
+#[sqlx::test]
+async fn suggest_preserves_exact_prefix_and_corrects_only_published_words(pool: PgPool) {
+    let (state, auth) = setup_bound(&pool).await;
+    let exact = entry(&pool, "app").await;
+    let longer = full_entry(&pool, "apple").await;
+    let receive = entry(&pool, "receive").await;
+    let (status, body) = call(
+        &state,
+        &auth,
+        "GET",
+        "/api/v1/dictionary/suggest?q=app",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["items"][0]["entry_id"], exact.to_string());
+    assert_eq!(body["items"][1]["entry_id"], longer.to_string());
+    assert_eq!(body["items"][1]["term"], "apple");
+    assert!(
+        body["items"][1]["gloss"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    for q in ["recieve", "receve", "receivve", "receiva"] {
+        let (_, body) = call(
+            &state,
+            &auth,
+            "GET",
+            &format!("/api/v1/dictionary/suggest?q={q}"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(
+            body["items"][0]["entry_id"],
+            receive.to_string(),
+            "{q}: {body}"
+        );
+        assert_eq!(body["items"][0]["correction"], true);
+    }
+    let (_, body) = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/dictionary/lookup",
+        json!({"q":"recieve"}),
+    )
+    .await;
+    assert_eq!(body["suggestions"][0]["candidate"]["headword"], "receive");
+}
+
+#[sqlx::test]
+async fn suggest_rechecks_visibility_and_declines_ambiguous_corrections(pool: PgPool) {
+    let (state, auth) = setup_bound(&pool).await;
+    let a = entry(&pool, "boat").await;
+    let b = entry(&pool, "boot").await;
+    let suggest =
+        |term: &'static str| async { call(&state, &auth, "GET", term, Value::Null).await };
+    assert_eq!(
+        suggest("/api/v1/dictionary/suggest?q=b").await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let typo = "/api/v1/dictionary/suggest?q=boet";
+    assert_eq!(suggest(typo).await.1["items"], json!([]));
+    wordlists_support::next::set_archived(&pool, b, true).await;
+    assert_eq!(suggest(typo).await.1["items"][0]["entry_id"], a.to_string());
+    wordlists_support::next::set_archived(&pool, a, true).await;
+    for path in [
+        typo,
+        "/api/v1/dictionary/suggest?q=bo",
+        "/api/v1/dictionary/suggest?q=boat",
+    ] {
+        let (status, body) = suggest(path).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["items"], json!([]));
+    }
+}

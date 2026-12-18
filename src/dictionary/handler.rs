@@ -19,6 +19,7 @@ use uuid::Uuid;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/dictionary", get(search))
+        .route("/api/v1/dictionary/suggest", get(suggest))
         .route("/api/v1/dictionary/lookup", post(lookup))
         .route("/api/v1/dictionary/feedback", post(feedback))
         .route("/api/v1/dictionary/entries/{id}", get(detail))
@@ -188,5 +189,19 @@ pub async fn audio(
             expires_at: DateTime::<Utc>::from(std::time::SystemTime::now() + ttl),
             url_expires_in_seconds: ttl.as_secs(),
         }),
+    ))
+}
+
+#[utoipa::path(get, path="/api/v1/dictionary/suggest", tag="dictionary",
+    security(("bearer_auth"=[])), params(SuggestQuery),
+    responses((status=200, body=DictionarySuggestions), (status=400), (status=401), (status=403)))]
+pub async fn suggest(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    ApiQuery(query): ApiQuery<SuggestQuery>,
+) -> Result<(HeaderMap, Json<DictionarySuggestions>), AppError> {
+    Ok((
+        private_headers(),
+        Json(service::suggest(&state.pool, &query.q).await?),
     ))
 }

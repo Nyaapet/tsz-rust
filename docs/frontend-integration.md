@@ -603,3 +603,7 @@ Rust 重建当前上下文后调用 Agent 的 `POST /v2/lexicon/example-assistan
 主记录见 Web 仓库 `docs/features/student-check-ins/README.md`。新增 `GET /api/v1/me/check-ins?month=YYYY-MM` 和 `GET /api/v1/me/check-ins/{date}`，仅查询本人。月份省略时取北京时间 04:00 划分的当前学习月。按 `business_day` 和 `next_day_at` 刷新，`rest` 显示 100%，不增减连续天数。按题量合计，不涉及奖励。
 
 迁移 `20261218100000` 保存每日任务和进度。旧版任务在服务启动时按现有出题资格补齐，启用前不追算历史。旧服务缺少查询路径，先升级 API 再开放 Web。已有打卡记录时拒绝破坏性 down。
+
+### C 端词典联想
+
+已登录用户可用 `GET /api/v1/dictionary/suggest?q=…` 查询 2–100 字符的英文前缀。返回 `items`，最多 6 条，每项含 `entry_id`、`term`、`pos`、`gloss`、`correction`。只读当前已发布数据，选择后仍须按词面重新查询。旧服务缺少接口时 Web 保留本地历史和提交查词。跨仓记录见 tsz 的 `docs/features/dictionary-autocomplete/README.md`。
