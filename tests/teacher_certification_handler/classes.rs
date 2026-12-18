@@ -1880,3 +1880,39 @@ async fn check_in_counts_one_shared_assignment_and_caps_last_day(pool: PgPool) {
     assert_eq!(after["tasks"][0]["answered"], 1);
     assert_eq!(student_read(&state, &student, calendar).await["streak"], 1);
 }
+
+#[sqlx::test]
+async fn check_in_stops_unanswered_work_when_teacher_is_deleted(pool: PgPool) {
+    let (owner, learner, class, list) = class_task_fixture(pool.clone()).await;
+    let state = AppState::for_test(pool.clone());
+    let teacher = state.token_manager.generate(owner, "student").unwrap();
+    let student = state.token_manager.generate(learner, "student").unwrap();
+    let mut body = json!({"class_ids":[class],"name":"数字","kind":"daily","question_type":"spelling","wordlist_ids":[list],"daily_count":1});
+    let (status, preview) = send(
+        &state,
+        "POST",
+        "/api/v1/teacher/tasks/preview",
+        &teacher,
+        body.clone(),
+    )
+    .await;
+    assert_eq!(status, 200, "{preview}");
+    body["fingerprint"] = preview["fingerprint"].clone();
+    body["idempotency_key"] = json!(Uuid::now_v7());
+    let (status, task) = send(&state, "POST", "/api/v1/teacher/tasks", &teacher, body).await;
+    assert_eq!(status, 201, "{task}");
+    let root = "/api/v1/me/check-ins";
+    assert_eq!(
+        student_read(&state, &student, root).await["days"][0]["total"],
+        1
+    );
+    sqlx::query("DELETE FROM users WHERE id=$1")
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        student_read(&state, &student, root).await["days"][0]["status"],
+        "rest"
+    );
+}

@@ -182,6 +182,22 @@ async fn check_in_does_not_require_unstartable_legacy_work(pool: PgPool) {
     assert_eq!(status, 200, "{task}");
     let (_, month) = call(&state, &auth, "GET", ROOT, Value::Null).await;
     assert_eq!(month["days"][0]["status"], "rest", "{month}");
+    let entry: Uuid =
+        sqlx::query_scalar("SELECT entry_id FROM wordlist_items WHERE wordlist_id=$1")
+            .bind(list)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let extra = wordlists_support::next::full_entry(&pool, "banana").await;
+    for (rev, items, total) in [(1, vec![entry, extra], 3), (2, vec![entry], 0)] {
+        let (status,res)=call(&state,&auth,"PUT",&format!("/api/v1/me/wordlists/{list}"),json!({"expected_revision":rev,"content":{"name":"变更题量","entry_ids":items},"note_updates":[]})).await;
+        assert_eq!(status, 200, "{res}");
+        let (_, cal) = call(&state, &auth, "GET", ROOT, Value::Null).await;
+        assert_eq!(cal["days"][0]["total"], total, "{cal}");
+        if rev == 1 {
+            start(&state, &auth, &task).await;
+        }
+    }
 }
 
 #[sqlx::test]
@@ -224,4 +240,66 @@ async fn check_in_existing_daily_task_starts_on_launch_without_opening_it(pool: 
     assert_eq!(code, 200, "{month}");
     assert_eq!(month["days"].as_array().unwrap().len(), 1);
     assert_eq!(month["days"][0]["total"], 2, "{month}");
+}
+
+#[sqlx::test]
+async fn check_in_follows_public_list_owner_without_rewriting_elapsed_days(pool: PgPool) {
+    let (_, owner, list) = setup(&pool).await;
+    publish_list(&pool, list).await;
+    let (state, student) = borrower(&pool).await;
+    let task = create(&state, &student, list, "daily").await;
+    start(&state, &student, &task).await;
+    let tid: Uuid = serde_json::from_value(task["id"].clone()).unwrap();
+    sqlx::query("INSERT INTO check_in_slots SELECT user_id,source,task_id,starts_on-1,starts_on,name,0,total
+        FROM check_in_slots WHERE task_id=$1 AND starts_on=check_in_day(now())")
+        .bind(tid).execute(&pool).await.unwrap();
+    for (status, total) in [("disabled", 0), ("active", 2)] {
+        sqlx::query("UPDATE users SET status=$2 WHERE id=$1")
+            .bind(owner.subject)
+            .bind(status)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (_, calendar) = call(&state, &student, "GET", ROOT, Value::Null).await;
+        assert_eq!(calendar["days"][0]["total"], total, "{calendar}");
+    }
+    sqlx::query("DELETE FROM users WHERE id=$1")
+        .bind(owner.subject)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let remaining: Vec<(i32, bool)> = sqlx::query_as(
+        "SELECT total,ends_before=check_in_day(now()) FROM check_in_slots WHERE task_id=$1",
+    )
+    .bind(tid)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(remaining, vec![(2, true)]);
+}
+
+#[sqlx::test]
+async fn check_in_source_update_does_not_lock_the_borrowers_account(pool: PgPool) {
+    let (_, _, list) = setup(&pool).await;
+    publish_list(&pool, list).await;
+    let (state, student) = borrower(&pool).await;
+    create(&state, &student, list, "daily").await;
+    let mut reader = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
+        .bind(student.subject)
+        .fetch_one(&mut *reader)
+        .await
+        .unwrap();
+    let mut writer = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL lock_timeout='500ms'")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE wordlists SET revision=revision+1 WHERE id=$1")
+        .bind(list)
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    writer.commit().await.unwrap();
+    reader.rollback().await.unwrap();
 }

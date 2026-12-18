@@ -13,7 +13,7 @@ use crate::{
 use axum::{Json, Router, extract::State, routing::get};
 use chrono::{DateTime, Datelike, Months, NaiveDate, Utc};
 pub use legacy::backfill_legacy;
-pub(crate) use legacy::entries as legacy_entries;
+pub(crate) use legacy::{entries as legacy_entries, list_changed};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 

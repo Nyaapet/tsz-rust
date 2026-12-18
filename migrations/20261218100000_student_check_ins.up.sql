@@ -11,7 +11,9 @@ CREATE TABLE check_in_calendar (
 INSERT INTO check_in_calendar(enabled_day) VALUES (check_in_day(statement_timestamp()));
 
 CREATE TABLE check_in_slots (
-    user_id uuid NOT NULL REFERENCES users ON DELETE CASCADE,
+    -- The profile has the same account lifetime. Referencing users here
+    -- would take a student account lock after an unrelated source write.
+    user_id uuid NOT NULL REFERENCES student_profiles(user_id) ON DELETE CASCADE,
     source text NOT NULL CHECK (source IN ('personal','class')),
     task_id uuid NOT NULL,
     starts_on date NOT NULL,
@@ -27,6 +29,13 @@ CREATE INDEX check_in_calendar_user ON check_in_slots(user_id,ends_before,starts
 -- Legacy tasks have no cycle units. Record candidate entries (one per
 -- eligible question) from the same selection as their preview.
 ALTER TABLE learning_tasks ADD COLUMN legacy_daily_entries uuid[];
+CREATE TABLE check_in_list_supply (
+    wordlist_id uuid NOT NULL REFERENCES wordlists ON DELETE CASCADE,
+    cefr_level text NOT NULL,
+    english_variant text NOT NULL,
+    entries uuid[] NOT NULL,
+    PRIMARY KEY (wordlist_id,cefr_level,english_variant)
+);
 CREATE INDEX check_in_legacy_pending ON learning_tasks(id)
     WHERE task_type='daily' AND generation_policy='legacy_v1' AND state='active' AND legacy_daily_entries IS NULL;
 CREATE INDEX check_in_source_tasks ON learning_tasks USING gin(wordlist_ids)
@@ -41,6 +50,43 @@ BEGIN
     WHERE source=kind AND task_id=subject_id AND starts_on<d AND ends_before>d;
 END $$;
 
+CREATE FUNCTION check_in_owner_enabled(owner_id uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
+    SELECT owner_id IS NULL OR EXISTS (
+        SELECT FROM users u WHERE u.id=owner_id AND u.status='active'
+        AND NOT EXISTS (SELECT FROM account_deletion_requests a WHERE a.user_id=u.id
+                        AND a.status='pending' AND a.effective_at<=statement_timestamp()))
+$$;
+
+-- Options can reference entries outside the assignment's own wordlists.
+-- Keep their identifiers searchable without scanning every learner's history.
+CREATE FUNCTION check_in_dependencies(answer jsonb) RETURNS uuid[] LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT ARRAY(
+        SELECT (s->>'entry_id')::uuid FROM jsonb_path_query(answer,'$.choice.content.options[*].candidate.source') s
+        UNION ALL SELECT (s->>'entry_id')::uuid FROM jsonb_path_query(answer,'$.multi_select.options[*].source') s
+        UNION ALL SELECT (answer#>>'{follow_along,asset_id}')::uuid WHERE answer#>>'{follow_along,asset_id}' IS NOT NULL)
+$$;
+CREATE INDEX check_in_question_dependencies ON learning_questions USING gin(check_in_dependencies(answer_snapshot));
+CREATE INDEX check_in_unit_dependencies ON learning_cycle_units USING gin(check_in_dependencies(answer_snapshot));
+CREATE INDEX check_in_goal_dependencies ON class_goals USING gin(check_in_dependencies(exercise->'answer'));
+
+CREATE FUNCTION check_in_available(answer jsonb, strict_choice boolean) RETURNS boolean LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    IF answer#>>'{follow_along,asset_id}' IS NOT NULL AND NOT EXISTS (
+        SELECT FROM lexicon.audio_assets WHERE id=(answer#>>'{follow_along,asset_id}')::uuid AND reclamation_started_at IS NULL
+    ) THEN RETURN false; END IF;
+    IF answer->>'multi_select' IS NULL AND (NOT strict_choice OR answer->>'choice' IS NULL) THEN RETURN true; END IF;
+    RETURN NOT EXISTS(
+        SELECT FROM (
+            SELECT s FROM jsonb_path_query(answer,'$.choice.content.options[*].candidate.source') s
+                WHERE strict_choice AND (answer#>>'{choice,deferred}') IS DISTINCT FROM 'true'
+            UNION ALL SELECT s FROM jsonb_path_query(answer,'$.multi_select.options[*].source') s
+        ) options WHERE NOT EXISTS (
+            SELECT FROM learning_source.current_publications p
+            WHERE p.entry_id=(s->>'entry_id')::uuid AND p.publication_id=(s->>'publication_id')::uuid
+                AND p.teaching_eligible)
+    );
+END $$;
+
 CREATE FUNCTION check_in_personal(tid uuid, d date) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
     t record;
@@ -48,16 +94,17 @@ DECLARE
     first_day date;
     stop_day date;
     done integer;
+    prior integer;
     quota integer;
 BEGIN
+    IF pg_trigger_depth()>0 THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended('check-ins/' || tid::text,0));
+    END IF;
     SELECT lt.*,c.id cycle,c.state cycle_state,c.earliest_day INTO t
     FROM learning_tasks lt LEFT JOIN LATERAL (
         SELECT * FROM learning_cycles WHERE task_id=lt.id ORDER BY cycle_number DESC LIMIT 1
     ) c ON true WHERE lt.id=tid AND lt.task_type='daily';
     IF NOT FOUND THEN RETURN; END IF;
-    IF pg_trigger_depth()>0 THEN
-        PERFORM pg_advisory_xact_lock(hashtextextended('check-ins/' || tid::text,0));
-    END IF;
     PERFORM check_in_cut('personal',tid,d);
     IF EXISTS (SELECT FROM private_practice.grants WHERE wordlist_id=ANY(t.wordlist_ids)) THEN RETURN; END IF;
     first_day := greatest(d,t.start_date,t.earliest_day);
@@ -67,17 +114,22 @@ BEGIN
     SELECT id,target_count,state,started_at INTO r FROM learning_runs
     WHERE task_id=tid AND business_day=d AND state IN ('active','completed')
     ORDER BY (state='completed') DESC,started_at DESC,id DESC LIMIT 1;
-    IF FOUND AND (r.state='completed' OR t.state='active') THEN
+    -- Refreshing a source or restarting can replace the active run without
+    -- removing the answers already accepted earlier on this learning day.
+    SELECT count(*) INTO prior FROM learning_runs lr JOIN learning_answers a ON a.run_id=lr.id
+        WHERE lr.task_id=tid AND lr.business_day=d AND lr.id IS DISTINCT FROM r.id;
+    IF r.id IS NOT NULL AND (r.state='completed' OR t.state='active') THEN
         SELECT count(*) INTO done FROM learning_answers WHERE run_id=r.id;
         quota := r.target_count;
         IF done < quota THEN
             -- Deleted public lists can still grant the existing run a grace period.
             SELECT done + count(*) INTO quota FROM learning_questions q
             WHERE q.run_id=r.id AND NOT EXISTS(SELECT FROM learning_answers a WHERE a.question_id=q.id)
+            AND check_in_available(q.answer_snapshot,true)
             AND (q.entry_id IS NULL OR EXISTS(SELECT FROM learning_source.current_publications p
                     WHERE p.entry_id=q.entry_id AND p.teaching_eligible AND p.wordlist_archive_generation=q.entry_archive_generation))
             AND (EXISTS (SELECT FROM wordlists w JOIN wordlist_items i ON i.wordlist_id=w.id
-                    WHERE w.id=q.source_wordlist_id AND w.deleted_at IS NULL
+                    WHERE w.id=q.source_wordlist_id AND w.deleted_at IS NULL AND check_in_owner_enabled(w.owner_user_id)
                     AND i.learning_membership_id=q.source_membership_id
                     AND (q.custom_item_id IS NULL OR (i.custom_word->>'word'=q.answer_snapshot#>>'{custom_word,word}'
                         AND i.custom_word->>'definition'=q.answer_snapshot#>>'{custom_word,definition}'))
@@ -87,27 +139,58 @@ BEGIN
                     AND e.deleted_at>r.started_at AND e.grace_until>statement_timestamp()
                     AND (q.source_public_generation IS NULL OR e.public_generation=q.source_public_generation)));
         END IF;
-        IF quota > 0 THEN
-            INSERT INTO check_in_slots VALUES(t.user_id,'personal',tid,d,d+1,t.name,done,quota);
+        IF t.generation_policy='legacy_v1' AND quota<r.target_count THEN
+            -- A legacy run cannot resume partially. A fresh batch is required
+            -- only when the current pool below can still fill the entire quota.
+            prior := prior+done;
+        ELSE
+            IF prior+quota > 0 THEN
+                INSERT INTO check_in_slots VALUES(t.user_id,'personal',tid,d,d+1,t.name,prior+done,prior+quota);
+            END IF;
+            first_day := greatest(first_day,d+1);
+            prior := 0;
         END IF;
-        first_day := greatest(first_day,d+1);
     END IF;
-    IF t.state<>'active' OR first_day>=stop_day THEN RETURN; END IF;
+    IF t.state<>'active' THEN RETURN; END IF;
+    IF prior>0 THEN
+        INSERT INTO check_in_slots VALUES(t.user_id,'personal',tid,d,d+1,t.name,prior,prior);
+    END IF;
+    IF first_day>=stop_day THEN RETURN; END IF;
     IF t.generation_policy='legacy_v1' THEN
         -- Legacy starts require every list and enough eligible questions.
         IF (SELECT count(*) FROM wordlists WHERE id=ANY(t.wordlist_ids) AND deleted_at IS NULL
-            AND (owner_user_id=t.user_id OR state='published')) <> cardinality(t.wordlist_ids) THEN RETURN; END IF;
+            AND check_in_owner_enabled(owner_user_id) AND (owner_user_id=t.user_id OR state='published')) <> cardinality(t.wordlist_ids) THEN RETURN; END IF;
         IF t.legacy_daily_entries IS NULL THEN
             -- Pre-upgrade tasks lack a preview snapshot. Use their prior successful
             -- batch size only while the original source is still reachable.
             SELECT max(target_count) INTO quota FROM learning_runs WHERE task_id=tid;
         ELSE
-            SELECT count(*) INTO quota FROM unnest(t.legacy_daily_entries) e(id)
-            WHERE EXISTS(SELECT FROM wordlist_items i JOIN learning_source.current_publications p ON p.entry_id=i.entry_id
-                         WHERE i.wordlist_id=ANY(t.wordlist_ids) AND i.entry_id=e.id AND p.is_next AND p.teaching_eligible);
+            -- Count each sense once even if several lists contain the same entry.
+            WITH supply AS (
+                SELECT NULL::uuid AS list_id, t.legacy_daily_entries AS ids
+                UNION ALL
+                SELECT s.wordlist_id,s.entries FROM check_in_list_supply s JOIN student_profiles p
+                  ON p.user_id=t.user_id AND p.cefr_level=s.cefr_level AND p.english_variant=s.english_variant
+                WHERE s.wordlist_id=ANY(t.wordlist_ids)
+            ), counts AS (
+                SELECT e.id,list_id,count(*) AS n FROM supply CROSS JOIN LATERAL unnest(ids) e(id)
+                GROUP BY e.id,list_id
+            )
+            SELECT coalesce(sum(n),0) INTO quota FROM (
+                SELECT c.id,max(c.n) n FROM counts c WHERE EXISTS(
+                     SELECT FROM wordlist_items i JOIN learning_source.current_publications p ON p.entry_id=i.entry_id
+                     WHERE i.wordlist_id=ANY(t.wordlist_ids) AND i.entry_id=c.id AND p.is_next AND p.teaching_eligible)
+                GROUP BY c.id
+            ) usable;
         END IF;
         IF quota BETWEEN t.daily_question_count AND 2000 THEN
-            INSERT INTO check_in_slots VALUES(t.user_id,'personal',tid,first_day,stop_day,t.name,0,t.daily_question_count);
+            IF prior>0 AND first_day=d THEN
+                UPDATE check_in_slots SET total=prior+t.daily_question_count WHERE source='personal' AND task_id=tid AND starts_on=d;
+                first_day := d+1;
+            END IF;
+            IF first_day<stop_day THEN
+                INSERT INTO check_in_slots VALUES(t.user_id,'personal',tid,first_day,stop_day,t.name,0,t.daily_question_count);
+            END IF;
         END IF;
         RETURN;
     END IF;
@@ -120,12 +203,14 @@ BEGIN
         SELECT CASE WHEN t.generation_policy='mastery_v1' THEN coalesce(u.entry_id,u.custom_item_id)
                     WHEN t.question_type='multi_select_en_to_zh' THEN coalesce((u.answer_snapshot#>>'{multi_select,structure_id}')::uuid,u.id)
                     ELSE u.id END AS unit,
+               CASE WHEN t.generation_policy='mastery_v1' AND u.custom_item_id IS NOT NULL THEN u.source_wordlist_id END AS custom_list,
                CASE WHEN u.covered_answer_id IS NULL THEN first_day
                     ELSE greatest(first_day,u.practice_next_day,u.practice_last_day+1) END AS due
         FROM learning_cycle_units u
         JOIN wordlists w ON w.id=u.source_wordlist_id AND w.deleted_at IS NULL
         JOIN wordlist_items i ON i.wordlist_id=w.id AND i.learning_membership_id=u.source_membership_id
         WHERE u.cycle_id=t.cycle
+          AND check_in_owner_enabled(w.owner_user_id) AND check_in_available(u.answer_snapshot,true)
           AND (w.owner_user_id=t.user_id OR (w.state='published' AND w.learning_public_generation=u.source_public_generation))
           AND (u.covered_answer_id IS NULL OR (t.generation_policy='mastery_v1' AND u.practice_next_day IS NOT NULL))
           AND (u.custom_item_id IS NULL OR (i.custom_word->>'word'=u.answer_snapshot#>>'{custom_word,word}'
@@ -133,12 +218,19 @@ BEGIN
           AND (u.entry_id IS NULL OR EXISTS(SELECT FROM learning_source.current_publications p
                 WHERE p.entry_id=u.entry_id AND p.is_next AND p.teaching_eligible AND p.wordlist_archive_generation=u.entry_archive_generation))
     ), batches AS (
-        SELECT min(due) AS due FROM eligible WHERE due<stop_day GROUP BY unit
+        SELECT min(due) AS due FROM eligible WHERE due<stop_day GROUP BY unit,custom_list
         ORDER BY min(due) LIMIT t.daily_question_count
+    ), intervals AS (
+        SELECT due,lead(due,1,stop_day) OVER (ORDER BY due) AS until_day,
+               sum(count(*)) OVER (ORDER BY due)::integer AS required
+        FROM batches GROUP BY due
     )
-    SELECT t.user_id,'personal',tid,due,lead(due,1,stop_day) OVER (ORDER BY due),t.name,0,
-           sum(count(*)) OVER (ORDER BY due)::integer
-    FROM batches GROUP BY due;
+    SELECT t.user_id,'personal',tid,greatest(due,d+1),until_day,t.name,0,required
+    FROM intervals WHERE prior>0 AND greatest(due,d+1)<until_day
+    UNION ALL
+    SELECT t.user_id,'personal',tid,due,CASE WHEN prior>0 THEN d+1 ELSE until_day END,t.name,prior,prior+required
+    FROM intervals WHERE prior=0 OR due=d
+    ON CONFLICT (source,task_id,starts_on) DO UPDATE SET total=excluded.total;
 END $$;
 
 -- A class work, not a class membership, is one assignment. A student may
@@ -152,12 +244,12 @@ DECLARE
     first_day date;
     stop_day date;
 BEGIN
-    SELECT cw.student_id,cw.closed_progress,t.* INTO w FROM class_works cw
-    JOIN class_tasks t ON t.id=cw.task_id WHERE cw.id=wid AND t.kind='daily';
-    IF NOT FOUND THEN RETURN; END IF;
     IF pg_trigger_depth()>0 THEN
         PERFORM pg_advisory_xact_lock(hashtextextended('check-ins/' || wid::text,0));
     END IF;
+    SELECT cw.student_id,cw.closed_progress,t.* INTO w FROM class_works cw
+    JOIN class_tasks t ON t.id=cw.task_id WHERE cw.id=wid AND t.kind='daily';
+    IF NOT FOUND THEN RETURN; END IF;
     PERFORM check_in_cut('class',wid,d);
     first_day := greatest(d,w.start_date);
     stop_day := coalesce(w.end_date+1,'infinity'::date);
@@ -177,7 +269,7 @@ BEGIN
               AND s.wordlist_id=ANY(g.sources)
         )) INTO pending,future_pending
         FROM class_available_goals a JOIN class_goals g ON g.id=a.goal_id
-        WHERE a.work_id=wid AND NOT EXISTS(
+        WHERE a.work_id=wid AND check_in_available(g.exercise->'answer',w.question_types IS NOT NULL) AND NOT EXISTS(
             SELECT FROM class_answers ca WHERE ca.work_id=wid AND ca.goal_id=g.id);
     END IF;
     IF first_day=d AND (done>0 OR pending<>future_pending) THEN
@@ -222,14 +314,16 @@ CREATE CONSTRAINT TRIGGER check_in_answer AFTER INSERT ON learning_answers
 
 CREATE FUNCTION check_in_work_event() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    IF TG_TABLE_NAME='class_answers' THEN
+    IF TG_OP='DELETE' THEN
+        PERFORM check_in_cut('class',OLD.id,check_in_day(statement_timestamp()));
+    ELSIF TG_TABLE_NAME='class_answers' THEN
         PERFORM check_in_class(NEW.work_id,NEW.business_day);
     ELSE
         PERFORM check_in_class(NEW.id,check_in_day(statement_timestamp()));
     END IF;
     RETURN NULL;
 END $$;
-CREATE CONSTRAINT TRIGGER check_in_work AFTER INSERT OR UPDATE OF closed_progress,added,removed ON class_works
+CREATE CONSTRAINT TRIGGER check_in_work AFTER INSERT OR DELETE OR UPDATE OF closed_progress,added,removed ON class_works
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_in_work_event();
 CREATE CONSTRAINT TRIGGER check_in_class_answer AFTER INSERT ON class_answers
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_in_work_event();
@@ -240,22 +334,40 @@ CREATE FUNCTION check_in_source_event() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
     d date := check_in_day(statement_timestamp());
     lists uuid[];
+    dependency uuid;
+    teacher uuid;
 BEGIN
-    IF TG_TABLE_NAME='wordlists' THEN
-        lists := ARRAY[NEW.id];
-    ELSE
-        SELECT array_agg(wordlist_id) INTO lists FROM wordlist_items WHERE entry_id=NEW.id;
-        IF lists IS NULL THEN RETURN NULL; END IF;
-    END IF;
+    CASE TG_TABLE_NAME
+        WHEN 'wordlists' THEN lists := ARRAY[CASE WHEN TG_OP='DELETE' THEN OLD.id ELSE NEW.id END];
+        WHEN 'users' THEN
+            teacher := NEW.id;
+            SELECT array_agg(id) INTO lists FROM wordlists WHERE owner_user_id=NEW.id;
+        WHEN 'teacher_profiles' THEN teacher := NEW.user_id;
+        ELSE
+            dependency := CASE WHEN TG_OP='DELETE' THEN OLD.id ELSE NEW.id END;
+            SELECT array_agg(wordlist_id) INTO lists FROM wordlist_items WHERE entry_id=dependency;
+    END CASE;
     PERFORM check_in_personal(id,d) FROM learning_tasks
-        WHERE task_type='daily' AND state='active' AND wordlist_ids && lists
-        AND (end_date IS NULL OR end_date>=d) ORDER BY id;
-    PERFORM check_in_class(w.id,d) FROM class_works w
-        JOIN class_tasks t ON t.id=w.task_id AND t.kind='daily'
-        WHERE EXISTS (SELECT FROM class_sources s WHERE s.task_id=t.id AND s.wordlist_id=ANY(lists))
-        AND w.closed_progress IS NULL AND (t.end_date IS NULL OR t.end_date>=d) ORDER BY w.id;
+        WHERE task_type='daily' AND state='active' AND (end_date IS NULL OR end_date>=d)
+        AND (wordlist_ids && lists OR (dependency IS NOT NULL AND id IN (
+            SELECT r.task_id FROM learning_questions q JOIN learning_runs r ON r.id=q.run_id
+              WHERE r.business_day=d AND r.state='active' AND check_in_dependencies(q.answer_snapshot) @> ARRAY[dependency]
+            UNION ALL SELECT c.task_id FROM learning_cycle_units u JOIN learning_cycles c ON c.id=u.cycle_id
+              WHERE c.state='active' AND check_in_dependencies(u.answer_snapshot) @> ARRAY[dependency])))
+        ORDER BY id;
+    PERFORM check_in_class(w.id,d) FROM class_works w JOIN class_tasks t ON t.id=w.task_id AND t.kind='daily'
+        WHERE w.closed_progress IS NULL AND (t.end_date IS NULL OR t.end_date>=d)
+          AND (t.teacher_id=teacher OR t.id IN (SELECT task_id FROM class_sources WHERE wordlist_id=ANY(lists))
+            OR (dependency IS NOT NULL AND t.id IN (SELECT task_id FROM class_goals
+                    WHERE check_in_dependencies(exercise->'answer') @> ARRAY[dependency])))
+        ORDER BY w.id;
     RETURN NULL;
 END $$;
+CREATE CONSTRAINT TRIGGER check_in_list_removed AFTER DELETE ON wordlists
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_in_source_event();
+CREATE CONSTRAINT TRIGGER check_in_audio AFTER UPDATE OF reclamation_started_at ON lexicon.audio_assets
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.reclamation_started_at IS DISTINCT FROM OLD.reclamation_started_at)
+    EXECUTE FUNCTION check_in_source_event();
 CREATE CONSTRAINT TRIGGER check_in_list AFTER UPDATE OF state,deleted_at,revision ON wordlists
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
     WHEN (NEW.state<>OLD.state OR NEW.deleted_at IS DISTINCT FROM OLD.deleted_at OR NEW.revision<>OLD.revision)
@@ -269,22 +381,12 @@ CREATE CONSTRAINT TRIGGER check_in_entry AFTER UPDATE OF archived_at ON lexicon.
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
     WHEN (NEW.archived_at IS DISTINCT FROM OLD.archived_at) EXECUTE FUNCTION check_in_source_event();
 
-CREATE FUNCTION check_in_teacher_event() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE
-    owner_id uuid;
-BEGIN
-    IF TG_TABLE_NAME='users' THEN owner_id := NEW.id; ELSE owner_id := NEW.user_id; END IF;
-    PERFORM check_in_class(w.id,check_in_day(statement_timestamp())) FROM class_works w
-        JOIN class_tasks t ON t.id=w.task_id
-        WHERE t.teacher_id=owner_id AND t.kind='daily' AND w.closed_progress IS NULL ORDER BY w.id;
-    RETURN NULL;
-END $$;
 CREATE CONSTRAINT TRIGGER check_in_teacher AFTER UPDATE OF verified ON teacher_profiles
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.verified<>OLD.verified)
-    EXECUTE FUNCTION check_in_teacher_event();
+    EXECUTE FUNCTION check_in_source_event();
 CREATE CONSTRAINT TRIGGER check_in_teacher_account AFTER UPDATE OF status ON users
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.status<>OLD.status)
-    EXECUTE FUNCTION check_in_teacher_event();
+    EXECUTE FUNCTION check_in_source_event();
 
 -- Establish the first day's schedule for pre-existing students. Never infer
 -- pre-launch attendance from today's roster, task names or availability.

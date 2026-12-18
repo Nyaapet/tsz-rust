@@ -70,3 +70,44 @@ pub async fn backfill_legacy(pool: &PgPool) -> Result<(), AppError> {
         tx.commit().await.map_err(AppError::internal)?;
     }
 }
+
+/// Legacy runs draw from the current list on each start. Refresh the supply
+/// once per distinct learner profile, without locking borrowers or their tasks
+/// while the editor holds the wordlist lock.
+pub(crate) async fn list_changed(
+    tx: &mut crate::learning_tasks::repository::Tx<'_>,
+    owner: Uuid,
+    list: Uuid,
+) -> Result<(), AppError> {
+    let profiles:Vec<(String,String)>=sqlx::query_as(
+        "SELECT DISTINCT p.cefr_level,p.english_variant FROM learning_tasks t
+         JOIN student_profiles p ON p.user_id=t.user_id
+         WHERE t.state='active' AND t.task_type='daily' AND t.generation_policy='legacy_v1'
+           AND t.wordlist_ids @> ARRAY[$1::uuid] AND (t.ends_at IS NULL OR t.ends_at>clock_timestamp())
+           AND p.cefr_level IS NOT NULL AND p.english_variant IS NOT NULL")
+        .bind(list).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
+    sqlx::query("DELETE FROM check_in_list_supply WHERE wordlist_id=$1")
+        .bind(list)
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+    if profiles.is_empty() {
+        return Ok(());
+    }
+    let access = match sources_for_owner(tx, owner, &[list]).await {
+        Ok(access) => access,
+        Err(e) if e.status_code().is_client_error() => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for (cefr_level, english_variant) in profiles {
+        let context = LearningContext {
+            cefr_level,
+            english_variant,
+        };
+        let ids = entries(&access, &context)?;
+        sqlx::query("INSERT INTO check_in_list_supply(wordlist_id,cefr_level,english_variant,entries) VALUES($1,$2,$3,$4)")
+            .bind(list).bind(&context.cefr_level).bind(&context.english_variant).bind(ids)
+            .execute(&mut **tx).await.map_err(AppError::internal)?;
+    }
+    Ok(())
+}
