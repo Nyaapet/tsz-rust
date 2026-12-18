@@ -3,7 +3,7 @@
 //! Main record: tsz/docs/features/task-spelling-creation/.
 mod adaptive_pool;
 mod check_in;
-pub(crate) use check_in::refresh_check_in_replacements;
+pub(crate) use check_in::{backfill_replacements, refresh_check_in_replacements};
 pub mod dto;
 pub mod handler;
 pub(crate) mod mixed_questions;

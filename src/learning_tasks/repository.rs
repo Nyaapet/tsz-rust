@@ -507,7 +507,11 @@ async fn source_access(
     // Lock the wordlist rows before reading deletion events. A concurrent delete
     // holds the same row lock and inserts its event in the same transaction, so
     // this order cannot observe a deleted row without its grace event.
-    let list_query = if matches!(scope, SourceScope::Projection(_)) {
+    // Projection stores only replacement grouping IDs. An account suspension
+    // is reversible and must not erase those IDs. check_in_owner_enabled
+    // independently gates every obligation. No exercise read uses this scope.
+    let projection = matches!(scope, SourceScope::Projection(_));
+    let list_query = if projection {
         "SELECT id,owner_user_id,state,revision,learning_public_generation FROM wordlists WHERE id=ANY($1) ORDER BY id"
     } else {
         "SELECT id,owner_user_id,state,revision,learning_public_generation FROM wordlists WHERE id=ANY($1) ORDER BY id FOR SHARE"
@@ -526,7 +530,8 @@ async fn source_access(
         let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users u WHERE id=$1 AND status='active' AND NOT EXISTS(SELECT 1 FROM account_deletion_requests d WHERE d.user_id=u.id AND d.status='pending' AND d.effective_at<=clock_timestamp()))").bind(owner).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
         let in_grace = grace.contains_key(&id);
         if in_grace
-            || ((owner.is_none() || active) && (owner == Some(subject) || state == "published"))
+            || ((projection || owner.is_none() || active)
+                && (owner == Some(subject) || state == "published"))
         {
             lists.insert(
                 id,
@@ -579,7 +584,7 @@ async fn source_access(
         generations.retain(|_, until| *until > now);
     }
     grace.retain(|_, generations| !generations.is_empty());
-    let visible: Vec<Uuid> = sqlx::query_scalar("SELECT w.id FROM wordlists w LEFT JOIN users u ON u.id=w.owner_user_id WHERE w.id=ANY($1) AND w.deleted_at IS NULL AND (w.owner_admin_id IS NOT NULL OR (u.status='active' AND NOT EXISTS(SELECT 1 FROM account_deletion_requests d WHERE d.user_id=u.id AND d.status='pending' AND d.effective_at<=clock_timestamp())))").bind(&visible_ids).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
+    let visible: Vec<Uuid> = sqlx::query_scalar("SELECT w.id FROM wordlists w LEFT JOIN users u ON u.id=w.owner_user_id WHERE w.id=ANY($1) AND w.deleted_at IS NULL AND ($2 OR w.owner_admin_id IS NOT NULL OR (u.status='active' AND NOT EXISTS(SELECT 1 FROM account_deletion_requests d WHERE d.user_id=u.id AND d.status='pending' AND d.effective_at<=clock_timestamp())))").bind(&visible_ids).bind(projection).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
     lists.retain(|id, _| grace.contains_key(id) || visible.contains(id));
     let custom = sqlx::query_as("SELECT wordlist_id,item_id,learning_membership_id,custom_word FROM wordlist_items WHERE wordlist_id=ANY($1) AND custom_word IS NOT NULL ORDER BY array_position($1,wordlist_id),position")
         .bind(&visible_ids).fetch_all(&mut **tx).await.map_err(AppError::internal)?;

@@ -246,7 +246,7 @@ async fn check_in_existing_daily_task_starts_on_launch_without_opening_it(pool: 
     .await
     .unwrap();
     for _ in 0..2 {
-        tsz_rust::check_ins::backfill_legacy(&pool).await.unwrap();
+        tsz_rust::check_ins::backfill(&pool).await.unwrap();
     }
     let (code, month) = call(&state, &auth, "GET", ROOT, Value::Null).await;
     assert_eq!(code, 200, "{month}");

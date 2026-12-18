@@ -298,7 +298,7 @@ pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> a
     // 并发安全：sqlx 迁移持有 Postgres advisory lock，多实例同时启动只有一个真正执行。
     sqlx::migrate!("./migrations").run(&pool).await?;
     lexicon_next::backfill_learning_publications(&pool).await?;
-    check_ins::backfill_legacy(&pool).await?;
+    check_ins::backfill(&pool).await?;
     speech::preview::PreviewRepository::new(pool.clone())
         .ensure_catalog_voices()
         .await?;

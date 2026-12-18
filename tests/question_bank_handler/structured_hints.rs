@@ -399,7 +399,17 @@ async fn check_in_preserves_daily_batch_with_a_spelling_replacement(pool: PgPool
             .fetch_one(&pool)
             .await
             .unwrap();
+    sqlx::query("UPDATE users SET status='disabled' WHERE id=$1")
+        .bind(f.auth.subject)
+        .execute(&pool)
+        .await
+        .unwrap();
     wordlists_support::next::set_archived(&pool, polo, true).await;
+    sqlx::query("UPDATE users SET status='active' WHERE id=$1")
+        .bind(f.auth.subject)
+        .execute(&pool)
+        .await
+        .unwrap();
     let (_, m) = call(&f, "GET", "/api/v1/me/check-ins", Value::Null).await;
     let replacement = structured_request(
         &f,
@@ -445,6 +455,20 @@ async fn check_in_counts_single_choice_replacements(pool: PgPool) {
             .unwrap();
     wordlists_support::next::set_archived(&pool, polo, true).await;
 
+    // Simulate a stale batch predating the calendar migration. No new
+    // entry event or visit to a practice page should be required.
+    let tid: Uuid = serde_json::from_value(plan["task"]["id"].clone()).unwrap();
+    sqlx::query("DELETE FROM check_in_replacements WHERE task_id=$1")
+        .bind(tid)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("SELECT check_in_personal($1,check_in_day(now()))")
+        .bind(tid)
+        .execute(&pool)
+        .await
+        .unwrap();
+    tsz_rust::check_ins::backfill(&pool).await.unwrap();
     let (_, m) = call(&f, "GET", "/api/v1/me/check-ins", Value::Null).await;
     let run = structured_request(
         &f,

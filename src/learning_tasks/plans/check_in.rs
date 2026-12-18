@@ -38,6 +38,37 @@ pub(crate) async fn refresh_check_in_replacements(
                UNION ALL SELECT task_id FROM check_in_replacements WHERE dependencies @> ARRAY[$1::uuid]
            ) ORDER BY t.id")
         .bind(entry).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
+    project(tx, affected).await
+}
+
+// Existing plans may have lost an option before this migration was installed.
+// Visit only active cycles with a missing result and stale multi-select items.
+// A stored empty map is a computed result, not a reason to repeat the work.
+pub(crate) async fn backfill_replacements(pool: &PgPool) -> Result<(), AppError> {
+    let mut cursor = None::<Uuid>;
+    loop {
+        let mut tx = pool.begin().await.map_err(AppError::internal)?;
+        let batch:Vec<Affected>=sqlx::query_as(
+            "SELECT t.* FROM learning_tasks t JOIN learning_cycles c ON c.task_id=t.id AND c.state='active'
+             WHERE ($1::uuid IS NULL OR t.id>$1) AND t.task_type='daily' AND t.question_type='multi_select_en_to_zh'
+               AND t.state='active' AND (t.ends_at IS NULL OR t.ends_at>clock_timestamp())
+               AND NOT EXISTS(SELECT FROM private_practice.grants g WHERE g.wordlist_id=ANY(t.wordlist_ids))
+               AND NOT EXISTS(SELECT FROM check_in_replacements x WHERE x.task_id=t.id AND x.cycle_id=c.id)
+               AND EXISTS(SELECT FROM learning_cycle_units u WHERE u.cycle_id=c.id
+                     AND u.answer_snapshot->>'multi_select' IS NOT NULL
+                     AND NOT check_in_available(u.answer_snapshot,true))
+             ORDER BY t.id LIMIT 16")
+            .bind(cursor).fetch_all(&mut *tx).await.map_err(AppError::internal)?;
+        let Some(last) = batch.last() else {
+            return Ok(());
+        };
+        cursor = Some(last.task.id);
+        project(&mut tx, batch).await?;
+        tx.commit().await.map_err(AppError::internal)?;
+    }
+}
+
+async fn project(tx: &mut Tx<'_>, affected: Vec<Affected>) -> Result<(), AppError> {
     for Affected {
         user_id,
         task,

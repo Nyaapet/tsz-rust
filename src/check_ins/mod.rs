@@ -12,10 +12,15 @@ use crate::{
 };
 use axum::{Json, Router, extract::State, routing::get};
 use chrono::{DateTime, Datelike, Months, NaiveDate, Utc};
-pub use legacy::backfill_legacy;
+
 pub(crate) use legacy::{ensure_supply, list_changed, publication_changed};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
+
+pub async fn backfill(pool: &sqlx::PgPool) -> Result<(), AppError> {
+    legacy::backfill_legacy(pool).await?;
+    crate::learning_tasks::plans::backfill_replacements(pool).await
+}
 
 #[derive(Serialize, ToSchema, PartialEq)]
 #[serde(rename_all = "snake_case")]
