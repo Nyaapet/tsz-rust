@@ -126,16 +126,34 @@ pub async fn notifications(
         Some("unread") => true,
         _ => return Err(service::invalid("通知状态无效")),
     };
-    let (total, unread_count, read_before) = sqlx::query_as::<_, (i64,i64,chrono::DateTime<chrono::Utc>)>(
-        "SELECT count(*), count(*) FILTER (WHERE read_at IS NULL), COALESCE(max(created_at), 'epoch'::timestamptz)
-         FROM user_notifications WHERE user_id = $1",
-    ).bind(auth.subject).fetch_one(&state.pool).await.map_err(AppError::internal)?;
+    // A concurrent read in another tab must not change the page after counting.
+    let mut snapshot = state
+        .pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .await
+        .map_err(AppError::internal)?;
+    let (total, unread_count, read_before) =
+        sqlx::query_as::<_, (i64, i64, chrono::DateTime<chrono::Utc>)>(
+            "SELECT count(*), count(*) FILTER (WHERE read_at IS NULL), COALESCE(max(created_at), 'epoch'::timestamptz)
+             FROM user_notifications WHERE user_id = $1",
+        )
+        .bind(auth.subject)
+        .fetch_one(&mut *snapshot)
+        .await
+        .map_err(AppError::internal)?;
     let mut items = sqlx::query_as::<_, UserNotification>(sqlx::AssertSqlSafe(format!(
         "{NOTIFICATION_SELECT} WHERE n.user_id=$1 AND n.created_at <= $2 AND (NOT $3 OR n.read_at IS NULL)
          ORDER BY n.created_at DESC,n.id DESC LIMIT $4 OFFSET $5"
     )))
-        .bind(auth.subject).bind(read_before).bind(unread).bind(limit).bind(offset)
-        .fetch_all(&state.pool).await.map_err(AppError::internal)?;
+    .bind(auth.subject)
+    .bind(read_before)
+    .bind(unread)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&mut *snapshot)
+    .await
+    .map_err(AppError::internal)?;
+    snapshot.commit().await.map_err(AppError::internal)?;
     for item in &mut items {
         item.localize();
     }
