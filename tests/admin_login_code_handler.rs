@@ -10,8 +10,7 @@
 //!   否则接上真短信后，这里就是「给任意手机号发短信」的成本攻击面。
 //! - 仅基础设施（Redis/sender）故障返 **503**（fail-close，无需也不应隐藏）。
 //!
-//! 落码断言走 `OtpStore::code_exists`（只读 test seam）：Mock sender 不回传码，
-//! 只能验键存在性。⚠️ 硬依赖本地活 Redis。
+//! 使用隔离 Redis 确认是否落码，再通过登录接口验证模拟码和单次消费。
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -77,24 +76,26 @@ async fn active_admin_gets_202_and_code_lands(pool: PgPool) {
         store.code_exists(PHONE, Purpose::AdminLogin).await.unwrap(),
         "active admin 应真正落码（purpose=admin_login）"
     );
-    assert!(
-        !store
-            .verify_code(PHONE, Purpose::AdminLogin, "000000", 5)
+    for (code, expected) in [
+        ("00000", StatusCode::UNAUTHORIZED),
+        ("000000", StatusCode::OK),
+        ("000000", StatusCode::UNAUTHORIZED),
+    ] {
+        let response = tsz_rust::router(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/admin/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({"phone": PHONE, "password": PASSWORD, "code": code}).to_string(),
+                    ))
+                    .unwrap(),
+            )
             .await
-            .unwrap()
-    );
-    assert!(
-        store
-            .verify_code(PHONE, Purpose::AdminLogin, "00000", 5)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !store
-            .verify_code(PHONE, Purpose::AdminLogin, "00000", 5)
-            .await
-            .unwrap()
-    );
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
 }
 
 // ============================== 静默压平分支 ==============================
