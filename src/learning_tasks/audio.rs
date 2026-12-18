@@ -599,10 +599,11 @@ pub(crate) async fn task_link(
 }
 
 #[utoipa::path(get,path="/api/v1/me/learning-runs/{run_id}/questions/{question_id}/practice-audio/{kind}",tag="learning_tasks",
-    security(("bearer_auth"=[])),params(("run_id"=Uuid,Path),("question_id"=Uuid,Path),("kind"=String,Path,description="follow, uk or us")),
+    security(("bearer_auth"=[])),params(("run_id"=Uuid,Path),("question_id"=Uuid,Path),("kind"=String,Path,description="follow, uk, us, uk-strong, uk-weak, us-strong or us-weak")),
     responses((status=200,content_type="application/octet-stream",body=Vec<u8>),(status=401),(status=403),(status=404),(status=409),(status=503)))]
 pub async fn practice_audio(
     State(state): State<AppState>,
+    headers: HeaderMap,
     auth: AuthUser,
     ApiPath((id, question, kind)): ApiPath<(Uuid, Uuid, String)>,
 ) -> Result<(HeaderMap, Vec<u8>), AppError> {
@@ -641,7 +642,17 @@ pub async fn practice_audio(
             "weak" => Some(Style::Weak),
             _ => return Err(unavailable()),
         };
-        let response = read_in(&state, &auth, id, question, accent, true).await?;
+        // Match the selection policy used by the metadata request, including
+        // clients that only know word audio.
+        let response = read_in(
+            &state,
+            &auth,
+            id,
+            question,
+            accent,
+            super::presentation::capable(&headers),
+        )
+        .await?;
         let a = match requested {
             Some(style) => response
                 .readings
