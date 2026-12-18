@@ -208,3 +208,28 @@ pub struct LookupFeedbackRequest {
 pub struct LookupFeedbackReceipt {
     pub receipt_id: Uuid,
 }
+
+#[derive(Deserialize, IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in=Query)]
+pub struct SuggestQuery {
+    #[param(min_length = 2, max_length = 100)]
+    pub q: String,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DictionarySuggestion {
+    pub entry_id: Uuid,
+    pub term: String,
+    pub pos: String,
+    pub gloss: String,
+    pub correction: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DictionarySuggestions {
+    #[schema(max_items = 6)]
+    pub items: Vec<DictionarySuggestion>,
+}

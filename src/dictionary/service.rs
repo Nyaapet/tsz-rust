@@ -244,27 +244,17 @@ pub async fn lookup(pool: &PgPool, request: LookupRequest) -> Result<LookupRespo
             .key;
         exact_ids = lookup_ids(&mut tx, &key, 0, 0, 0).await?;
     }
-    let correction = match key.as_str() {
-        "aple" => Some("apple"),
-        "freind" => Some("friend"),
-        "tomorow" => Some("tomorrow"),
-        "beutiful" => Some("beautiful"),
-        "studnet" => Some("student"),
-        _ => None,
-    };
     let prefix_ids = if exact_ids.is_empty() && group != LookupGroup::Contains {
         lookup_ids(&mut tx, &key, 1, 5, 0).await?
     } else {
         vec![]
     };
-    let correction_ids = if exact_ids.is_empty() && group != LookupGroup::Contains {
-        match correction {
-            Some(value) => lookup_ids(&mut tx, value, 0, 0, 0).await?,
-            None => vec![],
-        }
-    } else {
-        vec![]
-    };
+    let correction_ids =
+        if exact_ids.is_empty() && prefix_ids.is_empty() && group != LookupGroup::Contains {
+            correction_ids(&mut tx, &key).await?
+        } else {
+            vec![]
+        };
     let related_ids = if key.chars().count() >= 3 {
         let limit = if group == LookupGroup::Contains {
             i64::from(size) + 1
@@ -298,13 +288,155 @@ pub async fn lookup(pool: &PgPool, request: LookupRequest) -> Result<LookupRespo
     ids.extend(selected_related.iter().copied());
     ids.sort_unstable();
     ids.dedup();
-    let labels = reading::reading_labels(&mut tx).await?;
+    let mut candidates = lookup_candidates(&mut tx, &ids, &prefix_ids, &key).await?;
+    for id in exact_ids {
+        if let Some(candidate) = candidates.remove(&id)
+            && !candidate.matches.is_empty()
+        {
+            result.exact_groups.push(candidate);
+        }
+    }
+    result.exact_groups.sort_by(|left, right| {
+        let rank = |candidate: &LookupCandidate| {
+            candidate
+                .matches
+                .iter()
+                .map(|item| match item.kind {
+                    LookupMatchKind::Headword => 0,
+                    LookupMatchKind::Regional => 1,
+                    LookupMatchKind::Inflection => 2,
+                })
+                .min()
+                .unwrap_or(3)
+        };
+        rank(left)
+            .cmp(&rank(right))
+            .then_with(|| {
+                left.headword
+                    .chars()
+                    .count()
+                    .abs_diff(key.chars().count())
+                    .cmp(&right.headword.chars().count().abs_diff(key.chars().count()))
+            })
+            .then_with(|| left.headword.cmp(&right.headword))
+            .then_with(|| left.entry_id.cmp(&right.entry_id))
+    });
+    if result.exact_groups.is_empty() {
+        let mut corrections = Vec::new();
+        for id in correction_ids {
+            let Some(candidate) = candidates.remove(&id) else {
+                continue;
+            };
+            corrections.push(candidate);
+        }
+        if corrections.len() == 1 {
+            result.suggestions.push(LookupSuggestion {
+                kind: LookupSuggestionKind::Correction,
+                candidate: corrections.pop().expect("one candidate"),
+            });
+        }
+        for id in prefix_ids {
+            if let Some(candidate) = candidates.remove(&id) {
+                result.suggestions.push(LookupSuggestion {
+                    kind: LookupSuggestionKind::Prefix,
+                    candidate,
+                });
+            }
+        }
+    }
+    for id in selected_related {
+        if let Some(candidate) = candidates.remove(&id) {
+            result.related.push(candidate);
+        }
+    }
+    result.outcome = if result.exact_groups.len() > 1 {
+        LookupOutcome::Ambiguous
+    } else if !result.exact_groups.is_empty() {
+        LookupOutcome::Exact
+    } else if !result.suggestions.is_empty() {
+        LookupOutcome::Suggested
+    } else if has_related {
+        LookupOutcome::RelatedOnly
+    } else {
+        LookupOutcome::Empty
+    };
+    tx.commit().await.map_err(AppError::internal)?;
+    Ok(result)
+}
+
+fn strip_lookup_punctuation(input: &str) -> &str {
+    fn trim_end(input: &str) -> &str {
+        let word = input.trim_end_matches([',', '!', '?', ':', ';']).trim_end();
+        // Preserve a final dot in initialisms such as U.S.A.
+        if let Some(stem) = word.strip_suffix('.')
+            && stem.contains('.')
+            && stem
+                .split('.')
+                .all(|part| part.len() == 1 && part.as_bytes()[0].is_ascii_alphabetic())
+        {
+            return word;
+        }
+        word.trim_end_matches('.').trim_end()
+    }
+    let mut result = trim_end(input.trim());
+    for (opening, closing) in [
+        ("\"", "\""),
+        ("'", "'"),
+        ("“", "”"),
+        ("‘", "’"),
+        ("「", "」"),
+        ("『", "』"),
+    ] {
+        if let Some(inner) = result
+            .strip_prefix(opening)
+            .and_then(|value| value.strip_suffix(closing))
+        {
+            result = inner;
+            break;
+        }
+    }
+    trim_end(result.trim())
+}
+
+pub(super) async fn can_resolve(
+    tx: &mut Transaction<'_, Postgres>,
+    publication_id: Uuid,
+    expected_entry: Option<Uuid>,
+    term: Option<&str>,
+) -> Result<bool, AppError> {
+    let candidates = if let Some(term) = term {
+        let normalized = normalize_headword(term).map_err(AppError::internal)?;
+        let mut exact = lookup_ids(tx, &normalized.key, 0, 0, 0).await?;
+        let stripped = strip_lookup_punctuation(&normalized.display);
+        if exact.is_empty() && !stripped.is_empty() && stripped != normalized.display {
+            let key = normalize_headword(stripped)
+                .map_err(AppError::internal)?
+                .key;
+            exact = lookup_ids(tx, &key, 0, 0, 0).await?;
+        }
+        exact
+    } else {
+        expected_entry.into_iter().collect()
+    };
+    // Recheck the exact publication after matching, not just the stable entry ID.
+    sqlx::query_scalar("SELECT EXISTS(SELECT FROM lexicon_next.dictionary_publications WHERE publication_id=$1 AND entry_id=ANY($2))")
+        .bind(publication_id).bind(&candidates)
+        .fetch_one(&mut **tx).await.map_err(AppError::internal)
+}
+
+async fn lookup_candidates(
+    tx: &mut Transaction<'_, Postgres>,
+    ids: &[Uuid],
+    prefix_ids: &[Uuid],
+    key: &str,
+) -> Result<std::collections::HashMap<Uuid, LookupCandidate>, AppError> {
+    let labels = reading::reading_labels(tx).await?;
     let mut candidates = std::collections::HashMap::new();
-    for publication in locked_publications(&mut tx, &ids).await? {
+    for publication in locked_publications(tx, ids).await? {
         let prefix = prefix_ids.contains(&publication.id);
         let matches_surface = |surface: &str| {
             if prefix {
-                surface.starts_with(&key)
+                surface.starts_with(key)
             } else {
                 surface == key
             }
@@ -439,160 +571,10 @@ pub async fn lookup(pool: &PgPool, request: LookupRequest) -> Result<LookupRespo
         }
         candidates.insert(candidate.entry_id, candidate);
     }
-    for id in exact_ids {
-        if let Some(candidate) = candidates.remove(&id)
-            && !candidate.matches.is_empty()
-        {
-            result.exact_groups.push(candidate);
-        }
-    }
-    result.exact_groups.sort_by(|left, right| {
-        let rank = |candidate: &LookupCandidate| {
-            candidate
-                .matches
-                .iter()
-                .map(|item| match item.kind {
-                    LookupMatchKind::Headword => 0,
-                    LookupMatchKind::Regional => 1,
-                    LookupMatchKind::Inflection => 2,
-                })
-                .min()
-                .unwrap_or(3)
-        };
-        rank(left)
-            .cmp(&rank(right))
-            .then_with(|| {
-                left.headword
-                    .chars()
-                    .count()
-                    .abs_diff(key.chars().count())
-                    .cmp(&right.headword.chars().count().abs_diff(key.chars().count()))
-            })
-            .then_with(|| left.headword.cmp(&right.headword))
-            .then_with(|| left.entry_id.cmp(&right.entry_id))
-    });
-    if result.exact_groups.is_empty() {
-        let mut corrections = Vec::new();
-        for id in correction_ids {
-            let Some(candidate) = candidates.remove(&id) else {
-                continue;
-            };
-            if correction
-                != Some(
-                    normalize_headword(&candidate.headword)
-                        .map_err(AppError::internal)?
-                        .key
-                        .as_str(),
-                )
-            {
-                continue;
-            }
-            corrections.push(candidate);
-        }
-        if corrections.len() == 1 {
-            result.suggestions.push(LookupSuggestion {
-                kind: LookupSuggestionKind::Correction,
-                candidate: corrections.pop().expect("one candidate"),
-            });
-        }
-        for id in prefix_ids {
-            if let Some(candidate) = candidates.remove(&id) {
-                result.suggestions.push(LookupSuggestion {
-                    kind: LookupSuggestionKind::Prefix,
-                    candidate,
-                });
-            }
-        }
-    }
-    for id in selected_related {
-        if let Some(candidate) = candidates.remove(&id) {
-            result.related.push(candidate);
-        }
-    }
-    result.outcome = if result.exact_groups.len() > 1 {
-        LookupOutcome::Ambiguous
-    } else if !result.exact_groups.is_empty() {
-        LookupOutcome::Exact
-    } else if !result.suggestions.is_empty() {
-        LookupOutcome::Suggested
-    } else if has_related {
-        LookupOutcome::RelatedOnly
-    } else {
-        LookupOutcome::Empty
-    };
-    tx.commit().await.map_err(AppError::internal)?;
-    Ok(result)
+    Ok(candidates)
 }
 
-fn strip_lookup_punctuation(input: &str) -> &str {
-    fn trim_end(input: &str) -> &str {
-        let word = input.trim_end_matches([',', '!', '?', ':', ';']).trim_end();
-        // Preserve a final dot in initialisms such as U.S.A.
-        if let Some(stem) = word.strip_suffix('.')
-            && stem.contains('.')
-            && stem
-                .split('.')
-                .all(|part| part.len() == 1 && part.as_bytes()[0].is_ascii_alphabetic())
-        {
-            return word;
-        }
-        word.trim_end_matches('.').trim_end()
-    }
-    let mut result = trim_end(input.trim());
-    for (opening, closing) in [
-        ("\"", "\""),
-        ("'", "'"),
-        ("“", "”"),
-        ("‘", "’"),
-        ("「", "」"),
-        ("『", "』"),
-    ] {
-        if let Some(inner) = result
-            .strip_prefix(opening)
-            .and_then(|value| value.strip_suffix(closing))
-        {
-            result = inner;
-            break;
-        }
-    }
-    trim_end(result.trim())
-}
-
-pub(super) async fn can_resolve(
-    tx: &mut Transaction<'_, Postgres>,
-    publication_id: Uuid,
-    expected_entry: Option<Uuid>,
-    term: Option<&str>,
-) -> Result<bool, AppError> {
-    let candidates = if let Some(term) = term {
-        let normalized = normalize_headword(term).map_err(AppError::internal)?;
-        let mut exact = lookup_ids(tx, &normalized.key, 0, 0, 0).await?;
-        let stripped = strip_lookup_punctuation(&normalized.display);
-        if exact.is_empty() && !stripped.is_empty() && stripped != normalized.display {
-            let key = normalize_headword(stripped)
-                .map_err(AppError::internal)?
-                .key;
-            exact = lookup_ids(tx, &key, 0, 0, 0).await?;
-        }
-        exact
-    } else {
-        expected_entry.into_iter().collect()
-    };
-    // Recheck the exact publication after matching, not just the stable entry ID.
-    sqlx::query_scalar("SELECT EXISTS(SELECT FROM lexicon_next.dictionary_publications WHERE publication_id=$1 AND entry_id=ANY($2))")
-        .bind(publication_id).bind(&candidates)
-        .fetch_one(&mut **tx).await.map_err(AppError::internal)
-}
-
-async fn lookup_ids(
-    tx: &mut Transaction<'_, Postgres>,
-    key: &str,
-    mode: i32,
-    limit: i64,
-    offset: i64,
-) -> Result<Vec<Uuid>, AppError> {
-    let mut query = sqlx::QueryBuilder::<Postgres>::new(
-        r#"WITH surfaces AS (
+const SURFACES: &str = r#"WITH surfaces AS (
             SELECT p.entry_id,p.snapshot#>>'{draft,headword}' AS headword,s.surface,
                 CASE WHEN s.surface=lexicon_next.headword_key(p.snapshot#>>'{draft,headword}') THEN 0 ELSE 1 END AS rank
             FROM (
@@ -606,9 +588,139 @@ async fn lookup_ids(
               AND NOT EXISTS (SELECT FROM lexicon_next.test_resource_entries t WHERE t.entry_id=e.id)
               AND p.id=(SELECT latest.id FROM lexicon_next.publications latest
                         WHERE latest.entry_id=e.id ORDER BY latest.lifecycle_revision DESC LIMIT 1)
-        )
-        SELECT entry_id FROM surfaces WHERE surface "#,
-    );
+        ) "#;
+
+// Bound work before touching the index. Restrict edit generation to ASCII
+// words; other accepted spellings still use normal exact and prefix lookup.
+fn edits(key: &str) -> Vec<String> {
+    if !(4..=24).contains(&key.len()) || !key.bytes().all(|b| b.is_ascii_lowercase()) {
+        return vec![];
+    }
+    let mut variants = std::collections::HashSet::new();
+    for i in 0..=key.len() {
+        let (left, right) = key.split_at(i);
+        if !right.is_empty() {
+            variants.insert(format!("{left}{}", &right[1..]));
+        }
+        if right.len() > 1 {
+            variants.insert(format!(
+                "{left}{}{}{}",
+                &right[1..2],
+                &right[..1],
+                &right[2..]
+            ));
+        }
+        for letter in 'a'..='z' {
+            variants.insert(format!("{left}{letter}{right}"));
+            if !right.is_empty() {
+                variants.insert(format!("{left}{letter}{}", &right[1..]));
+            }
+        }
+    }
+    variants.remove(key);
+    variants.into_iter().collect()
+}
+
+async fn correction_ids(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &str,
+) -> Result<Vec<Uuid>, AppError> {
+    let variants = edits(key);
+    if variants.is_empty() {
+        return Ok(vec![]);
+    }
+    // Only one distinct published headword is a confident correction.
+    let mut query = sqlx::QueryBuilder::<Postgres>::new(SURFACES);
+    query
+        .push("SELECT DISTINCT entry_id FROM surfaces WHERE rank=0 AND surface=ANY(")
+        .push_bind(variants)
+        .push(") LIMIT 2");
+    let ids = query
+        .build_query_scalar::<Uuid>()
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+    Ok(if ids.len() == 1 { ids } else { vec![] })
+}
+
+pub async fn suggest(pool: &PgPool, q: &str) -> Result<DictionarySuggestions, AppError> {
+    let normalized = normalize_headword(q)
+        .map_err(|_| AppError::validation(ErrorCode::InvalidQuery, "q", "请输入有效的查询"))?;
+    if !(2..=100).contains(&normalized.display.chars().count()) {
+        return Err(AppError::validation(
+            ErrorCode::InvalidQuery,
+            "q",
+            "请输入 2 至 100 个字符",
+        ));
+    }
+    let mut items = vec![];
+    if lookup_spelling(&normalized.display).is_none() {
+        return Ok(DictionarySuggestions { items });
+    }
+    let key = normalized.key;
+    let mut tx = pool.begin().await.map_err(AppError::internal)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await
+        .map_err(AppError::internal)?;
+    let mut ids = lookup_ids(&mut tx, &key, 0, 6, 0).await?;
+    let prefixes = lookup_ids(&mut tx, &key, 1, 6, 0).await?;
+    ids.extend(&prefixes);
+    let correction = ids.is_empty();
+    if correction {
+        ids = correction_ids(&mut tx, &key).await?;
+    }
+    if !ids.is_empty() {
+        let mut candidates = lookup_candidates(&mut tx, &ids, &prefixes, &key).await?;
+        let mut seen = std::collections::HashSet::new();
+        for id in ids {
+            let Some(candidate) = candidates.remove(&id) else {
+                continue;
+            };
+            let matched = candidate.matches.first();
+            let term = if correction {
+                &candidate.headword
+            } else if let Some(m) = matched {
+                &m.surface
+            } else {
+                continue;
+            };
+            if !seen.insert(term.to_lowercase()) {
+                continue;
+            }
+            let sense = candidate.senses.iter().find(|s| {
+                matched.is_none_or(|m| {
+                    m.pos_id.is_none_or(|pos| pos == s.pos_id)
+                        && (m.sense_ids.is_empty() || m.sense_ids.contains(&s.sense_id))
+                })
+            });
+            items.push(DictionarySuggestion {
+                entry_id: id,
+                term: term.clone(),
+                correction,
+                pos: sense.map(|s| s.pos.clone()).unwrap_or_default(),
+                gloss: sense
+                    .map(|s| s.gloss.chars().take(80).collect())
+                    .unwrap_or_default(),
+            });
+            if items.len() == 6 {
+                break;
+            }
+        }
+    }
+    tx.commit().await.map_err(AppError::internal)?;
+    Ok(DictionarySuggestions { items })
+}
+
+async fn lookup_ids(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &str,
+    mode: i32,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<Uuid>, AppError> {
+    let mut query = sqlx::QueryBuilder::<Postgres>::new(SURFACES);
+    query.push("SELECT entry_id FROM surfaces WHERE surface ");
     match mode {
         0 => {
             query.push("= ").push_bind(key.to_owned());

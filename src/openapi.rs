@@ -67,6 +67,7 @@ use utoipa::{
         crate::learning_memory::handler::reveal,
         crate::dictionary::handler::search,
         crate::dictionary::handler::lookup,
+        crate::dictionary::handler::suggest,
         crate::dictionary::handler::feedback,
         crate::dictionary::issues::list,
         crate::dictionary::issues::update,
