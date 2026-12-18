@@ -263,7 +263,14 @@ async fn plan_view(
                 .collect::<Vec<_>>();
             let remainder = current_run
                 .as_ref()
-                .filter(|r| r.state == LearningRunState::Invalidated)
+                .filter(|r| {
+                    matches!(
+                        r.state,
+                        LearningRunState::Invalidated | LearningRunState::Cancelled
+                    ) && rr.as_ref().is_some_and(|last| {
+                        last.cycle_id == Some(c.id) && last.business_day.is_none_or(|d| d == day)
+                    })
+                })
                 .map(|r| (r.target_count as usize).saturating_sub(r.answered_count as usize));
             let supply = super::super::skills::select_units(
                 tx,

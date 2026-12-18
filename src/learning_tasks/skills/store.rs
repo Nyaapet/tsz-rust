@@ -162,6 +162,12 @@ pub(crate) async fn progress(
  count(*) FILTER(WHERE a.is_correct AND e.graded) AS first_correct,count(*) FILTER(WHERE e.independent) AS independent_correct,
  count(*) FILTER(WHERE NOT e.graded) AS ungraded_count,
  least(($2::bigint+1)/2,10,count(*) FILTER(WHERE e.graded AND (NOT a.is_correct OR e.assisted))) AS remedy_count,
+ greatest(0,least(
+    least(($2::bigint+1)/2,10) - (SELECT count(*) FROM learning_skill_remedies WHERE run_id=$1 AND answered_at IS NOT NULL),
+    count(*) FILTER(WHERE e.graded AND (NOT a.is_correct OR e.assisted)
+        AND NOT EXISTS(SELECT FROM learning_skill_remedies x WHERE x.run_id=$1 AND x.question_id=a.question_id
+                      AND (x.correct OR (x.attempt>=2 AND x.answered_at IS NOT NULL))))
+ )) AS remedy_remaining,
  (SELECT count(*) FROM learning_skill_remedies WHERE run_id=$1 AND correct) AS corrected_count,
  (SELECT count(DISTINCT goal_key) FROM learning_skill_goals g JOIN learning_cycle_units u ON u.id=g.unit_id WHERE u.cycle_id=$3) AS goal_count,
  (SELECT count(DISTINCT goal_key) FROM learning_skill_goals g JOIN learning_cycle_units u ON u.id=g.unit_id WHERE u.cycle_id=$3 AND covered_answer_id IS NOT NULL) AS covered_goals,
@@ -172,11 +178,17 @@ pub(crate) async fn progress(
 
 pub(crate) async fn groups(
     tx: &mut Tx<'_>,
-    run: Uuid,
+    run: &RunRow,
     items: &mut [crate::learning_tasks::dto::LearningQuestion],
 ) -> Result<(), AppError> {
-    let rows:Vec<(Uuid,i32,i32,String)>=sqlx::query_as("SELECT q.id,s.group_index,s.group_size,g.skill FROM learning_questions q JOIN learning_skill_slots s ON s.question_id=q.id JOIN learning_skill_goals g ON g.unit_id=q.cycle_unit_id WHERE q.run_id=$1").bind(run).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
+    let rows:Vec<(Uuid,i32,i32,String)>=sqlx::query_as("SELECT q.id,s.group_index,s.group_size,g.skill FROM learning_questions q JOIN learning_skill_slots s ON s.question_id=q.id JOIN learning_skill_goals g ON g.unit_id=q.cycle_unit_id WHERE q.run_id=$1").bind(run.id).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
     for item in items {
+        // A distractor may be a spelling target later in this batch.
+        if run.state != crate::learning_tasks::dto::LearningRunState::Completed
+            && let Some(feedback) = item.feedback.as_mut()
+        {
+            feedback.explanation = None;
+        }
         if let Some((_, group, size, kind)) = rows.iter().find(|r| r.0 == item.id) {
             item.group_index = Some(*group);
             item.group_size = Some(*size);

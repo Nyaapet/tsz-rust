@@ -102,47 +102,61 @@ BEGIN
     first_day := greatest(d,t.start_date,t.earliest_day);
     stop_day := coalesce(t.end_date+1,check_in_day(t.ends_at-interval '1 microsecond')+1,'infinity'::date);
 
-    -- A completed batch survives archiving or starting the next cycle that day.
-    SELECT id,target_count,state,started_at INTO r FROM learning_runs
-    WHERE task_id=tid AND business_day=d AND state IN ('active','completed')
-    ORDER BY (state='completed') DESC,started_at DESC,id DESC LIMIT 1;
-    -- Refreshing a source or restarting can replace the active run without
-    -- removing the answers already accepted earlier on this learning day.
-    SELECT count(*) INTO prior FROM learning_runs lr JOIN learning_answers a ON a.run_id=lr.id
-        WHERE lr.task_id=tid AND lr.business_day=d AND lr.id IS DISTINCT FROM r.id;
-    IF r.id IS NOT NULL AND (r.state='completed' OR t.state='active') THEN
-        SELECT count(*) INTO done FROM learning_answers WHERE run_id=r.id;
-        quota := r.target_count;
-        IF done < quota THEN
-            -- Deleted public lists can still grant the existing run a grace period.
-            -- Legacy, mastery and structured runs are invalidated as a whole,
-            -- including when only the source of an answered question disappears.
-            whole_run := t.generation_policy IN ('legacy_v1','mastery_v1','skill_v1') OR t.question_type='multi_select_en_to_zh';
-            SELECT CASE WHEN whole_run THEN 0 ELSE done END + count(*) INTO quota FROM learning_questions q
-            WHERE q.run_id=r.id AND (whole_run OR NOT EXISTS(SELECT FROM learning_answers a WHERE a.question_id=q.id))
-            AND check_in_available(q.answer_snapshot,true)
-            AND (q.entry_id IS NULL OR EXISTS(SELECT FROM learning_source.current_publications p
-                    WHERE p.entry_id=q.entry_id AND p.teaching_eligible AND p.wordlist_archive_generation=q.entry_archive_generation))
-            AND (EXISTS (SELECT FROM wordlists w JOIN wordlist_items i ON i.wordlist_id=w.id
-                    WHERE w.id=q.source_wordlist_id AND w.deleted_at IS NULL AND check_in_owner_enabled(w.owner_user_id)
-                    AND i.learning_membership_id=q.source_membership_id
-                    AND (q.custom_item_id IS NULL OR (i.custom_word->>'word'=q.answer_snapshot#>>'{custom_word,word}'
-                        AND i.custom_word->>'definition'=q.answer_snapshot#>>'{custom_word,definition}'))
-                    AND (w.owner_user_id=t.user_id OR (w.state='published' AND w.learning_public_generation=q.source_public_generation)))
-                OR EXISTS (SELECT FROM wordlist_deletion_events e JOIN wordlists w ON w.id=e.wordlist_id
-                    WHERE e.wordlist_id=q.source_wordlist_id AND w.state<>'withdrawn' AND e.prior_state='published'
-                    AND e.deleted_at>r.started_at AND e.grace_until>statement_timestamp()
-                    AND (q.source_public_generation IS NULL OR e.public_generation=q.source_public_generation)));
-        END IF;
-        IF whole_run AND quota<r.target_count THEN
-            -- Keep earlier answers and derive the replacement from current supply.
-            prior := prior+done;
-        ELSE
-            IF prior+quota > 0 THEN
-                INSERT INTO check_in_slots VALUES(t.user_id,'personal',tid,d,d+1,t.name,prior+done,prior+quota);
-            END IF;
+    IF t.generation_policy='skill_v1' THEN
+        -- A replacement inherits the first batch's budget. Even if no suitable
+        -- replacement remains today, losing a source cannot complete the task.
+        SELECT target_count INTO quota FROM learning_runs WHERE task_id=tid AND business_day=d
+        ORDER BY started_at,id LIMIT 1;
+        prior := 0;
+        IF quota IS NOT NULL THEN
+            SELECT count(*) INTO done FROM learning_runs lr JOIN learning_answers a ON a.run_id=lr.id
+            WHERE lr.task_id=tid AND lr.business_day=d;
+            INSERT INTO check_in_slots VALUES(t.user_id,'personal',tid,d,d+1,t.name,done,greatest(done,quota));
             first_day := greatest(first_day,d+1);
-            prior := 0;
+        END IF;
+    ELSE
+        -- A completed batch survives archiving or starting the next cycle that day.
+        SELECT id,target_count,state,started_at INTO r FROM learning_runs
+        WHERE task_id=tid AND business_day=d AND state IN ('active','completed')
+        ORDER BY (state='completed') DESC,started_at DESC,id DESC LIMIT 1;
+        -- Refreshing a source or restarting can replace the active run without
+        -- removing the answers already accepted earlier on this learning day.
+        SELECT count(*) INTO prior FROM learning_runs lr JOIN learning_answers a ON a.run_id=lr.id
+            WHERE lr.task_id=tid AND lr.business_day=d AND lr.id IS DISTINCT FROM r.id;
+        IF r.id IS NOT NULL AND (r.state='completed' OR t.state='active') THEN
+            SELECT count(*) INTO done FROM learning_answers WHERE run_id=r.id;
+            quota := r.target_count;
+            IF done < quota THEN
+                -- Deleted public lists can still grant the existing run a grace period.
+                -- Legacy, mastery and structured runs are invalidated as a whole,
+                -- including when only the source of an answered question disappears.
+                whole_run := t.generation_policy IN ('legacy_v1','mastery_v1') OR t.question_type='multi_select_en_to_zh';
+                SELECT CASE WHEN whole_run THEN 0 ELSE done END + count(*) INTO quota FROM learning_questions q
+                WHERE q.run_id=r.id AND (whole_run OR NOT EXISTS(SELECT FROM learning_answers a WHERE a.question_id=q.id))
+                AND check_in_available(q.answer_snapshot,true)
+                AND (q.entry_id IS NULL OR EXISTS(SELECT FROM learning_source.current_publications p
+                        WHERE p.entry_id=q.entry_id AND p.teaching_eligible AND p.wordlist_archive_generation=q.entry_archive_generation))
+                AND (EXISTS (SELECT FROM wordlists w JOIN wordlist_items i ON i.wordlist_id=w.id
+                        WHERE w.id=q.source_wordlist_id AND w.deleted_at IS NULL AND check_in_owner_enabled(w.owner_user_id)
+                        AND i.learning_membership_id=q.source_membership_id
+                        AND (q.custom_item_id IS NULL OR (i.custom_word->>'word'=q.answer_snapshot#>>'{custom_word,word}'
+                            AND i.custom_word->>'definition'=q.answer_snapshot#>>'{custom_word,definition}'))
+                        AND (w.owner_user_id=t.user_id OR (w.state='published' AND w.learning_public_generation=q.source_public_generation)))
+                    OR EXISTS (SELECT FROM wordlist_deletion_events e JOIN wordlists w ON w.id=e.wordlist_id
+                        WHERE e.wordlist_id=q.source_wordlist_id AND w.state<>'withdrawn' AND e.prior_state='published'
+                        AND e.deleted_at>r.started_at AND e.grace_until>statement_timestamp()
+                        AND (q.source_public_generation IS NULL OR e.public_generation=q.source_public_generation)));
+            END IF;
+            IF whole_run AND quota<r.target_count THEN
+                -- Keep earlier answers and derive the replacement from current supply.
+                prior := prior+done;
+            ELSE
+                IF prior+quota > 0 THEN
+                    INSERT INTO check_in_slots VALUES(t.user_id,'personal',tid,d,d+1,t.name,prior+done,prior+quota);
+                END IF;
+                first_day := greatest(first_day,d+1);
+                prior := 0;
+            END IF;
         END IF;
     END IF;
     IF t.state<>'active' THEN RETURN; END IF;
@@ -187,6 +201,8 @@ BEGIN
                     WHEN t.question_type='multi_select_en_to_zh' THEN coalesce((u.answer_snapshot#>>'{multi_select,structure_id}')::uuid,u.id)
                     ELSE u.id END AS unit,
                CASE WHEN t.generation_policy='mastery_v1' AND u.custom_item_id IS NOT NULL THEN u.source_wordlist_id END AS custom_list,
+               CASE WHEN t.generation_policy='skill_v1' THEN split_part(u.unit_key,'#',1) END AS skill_goal,
+               CASE WHEN t.generation_policy='skill_v1' THEN coalesce(u.entry_id::text,split_part(u.unit_key,'#',1)) END AS skill_word,
                CASE WHEN u.covered_answer_id IS NULL THEN first_day
                     ELSE greatest(first_day,u.practice_next_day,u.practice_last_day+1) END AS due
         FROM learning_cycle_units u
@@ -204,9 +220,15 @@ BEGIN
             AND i.custom_word->>'definition'=u.answer_snapshot#>>'{custom_word,definition}'))
           AND (u.entry_id IS NULL OR EXISTS(SELECT FROM learning_source.current_publications p
                 WHERE p.entry_id=u.entry_id AND p.is_next AND p.teaching_eligible AND p.wordlist_archive_generation=u.entry_archive_generation))
+    ), goals AS (
+        -- Units are inserted before learning_skill_goals is populated.
+        SELECT min(due) AS due,skill_word FROM eligible WHERE due<stop_day
+        GROUP BY CASE WHEN skill_goal IS NULL THEN unit END,custom_list,skill_goal,skill_word
+    ), ranked AS (
+        SELECT due,skill_word,row_number() OVER (PARTITION BY skill_word ORDER BY due) AS n FROM goals
     ), batches AS (
-        SELECT min(due) AS due FROM eligible WHERE due<stop_day GROUP BY unit,custom_list
-        ORDER BY min(due) LIMIT t.daily_question_count
+        SELECT due FROM ranked WHERE skill_word IS NULL OR n<=2
+        ORDER BY due LIMIT t.daily_question_count
     ), intervals AS (
         SELECT due,lead(due,1,stop_day) OVER (ORDER BY due) AS until_day,
                sum(count(*)) OVER (ORDER BY due)::integer AS required

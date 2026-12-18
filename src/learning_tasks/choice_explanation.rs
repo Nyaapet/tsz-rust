@@ -47,6 +47,14 @@ pub async fn read(
         .choice
         .filter(|c| !c.deferred && c.options.len() == 4)
         .ok_or_else(missing)?;
+    if run.practice_mode.as_deref() == Some(super::skills::MODE)
+        && run.state != LearningRunState::Completed
+    {
+        return Err(AppError::forbidden(
+            ErrorCode::Forbidden,
+            "请先完成本批主练",
+        ));
+    }
     if q.feedback_pending || !answers(&mut tx, id).await?.contains_key(&question_id) {
         return Err(AppError::forbidden(ErrorCode::Forbidden, "请先完成作答"));
     }

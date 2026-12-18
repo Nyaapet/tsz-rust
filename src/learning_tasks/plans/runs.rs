@@ -93,7 +93,10 @@ pub(super) async fn start_with_cache(
         // A replacement is a new, independently authorized batch. Preserve the
         // original answers and never charge the learner a second full quota.
         if skill
-            && row.state == LearningRunState::Invalidated
+            && matches!(
+                row.state,
+                LearningRunState::Invalidated | LearningRunState::Cancelled
+            )
             && row.cycle_id == Some(c.id)
             && row.business_day.is_none_or(|d| d == day)
         {

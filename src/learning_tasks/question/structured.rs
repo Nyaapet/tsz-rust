@@ -377,9 +377,13 @@ pub async fn build_pool(
             strict_private: false,
         },
         None,
+        None,
     )
     .await
 }
+
+pub(crate) type MeaningSelections =
+    HashMap<(Uuid, Uuid), sqlx::types::Json<crate::wordlists::dto::WordlistMeaningSelection>>;
 
 pub(crate) async fn configured_pool(
     tx: &mut Tx<'_>,
@@ -388,6 +392,7 @@ pub(crate) async fn configured_pool(
     custom: &[Candidate],
     options: PoolOptions,
     targets: Option<&HashSet<LearningTarget>>,
+    selections: Option<&MeaningSelections>,
 ) -> Result<CandidatePool, AppError> {
     let PoolOptions {
         spelling: include_spelling,
@@ -430,9 +435,32 @@ pub(crate) async fn configured_pool(
             .zip(candidate.pos_id)
             .zip(candidate.sense_id)
             .and_then(|((entry, pos), sense)| materials.get(&(entry, pos, sense)));
-        let spell = catalog
-            .spelling(&candidate, unit)
-            .filter(|(prompt, _)| !candidate.answer.keys.iter().any(|key| leaks(prompt, key)));
+        // Restrict only the clues, not the rival catalogue. Each membership
+        // may have a different scope for the same published sense.
+        let spell = if let (Some(selections), Some(entry)) = (selections, candidate.entry_id) {
+            sources
+                .iter()
+                .filter(|s| s.entry_id == entry)
+                .find_map(|source| {
+                    let selected = selections.get(&(source.wordlist_id, entry));
+                    if selected.is_some_and(|s| s.publication_id != source.publication_id) {
+                        return None;
+                    }
+                    let clue = catalog.spelling(
+                        &candidate,
+                        unit,
+                        selected.map(|s| s.definition_ids.as_slice()),
+                    )?;
+                    candidate.source_wordlist_id = source.wordlist_id;
+                    candidate.source_revision = source.revision;
+                    candidate.source_membership_id = source.membership_id;
+                    candidate.source_public_generation = source.public_generation;
+                    Some(clue)
+                })
+        } else {
+            catalog.spelling(&candidate, unit, None)
+        }
+        .filter(|(prompt, _)| !candidate.answer.keys.iter().any(|key| leaks(prompt, key)));
         let generated = if include_multi_select && list.applies(&candidate) {
             match list
                 .preview(tx, &mut candidate, ctx, list_choices::Direction::Multi)

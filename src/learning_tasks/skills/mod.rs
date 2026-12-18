@@ -102,6 +102,9 @@ pub struct SkillPreview {
     #[serde(skip)]
     #[schema(ignore)]
     pub(crate) frequencies: Vec<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub legacy_resume_run_id: Option<uuid::Uuid>,
     pub goal_count: i32,
     pub main_count: i32,
     pub due_count: i32,
@@ -125,6 +128,7 @@ pub struct SkillProgress {
     pub independent_correct: i64,
     pub ungraded_count: i64,
     pub remedy_count: i64,
+    pub remedy_remaining: i64,
     pub corrected_count: i64,
     pub goal_count: i64,
     pub covered_goals: i64,

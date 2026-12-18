@@ -63,7 +63,7 @@ async fn receipt_view(
         question: question_view(q, Some(a), &access, &row.question_type)?,
     };
     if row.practice_mode.as_deref() == Some(super::super::skills::MODE) {
-        super::super::skills::groups(&mut tx, run_id, std::slice::from_mut(&mut result.question))
+        super::super::skills::groups(&mut tx, &row, std::slice::from_mut(&mut result.question))
             .await?;
     }
     crate::learning_tasks::presentation::populate(

@@ -238,6 +238,17 @@ pub(super) async fn candidates_for_sources(
     Ok(candidates)
 }
 
+pub(super) fn structured_custom(access: &SourceAccess) -> Vec<Candidate> {
+    access
+        .custom
+        .iter()
+        .filter_map(|source| {
+            let (revision, generation) = access.lists.get(&source.wordlist_id)?;
+            custom_candidate(source, *revision, *generation).ok()
+        })
+        .collect()
+}
+
 pub(super) async fn structured_candidates(
     tx: &mut Tx<'_>,
     access: &SourceAccess,
@@ -250,14 +261,7 @@ pub(super) async fn structured_candidates(
     use crate::question_bank::learning as choice;
     let sources = access.learning_sources(&context.english_variant)?;
     let spelling = !multiple || choice::multi_allows_spelling(policy);
-    let mut custom = Vec::new();
-    for source in &access.custom {
-        if let Some((revision, generation)) = access.lists.get(&source.wordlist_id)
-            && let Ok(candidate) = custom_candidate(source, *revision, *generation)
-        {
-            custom.push(candidate);
-        }
-    }
+    let custom = structured_custom(access);
     let mut result = structured::configured_pool(
         tx,
         &sources,
@@ -274,6 +278,7 @@ pub(super) async fn structured_candidates(
                 && extra.translation.is_none(),
         },
         targets,
+        None,
     )
     .await?;
     if multiple && choice::multi_allows_single(policy) {
@@ -718,7 +723,7 @@ pub async fn get_questions(
         .collect::<Result<Vec<_>, _>>()?;
     super::presentation::populate(&mut tx, page, &mut items).await?;
     if row.practice_mode.as_deref() == Some(super::skills::MODE) {
-        super::skills::groups(&mut tx, id, &mut items).await?;
+        super::skills::groups(&mut tx, &row, &mut items).await?;
     }
     learner(&mut tx, auth).await?;
     tx.commit().await.map_err(AppError::internal)?;

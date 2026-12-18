@@ -68,6 +68,18 @@ async fn skill_preview_matches_started_batch(pool: PgPool) {
     body["preview_fingerprint"] = preview["preview_fingerprint"].clone();
     let plan = api(&s, &a, "POST", PLANS, body).await;
     let id = plan["task"]["id"].as_str().unwrap();
+    let day = api(
+        &s,
+        &a,
+        "GET",
+        &format!(
+            "/api/v1/me/check-ins/{}",
+            preview["business_day"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(day["day"]["total"], 2, "before starting");
     let run = api(
         &s,
         &a,
@@ -121,6 +133,11 @@ async fn skill_remedy_does_not_change_first_answer(pool: PgPool) {
     let page = api(&s, &a, "GET", &format!("{url}/questions"), Value::Null).await;
     let q = &page["items"][0];
     api(&s, &a, "POST", &answer_path(&run), answer_body(q, "wrong")).await;
+    let mut before = preview_body(list, None);
+    before["practice_mode"] = json!("skill_v1");
+    before["skill_config"] = json!({"entry":"wordlist","question_types":["spelling"]});
+    let reopen = api(&s, &a, "POST", &format!("{PLANS}/preview"), before).await;
+    assert_eq!(reopen["previous_practice"]["run_id"], run["id"]);
     let next = format!("{url}/remedies/next");
     let request = json!({"idempotency_key":Uuid::now_v7()});
     let wait = api(&s, &a, "POST", &next, request.clone()).await;
@@ -142,6 +159,7 @@ async fn skill_remedy_does_not_change_first_answer(pool: PgPool) {
     assert_eq!(result, api(&s, &a, "POST", &submit, body).await);
     let done = api(&s, &a, "GET", &url, Value::Null).await;
     assert_eq!(done["skill_progress"]["corrected_count"], 1);
+    assert_eq!(done["skill_progress"]["remedy_remaining"], 0);
     assert_eq!(done["correct_count"], 0);
     assert_eq!(done["target_count"], 1);
 }
@@ -629,4 +647,148 @@ async fn skill_recovery_preserves_answered_part_of_daily_budget(pool: PgPool) {
     .await;
     assert_eq!(again["answered_count"], 1);
     assert_eq!(again["state"], "invalidated");
+}
+
+async fn frozen_daily(pool: &PgPool, spares: usize) -> (AppState, AuthUser, Uuid, Value, Value) {
+    let (mut state, auth, list) = fixture(pool, 1).await;
+    state.learning_skills_enabled = true;
+    for (i, w) in ["sky", "bird", "leaf"].iter().take(spares).enumerate() {
+        sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,custom_word,position) VALUES($1,gen_random_uuid(),$2,$3)").bind(list).bind(json!({"word":w,"definition":format!("样本{i}")})).bind(1+i as i32).execute(pool).await.unwrap();
+    }
+    let mut input = preview_body(list, Some(2));
+    input["practice_mode"] = json!("skill_v1");
+    input["skill_config"] = json!({"entry":"plan","question_types":["spelling"]});
+    let preview = api(
+        &state,
+        &auth,
+        "POST",
+        &format!("{PLANS}/preview"),
+        input.clone(),
+    )
+    .await;
+    input["name"] = json!("冻结题量");
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    input["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    let plan = api(&state, &auth, "POST", PLANS, input).await;
+    let run = api(
+        &state,
+        &auth,
+        "POST",
+        &format!("{PLANS}/{}/runs", plan["task"]["id"].as_str().unwrap()),
+        start_body(None),
+    )
+    .await;
+    let items = api(
+        &state,
+        &auth,
+        "GET",
+        &format!(
+            "/api/v1/me/learning-runs/{}/questions",
+            run["id"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await;
+    api(
+        &state,
+        &auth,
+        "POST",
+        &answer_path(&run),
+        answer_body(&items["items"][0], "apple"),
+    )
+    .await;
+    (state, auth, list, plan, run)
+}
+#[sqlx::test]
+async fn skill_refresh_never_restarts_daily_budget(pool: PgPool) {
+    let (s, a, _, plan, run) = frozen_daily(&pool, 3).await;
+    let path = format!("{PLANS}/{}", plan["task"]["id"].as_str().unwrap());
+    for _ in 0..2 {
+        let detail = api(&s, &a, "GET", &path, Value::Null).await;
+        let mut input = json!({"after_cycle_id":detail["current_cycle"]["id"],"expected_revision":detail["task"]["revision"],"operation":"refresh_sources"});
+        let p = api(
+            &s,
+            &a,
+            "POST",
+            &format!("{path}/cycles/preview"),
+            input.clone(),
+        )
+        .await;
+        input["preview_fingerprint"] = p["preview"]["preview_fingerprint"].clone();
+        input["idempotency_key"] = json!(Uuid::now_v7());
+        api(&s, &a, "POST", &format!("{path}/cycles"), input).await;
+    }
+    let detail = api(&s, &a, "GET", &path, Value::Null).await;
+    assert_eq!(detail["today_available_count"], 1);
+    let mut input = start_body(run["id"].as_str());
+    input["expected_revision"] = detail["task"]["revision"].clone();
+    let remaining = api(&s, &a, "POST", &format!("{path}/runs"), input).await;
+    assert_eq!(remaining["target_count"], 1);
+    let d = api(
+        &s,
+        &a,
+        "GET",
+        &format!(
+            "/api/v1/me/check-ins/{}",
+            run["business_day"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(d["day"]["total"], 2);
+}
+#[sqlx::test]
+async fn skill_no_shortcut_to_check_in(pool: PgPool) {
+    let (s, a, list, _, run) = frozen_daily(&pool, 1).await;
+    sqlx::query("DELETE FROM wordlist_items WHERE wordlist_id=$1 AND position=1")
+        .bind(list)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE wordlists SET revision=revision+1 WHERE id=$1")
+        .bind(list)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let d = api(
+        &s,
+        &a,
+        "GET",
+        &format!(
+            "/api/v1/me/check-ins/{}",
+            run["business_day"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(d["day"]["total"], 2, "{d}");
+    assert_eq!(d["day"]["answered"], 1);
+    assert_ne!(d["day"]["status"], "completed");
+}
+
+#[sqlx::test]
+async fn skill_preview_offers_unfinished_old_wordlist_run(pool: PgPool) {
+    let (mut s, a, list) = fixture(&pool, 1).await;
+    let mut input = preview_body(list, None);
+    input["practice_mode"] = json!("adaptive_v1");
+    let p = api(&s, &a, "POST", &format!("{PLANS}/preview"), input.clone()).await;
+    input["preview_fingerprint"] = p["preview_fingerprint"].clone();
+    input["name"] = json!("旧版练习");
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    input["reuse_active"] = json!(true);
+    let plan = api(&s, &a, "POST", PLANS, input).await;
+    let run = api(
+        &s,
+        &a,
+        "POST",
+        &format!("{PLANS}/{}/runs", plan["task"]["id"].as_str().unwrap()),
+        start_body(None),
+    )
+    .await;
+    s.learning_skills_enabled = true;
+    let mut new = preview_body(list, None);
+    new["practice_mode"] = json!("skill_v1");
+    new["skill_config"] = json!({"entry":"wordlist","question_types":["spelling"]});
+    let fresh = api(&s, &a, "POST", &format!("{PLANS}/preview"), new).await;
+    assert_eq!(fresh["skill_preview"]["legacy_resume_run_id"], run["id"]);
 }

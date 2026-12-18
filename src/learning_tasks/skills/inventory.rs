@@ -43,6 +43,7 @@ pub(super) fn summarize(
         .collect();
     let due = selected.iter().filter(|&&i| items[i].due.is_some()).count() as i32;
     SkillPreview {
+        legacy_resume_run_id: None,
         frequencies: items
             .iter()
             .map(|i| i.frequency.min(i32::MAX as u32) as i32)
@@ -114,16 +115,35 @@ pub(crate) async fn prepare(
         }) {
             continue;
         }
-        let part = service::candidates_for_sources(
-            tx,
-            &access,
-            &ctx,
-            Some(q),
-            true,
-            policy,
-            Default::default(),
-        )
-        .await?;
+        let part = if kind == Kind::Spelling {
+            use crate::learning_tasks::question::structured;
+            structured::configured_pool(
+                tx,
+                &sources,
+                &ctx,
+                &service::structured_custom(&access),
+                structured::PoolOptions {
+                    spelling: true,
+                    multiple: false,
+                    prepare: false,
+                    strict_private: false,
+                },
+                None,
+                Some(&selections),
+            )
+            .await?
+        } else {
+            service::candidates_for_sources(
+                tx,
+                &access,
+                &ctx,
+                Some(q),
+                true,
+                policy,
+                Default::default(),
+            )
+            .await?
+        };
         if kind == Kind::Choice {
             for reason in part.choice_failures.values() {
                 *reasons.entry(reason.clone()).or_default() += 1;

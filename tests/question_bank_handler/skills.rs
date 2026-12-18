@@ -75,13 +75,25 @@ async fn skill_mixed_frozen_answers_and_legacy_isolation(pool: PgPool) {
         } else {
             "wrong"
         };
-        api(
+        let result = api(
             &f,
             "POST",
             &learning_tasks_support::answer_path(&run),
             learning_tasks_support::answer_body(q, answer),
         )
         .await;
+        if q["position"] == 0 {
+            assert!(result["question"]["feedback"]["explanation"].is_null());
+            let (status, _) = call_with_capabilities(
+                &f,
+                "GET",
+                &format!("{url}/{}/choice-explanation", q["id"].as_str().unwrap()),
+                Value::Null,
+                CAP,
+            )
+            .await;
+            assert_eq!(status, 403);
+        }
     }
     let spent: i64 = sqlx::query_scalar("SELECT count(*) FROM learning_skill_evidence")
         .fetch_one(&pool)
@@ -219,4 +231,69 @@ async fn skill_explicit_empty_selection_does_not_become_all(pool: PgPool) {
     )
     .await;
     assert_eq!(normal["skill_preview"]["goal_count"], 1);
+}
+
+#[sqlx::test]
+async fn skill_selected_spelling_uses_the_longer_clue_across_lists(pool: PgPool) {
+    let mut f = fixture(&pool).await;
+    f.state.learning_skills_enabled = true;
+    let extra = Uuid::now_v7();
+    let entry = wordlists_support::next::published_entry_with_draft(
+        &pool,
+        "bank",
+        &["河岸"],
+        None,
+        |doc| {
+            let mut d = doc["senses"][0]["definitions"][0].clone();
+            d["id"] = json!(extra);
+            d["text"] = json!("河流两边高出水面的地方");
+            doc["senses"][0]["definitions"]
+                .as_array_mut()
+                .unwrap()
+                .push(d);
+        },
+    )
+    .await;
+    let mut item = super::list_meanings::selected_item(&pool, entry).await;
+    let mut lists = vec![];
+    for ids in [json!([]), json!([extra])] {
+        item["meaning_selection"]["definition_ids"] = ids;
+        let added = api(
+            &f,
+            "POST",
+            "/api/v1/me/wordlists",
+            json!({"name":"指定释义","idempotency_key":Uuid::now_v7(),"items":[item]}),
+        )
+        .await;
+        lists.push(added["id"].clone());
+    }
+    let path = "/api/v1/me/learning-plans";
+    let mut input = json!({"task_type":"longterm","wordlist_ids":lists,"daily_question_count":null,"schedule":null,"practice_mode":"skill_v1","skill_config":{"entry":"plan","question_types":["spelling"]}});
+    let p = api(&f, "POST", &format!("{path}/preview"), input.clone()).await;
+    assert_eq!(p["skill_preview"]["main_count"], 1);
+    input["name"] = json!("指定释义");
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    input["preview_fingerprint"] = p["preview_fingerprint"].clone();
+    let plan = api(&f, "POST", path, input).await;
+    let run = api(
+        &f,
+        "POST",
+        &format!("{path}/{}/runs", plan["task"]["id"].as_str().unwrap()),
+        learning_tasks_support::start_body(None),
+    )
+    .await;
+    let page = api(
+        &f,
+        "GET",
+        &format!(
+            "/api/v1/me/learning-runs/{}/questions",
+            run["id"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        page["items"][0]["prompt"]["definition"],
+        "河流两边高出水面的地方"
+    );
 }

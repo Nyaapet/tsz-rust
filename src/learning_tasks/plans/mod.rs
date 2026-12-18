@@ -427,11 +427,53 @@ async fn preview_in(
     let at = now(tx).await?;
     let day = business_window(at).0;
     let mut skill_resume = None;
+    let mut previous_practice = None;
     if input.skill_config.as_ref().is_some_and(|c| c.direct())
         && let Some(preview) = skill_preview.as_mut()
     {
         let key = hash(&(input, &settings, &pool.candidates))?;
         skill_resume = skills::resume_preview(tx, auth.subject, &key, day, preview).await?;
+        let completed: Option<RunRow> = sqlx::query_as(
+            "SELECT r.* FROM learning_tasks t JOIN learning_runs r ON r.task_id=t.id
+             WHERE t.user_id=$1 AND t.direct_practice_key=$2 AND r.state='completed'
+             ORDER BY r.started_at DESC,r.id DESC LIMIT 1",
+        )
+        .bind(auth.subject)
+        .bind(key)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+        if let Some(run) = completed
+            && let Some(summary) = skills::progress(tx, &run).await?
+        {
+            previous_practice = Some(PreviousPractice {
+                run_id: run.id,
+                weak_count: summary.graded_count - summary.independent_correct,
+            });
+        }
+        if input.weak_from_run_id.is_none()
+            && let Some(config) = &input.skill_config
+        {
+            let (kind, policy) = config.stored();
+            let legacy: Option<RunRow>=sqlx::query_as(
+              "SELECT r.* FROM learning_tasks t JOIN learning_runs r ON r.task_id=t.id
+               WHERE t.user_id=$1 AND t.wordlist_ids=$2 AND t.direct_practice_key IS NOT NULL
+                 AND t.state='active' AND r.state='active' AND t.generation_policy IN ('adaptive_v1','mastery_v1')
+                 AND (t.question_type=$3 OR ($3='form_spelling_zh_to_en' AND t.question_type='spelling_zh_to_en'))
+                 AND t.choice_policy IS NOT DISTINCT FROM $4 AND r.settings_snapshot=$5
+                 AND t.follow_along_mode IS NULL AND t.translation_mode IS NULL
+               ORDER BY r.started_at DESC,r.id DESC LIMIT 1")
+              .bind(auth.subject).bind(&input.wordlist_ids).bind(kind).bind(policy).bind(sqlx::types::Json(&settings))
+              .fetch_optional(&mut **tx).await.map_err(AppError::internal)?;
+            if let Some(run) = legacy {
+                let items = questions(tx, run.id).await?;
+                let access =
+                    sources_for_questions(tx, auth, &input.wordlist_ids, &run, &items).await?;
+                if effective_run_state(&run, &items, &access, at) == LearningRunState::Active {
+                    preview.legacy_resume_run_id = Some(run.id);
+                }
+            }
+        }
     }
     let count = skill_preview
         .as_ref()
@@ -523,7 +565,6 @@ async fn preview_in(
     });
     let mut adaptive = None;
     let mut resume_run_id = None;
-    let mut previous_practice = None;
     if input.practice_mode.as_deref() == Some(adaptive::MODE) {
         let key = adaptive_key(input, &settings, &pool.candidates)?;
         let latest: Option<RunRow> = sqlx::query_as(
