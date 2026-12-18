@@ -40,6 +40,9 @@ impl FromRequestParts<AppState> for AuthUser {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct AccessExpiry(pub i64);
+
 async fn authenticate(
     parts: &mut axum::http::request::Parts,
     state: &AppState,
@@ -67,11 +70,26 @@ async fn authenticate(
         .token_manager
         .parse(token)
         .map_err(|_| invalid_token())?;
+    let auth = AuthUser {
+        subject: user.subject,
+        role: user.role,
+        security_version: user.security_version,
+    };
+    check_account(&state.pool, &auth, require_phone).await?;
+    parts.extensions.insert(AccessExpiry(user.expires_at));
+    Ok(auth)
+}
+
+pub(crate) async fn check_account(
+    pool: &sqlx::PgPool,
+    user: &AuthUser,
+    require_phone: bool,
+) -> Result<(), AppError> {
     let account = sqlx::query_as::<_, (i64, Option<String>)>(
         "SELECT security_version, phone FROM users WHERE id = $1 AND status = 'active' AND NOT EXISTS (SELECT 1 FROM account_deletion_requests d WHERE d.user_id=users.id AND d.status='pending' AND d.effective_at<=clock_timestamp())",
     )
     .bind(user.subject)
-    .fetch_optional(&state.pool)
+    .fetch_optional(pool)
     .await
     .map_err(AppError::internal)?;
     if account.as_ref().map(|row| row.0) != Some(user.security_version) {
@@ -83,11 +101,7 @@ async fn authenticate(
             "phone binding required",
         ));
     }
-    Ok(AuthUser {
-        subject: user.subject,
-        role: user.role,
-        security_version: user.security_version,
-    })
+    Ok(())
 }
 
 fn invalid_token() -> AppError {

@@ -112,24 +112,37 @@ pub async fn revoke(
     Ok(Json(serde_json::json!({ "teacher_verified": false })))
 }
 
+/// Set status=unread to filter before pagination. Omit status for all notifications.
 #[utoipa::path(get, path = "/api/v1/me/notifications", tag = "notifications",
-    params(ListQuery), responses((status = 403, description = "phone_binding_required：需先绑定手机号"), (status = 200, body = NotificationList), (status = 401)), security(("bearer_auth" = [])))]
+    params(ListQuery), responses((status = 403, description = "phone_binding_required：需先绑定手机号"), (status = 200, body = NotificationList), (status = 401), (status = 422)), security(("bearer_auth" = [])))]
 pub async fn notifications(
     State(state): State<AppState>,
     auth: AuthUser,
     ApiQuery(query): ApiQuery<ListQuery>,
 ) -> Result<axum::response::Response, AppError> {
     let (limit, offset) = query.pagination()?;
-    let mut items = sqlx::query_as::<_, UserNotification>(sqlx::AssertSqlSafe(format!("{NOTIFICATION_SELECT} WHERE n.user_id=$1 ORDER BY n.created_at DESC,n.id DESC LIMIT $2 OFFSET $3")))
-        .bind(auth.subject).bind(limit).bind(offset).fetch_all(&state.pool).await.map_err(AppError::internal)?;
-    let (total, unread_count) = sqlx::query_as::<_, (i64,i64)>("SELECT count(*), count(*) FILTER (WHERE read_at IS NULL) FROM user_notifications WHERE user_id = $1")
-        .bind(auth.subject).fetch_one(&state.pool).await.map_err(AppError::internal)?;
+    let unread = match query.status.as_deref() {
+        None | Some("all") => false,
+        Some("unread") => true,
+        _ => return Err(service::invalid("通知状态无效")),
+    };
+    let (total, unread_count, read_before) = sqlx::query_as::<_, (i64,i64,chrono::DateTime<chrono::Utc>)>(
+        "SELECT count(*), count(*) FILTER (WHERE read_at IS NULL), COALESCE(max(created_at), 'epoch'::timestamptz)
+         FROM user_notifications WHERE user_id = $1",
+    ).bind(auth.subject).fetch_one(&state.pool).await.map_err(AppError::internal)?;
+    let mut items = sqlx::query_as::<_, UserNotification>(sqlx::AssertSqlSafe(format!(
+        "{NOTIFICATION_SELECT} WHERE n.user_id=$1 AND n.created_at <= $2 AND (NOT $3 OR n.read_at IS NULL)
+         ORDER BY n.created_at DESC,n.id DESC LIMIT $4 OFFSET $5"
+    )))
+        .bind(auth.subject).bind(read_before).bind(unread).bind(limit).bind(offset)
+        .fetch_all(&state.pool).await.map_err(AppError::internal)?;
     for item in &mut items {
         item.localize();
     }
     Ok(notification_response(NotificationList {
+        read_before,
         items,
-        total,
+        total: if unread { unread_count } else { total },
         unread_count,
     }))
 }
@@ -184,6 +197,27 @@ pub async fn admin_detail(
         super::files::material_permission(&file.kind).is_some_and(|key| authorization.has(key))
     });
     Ok(Json(response))
+}
+
+#[utoipa::path(patch, path = "/api/v1/me/notifications/read-all", tag = "notifications",
+    request_body = ReadAllNotifications,
+    responses((status = 200, body = ReadNotificationsResult), (status = 401), (status = 403, description = "phone_binding_required：需先绑定手机号"), (status = 422)), security(("bearer_auth" = [])))]
+pub async fn read_all_notifications(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiJson(input): ApiJson<ReadAllNotifications>,
+) -> Result<Json<ReadNotificationsResult>, AppError> {
+    let updated = sqlx::query(
+        "UPDATE user_notifications SET read_at = now()
+         WHERE user_id = $1 AND read_at IS NULL AND created_at <= $2",
+    )
+    .bind(auth.subject)
+    .bind(input.read_before)
+    .execute(&state.pool)
+    .await
+    .map_err(AppError::internal)?
+    .rows_affected();
+    Ok(Json(ReadNotificationsResult { updated }))
 }
 
 #[utoipa::path(patch, path = "/api/v1/me/notifications/{id}/read", tag = "notifications",

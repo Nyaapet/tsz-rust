@@ -1,4 +1,5 @@
 pub mod cleanup;
+pub(crate) mod events;
 pub mod files;
 pub mod handler;
 pub mod model;
@@ -27,6 +28,11 @@ pub fn router() -> Router<AppState> {
             delete(handler::revoke),
         )
         .route("/api/v1/me/notifications", get(handler::notifications))
+        .route("/api/v1/me/notifications/events", get(events::subscribe))
+        .route(
+            "/api/v1/me/notifications/read-all",
+            axum::routing::patch(handler::read_all_notifications),
+        )
         .route(
             "/api/v1/me/teacher-certification/files",
             post(files::upload).layer(axum::extract::DefaultBodyLimit::max(files::MAX_FILE_BYTES)),

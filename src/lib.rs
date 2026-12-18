@@ -371,6 +371,7 @@ pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> a
         speech_provider: services.speech,
         follow_along_speech: services.follow_along,
         smart_lexicon_v3_flags: config.smart_lexicon_v3_flags,
+        notification_hub: Default::default(),
         lexicon_probe: Default::default(),
         choice_preview_cache: Default::default(),
         vocabulary_agent: services.agent,
@@ -408,6 +409,7 @@ pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> a
 
     // Stop taking new HTTP connections and worker batches at the same signal.
     let notify_workers = stop.clone();
+    let notification_hub = state.notification_hub.clone();
     let served = axum::serve(
         listener,
         router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
@@ -419,6 +421,7 @@ pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> a
             _ = shutdown_signal() => {}
             _ = workers_exited, if supervise_workers => {}
         }
+        notification_hub.stop();
         let _ = notify_workers.send(true);
     })
     .await;

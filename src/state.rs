@@ -16,6 +16,7 @@ use axum::extract::FromRef;
 
 #[derive(Clone)]
 pub struct AppState {
+    pub(crate) notification_hub: crate::teacher_certification::events::Hub,
     pub interface_languages: crate::i18n::InterfaceLanguages,
     pub(crate) lexicon_probe: Arc<crate::lexicon_next::generation::CapabilityProbe>,
     pub(crate) choice_preview_cache: Arc<crate::learning_tasks::plans::preview_cache::PreviewCache>,
@@ -140,6 +141,7 @@ impl AppState {
             speech_provider: None,
             follow_along_speech: None,
             smart_lexicon_v3_flags: SmartLexiconV3Flags::all_disabled(),
+            notification_hub: Default::default(),
             lexicon_probe: Default::default(),
             choice_preview_cache: Default::default(),
             vocabulary_agent: None,
