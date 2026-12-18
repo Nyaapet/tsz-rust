@@ -42,6 +42,9 @@ pub struct WordlistProgressUnit {
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WordlistPracticeResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub skill_status: Option<String>,
     pub question_type: Kind,
     #[schema(minimum = 1)]
     pub answered: i64,
@@ -53,6 +56,7 @@ pub struct WordlistPracticeResult {
 
 #[derive(sqlx::FromRow)]
 struct ResultRow {
+    skill_status: Option<String>,
     membership: Uuid,
     unit_key: Option<String>,
     grading_version: String,
@@ -68,6 +72,7 @@ struct ResultRow {
     (status=403,description="需要已绑定手机的学生资格"),(status=404,description="词表不存在或不可见"),
     (status=409,description="需要学习设置")))]
 pub(crate) async fn wordlist_progress(
+    client: HeaderMap,
     State(state): State<AppState>,
     auth: AuthUser,
     ApiPath(id): ApiPath<Uuid>,
@@ -84,6 +89,11 @@ pub(crate) async fn wordlist_progress(
     let mut items = BTreeMap::new();
     for row in rows {
         let result = WordlistPracticeResult {
+            skill_status: if super::skills::capable(&client) {
+                row.skill_status
+            } else {
+                None
+            },
             question_type: match row.grading_version.as_str() {
                 follow_along::GRADING_VERSION => Kind::FollowAlong,
                 translation::GRADING => Kind::Translation,
@@ -211,12 +221,18 @@ async fn answer_counts(
     // replay has no extra answer. Skips have no evidence, uncertain results no grade.
     sqlx::query_as::<_, ResultRow>(
         r#"WITH attempts AS (
-            SELECT q.source_membership_id AS membership, q.unit_key, a.grading_version,
+            SELECT q.source_membership_id AS membership, coalesce(s.reward_key,q.unit_key) AS unit_key, a.grading_version,
+                   CASE WHEN s.question_id IS NOT NULL THEN
+                      CASE WHEN u.practice_success_days=2 THEN 'mastered' WHEN g.failed THEN 'weak' ELSE 'learning' END END AS skill_status,
+                   a.accepted_at,
                    CASE WHEN a.grading_version=$4 AND a.normalized_answer='uncertain' THEN NULL
                         WHEN a.grading_version=$5 AND COALESCE(q.translation_progress #>> '{first,assessment,meaning}', '') NOT IN ('correct','needs_work') THEN NULL
                         ELSE a.is_correct END AS correct
             FROM learning_tasks t JOIN learning_runs r ON r.task_id=t.id
             JOIN learning_questions q ON q.run_id=r.id
+            LEFT JOIN learning_skill_slots s ON s.question_id=q.id
+            LEFT JOIN learning_cycle_units u ON u.id=q.cycle_unit_id
+            LEFT JOIN learning_skill_goals g ON g.unit_id=u.id
             JOIN learning_answers a ON a.question_id=q.id
             WHERE t.user_id=$1 AND q.source_wordlist_id=$2
               AND q.source_public_generation IS NOT DISTINCT FROM $3
@@ -231,14 +247,14 @@ async fn answer_counts(
             UNION ALL
             SELECT s.membership,CASE WHEN a.question_type='follow_along' THEN NULL ELSE a.unit_key END,
                    CASE a.question_type WHEN 'choice' THEN $7 WHEN 'multi_select' THEN $6
-                        WHEN 'follow_along' THEN $4 WHEN 'translation' THEN $5 ELSE 'spelling_exact_v1' END,a.correct
+                        WHEN 'follow_along' THEN $4 WHEN 'translation' THEN $5 ELSE 'spelling_exact_v1' END,NULL::text,NULL::timestamptz,a.correct
             FROM class_progress_sources s JOIN class_answers a ON a.id=s.answer_id
             JOIN class_works w ON w.id=a.work_id
             WHERE w.student_id=$1 AND s.wordlist_id=$2 AND s.public_generation IS NOT DISTINCT FROM $3 AND a.graded
               AND (s.custom_word IS NULL OR EXISTS (SELECT FROM wordlist_items i WHERE i.wordlist_id=$2
                 AND i.learning_membership_id=s.membership AND i.custom_word=s.custom_word))
             UNION ALL
-            SELECT q.membership_id, NULL, $4,
+            SELECT q.membership_id, NULL, $4,NULL::text,NULL::timestamptz,
                    CASE WHEN q.disposition='confirmed' THEN true END
             FROM follow_along_runs r JOIN follow_along_questions q ON q.run_id=r.id
             JOIN private_practice.dictionary_publications p ON p.entry_id=q.entry_id
@@ -247,6 +263,7 @@ async fn answer_counts(
               AND q.disposition IN ('confirmed','uncertain')
         )
         SELECT membership,unit_key,grading_version,count(*) AS answered,
+               (array_agg(skill_status ORDER BY accepted_at DESC) FILTER(WHERE skill_status IS NOT NULL))[1] AS skill_status,
                count(correct) AS graded,count(*) FILTER (WHERE correct) AS correct
         FROM attempts GROUP BY membership,unit_key,grading_version ORDER BY grading_version"#
     )

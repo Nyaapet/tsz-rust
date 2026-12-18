@@ -5432,3 +5432,6 @@ async fn check_in_custom_item_identity_includes_list(pool: PgPool) {
     assert_eq!(open(&f, &p).await["target_count"], 2);
     assert_eq!(m["days"][0]["total"], 2, "{m}");
 }
+
+#[path = "question_bank_handler/skills.rs"]
+mod skills;

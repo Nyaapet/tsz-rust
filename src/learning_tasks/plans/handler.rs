@@ -146,6 +146,11 @@ pub async fn preview(
         input.question_type.as_deref(),
     )?;
     super::super::mastery::require(&headers, input.practice_mode.as_deref())?;
+    if input.practice_mode.as_deref() == Some(super::super::skills::MODE)
+        && !state.learning_skills_enabled
+    {
+        return Err(conflict("考点练习尚未启用"));
+    }
     super::super::handwriting::require_service(&state, input.question_type.as_deref())?;
     Ok(Json(preview_for_client(
         super::preview_with_handwriting(
@@ -182,6 +187,11 @@ pub async fn create(
         input.question_type.as_deref(),
     )?;
     super::super::mastery::require(&headers, input.practice_mode.as_deref())?;
+    if input.practice_mode.as_deref() == Some(super::super::skills::MODE)
+        && !state.learning_skills_enabled
+    {
+        return Err(conflict("考点练习尚未启用"));
+    }
     super::super::handwriting::require_service(&state, input.question_type.as_deref())?;
     Ok(Json(present(
         super::create_with_cache(
@@ -247,6 +257,7 @@ fn plan_filter(headers: &HeaderMap) -> PlanFilter {
     PlanFilter {
         unsupported_types: unsupported,
         include_adaptive: super::super::adaptive::capable(headers),
+        include_skills: super::super::skills::capable(headers),
         include_mastery: super::super::mastery::capable(headers),
         include_configured: choice::practice_config_capable(headers),
         include_follow_along: mixed_follow_along_capable(headers),

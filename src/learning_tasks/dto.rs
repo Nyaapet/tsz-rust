@@ -224,6 +224,9 @@ pub struct LearningTaskPage {
 pub struct LearningRun {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
+    pub skill_progress: Option<crate::learning_tasks::skills::SkillProgress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub adaptive: Option<super::adaptive::AdaptiveProgress>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -319,6 +322,16 @@ pub struct LearningFollowAlongQuestion {
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LearningQuestion {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub group_index: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub group_size: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub skill_kind: Option<super::skills::SkillKind>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub feedback_pending: Option<bool>,

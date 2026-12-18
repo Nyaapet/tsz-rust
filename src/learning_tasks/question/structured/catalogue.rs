@@ -373,6 +373,7 @@ impl Catalogue {
         &self,
         c: &Candidate,
         m: Option<&Material<'_>>,
+        selected: Option<&[Uuid]>,
     ) -> Option<(String, Option<Uuid>)> {
         if m.is_some_and(|m| m.sense.depends_on_context) {
             return None;
@@ -396,6 +397,7 @@ impl Catalogue {
             Some(m) => m
                 .clues
                 .iter()
+                .filter(|cl| selected.is_none_or(|ids| ids.contains(&cl.id)))
                 .filter(|cl| !c.answer.keys.iter().any(|k| leaks(&cl.text, k)))
                 .map(|cl| (cl.text.as_str(), Some(cl.id)))
                 .collect(),

@@ -36,6 +36,12 @@ async fn wordlist_practice_migration_roundtrip_refuses_custom_fact_loss(pool: Pg
 }
 #[sqlx::test]
 async fn empty_down_up_roundtrip(pool: PgPool) {
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261218233100_skill_practice.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
     // Release newer dependencies before removing the original learning tables.
     sqlx::raw_sql(concat!(
         include_str!("../migrations/20261214060000_private_recommendations.down.sql"),
@@ -153,6 +159,12 @@ async fn daily_requires_count_and_facts_block_down(pool: PgPool) {
 
 #[sqlx::test]
 async fn coverage_migration_preserves_legacy_and_rejects_partial_schedule(pool: PgPool) {
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261218233100_skill_practice.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
     let user = uuid::Uuid::now_v7();
     let task = uuid::Uuid::now_v7();
     sqlx::query(
@@ -189,4 +201,46 @@ async fn coverage_migration_preserves_legacy_and_rejects_partial_schedule(pool: 
         .await
         .unwrap();
     assert_eq!(cycles, 0);
+}
+
+#[sqlx::test]
+async fn skill_schema_preserves_legacy_and_guards_down(pool: PgPool) {
+    let down = include_str!("../migrations/20261218233100_skill_practice.down.sql");
+    let up = include_str!("../migrations/20261218233100_skill_practice.up.sql");
+    let user = uuid::Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO users(id,email,password_hash,display_name) VALUES ($1,$2,'hash','legacy')",
+    )
+    .bind(user)
+    .bind(format!("{user}@example.test"))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let insert = "INSERT INTO learning_tasks(id,user_id,name,task_type,wordlist_ids,create_key,create_hash,generation_policy) VALUES(gen_random_uuid(),$1,'unchanged','longterm',ARRAY[gen_random_uuid()],gen_random_uuid(),'hash',$2)";
+    sqlx::query(insert)
+        .bind(user)
+        .bind("mastery_v1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(down).execute(&pool).await.unwrap();
+    sqlx::raw_sql(up).execute(&pool).await.unwrap();
+    sqlx::query(insert)
+        .bind(user)
+        .bind("skill_v1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let failure = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+    assert!(failure.to_string().contains("Cannot roll back"));
+    tx.rollback().await.unwrap();
+    let modes: Vec<String> = sqlx::query_scalar(
+        "SELECT generation_policy FROM learning_tasks WHERE user_id=$1 ORDER BY generation_policy",
+    )
+    .bind(user)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(modes, ["mastery_v1", "skill_v1"]);
 }
