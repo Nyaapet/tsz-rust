@@ -140,18 +140,7 @@ impl Candidate {
         let archived = p.task.state == LearningTaskState::Archived;
         let action = if !archived && p.can_start && active {
             StudyAction::Resume
-        } else if !archived
-            && !direct
-            && (if legacy {
-                p.task.ends_at.is_none_or(|end| end > p.server_time)
-                    && !(daily && completed)
-                    && !active
-            } else {
-                // A long-term structured plan may finish a batch before its cycle.
-                // plan_view already checks the next batch and daily limit.
-                p.can_start
-            })
-        {
+        } else if !archived && !direct && p.can_start {
             if p.mastery.as_ref().is_some_and(|m| m.due_count > 0) {
                 StudyAction::Review
             } else {
@@ -186,15 +175,7 @@ impl Candidate {
                 StudyUnit::Question,
             )
         } else {
-            (
-                0,
-                if legacy {
-                    i64::from(p.task.daily_question_count.unwrap_or_default())
-                } else {
-                    p.today_available_count
-                },
-                StudyUnit::Question,
-            )
+            (0, p.today_available_count, StudyUnit::Question)
         };
         Self {
             last: last.or_else(|| r.map(|r| r.started_at)),

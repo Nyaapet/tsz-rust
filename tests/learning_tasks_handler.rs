@@ -830,6 +830,19 @@ async fn deleted_wordlist_lets_started_run_finish_and_archives_task(pool: PgPool
     let deleted = admin_delete(&state, actor, list).await;
     assert_eq!(deleted.0, 204, "{}", deleted.1);
 
+    let (status, board) = call(
+        &borrower_state,
+        &borrower_auth,
+        "GET",
+        "/api/v1/me/study-overview",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200, "{board}");
+    assert_eq!(board["featured"]["action"], "resume");
+    assert_eq!(board["featured"]["run_id"], run["id"]);
+    assert_eq!(board["upcoming_total"], 0);
+
     let notice = call(
         &borrower_state,
         &borrower_auth,
@@ -1584,3 +1597,46 @@ async fn wordlist_learning_progress_does_not_apply_the_task_size_limit(pool: PgP
 
 #[path = "learning_tasks_handler/check_ins.rs"]
 mod check_ins;
+
+#[sqlx::test]
+async fn study_board_excludes_insufficient_legacy_supply(pool: PgPool) {
+    let (state, auth, list) = setup(&pool).await;
+    let mut input = create_body(list, "daily");
+    input["daily_question_count"] = json!(3);
+    let (status, task) = call(&state, &auth, "POST", "/api/v1/me/learning-tasks", input).await;
+    assert_eq!(status, 200, "{task}");
+    let (status, board) = call(
+        &state,
+        &auth,
+        "GET",
+        "/api/v1/me/study-overview",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200, "{board}");
+    assert!(board["featured"].is_null(), "{board}");
+    let (status, page) = call(&state, &auth, "GET", "/api/v1/me/study-tasks", Value::Null).await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["items"][0]["action"], "unavailable");
+    assert_eq!(page["items"][0]["status"], "source_blocked");
+    let (status, eligible) = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/me/learning-tasks",
+        create_body(list, "daily"),
+    )
+    .await;
+    assert_eq!(status, 200, "{eligible}");
+    let (status, pending) = call(
+        &state,
+        &auth,
+        "GET",
+        "/api/v1/me/study-tasks?view=pending",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200, "{pending}");
+    assert_eq!(pending["pagination"]["total"], 1);
+    assert_eq!(pending["items"][0]["id"], eligible["id"]);
+}
