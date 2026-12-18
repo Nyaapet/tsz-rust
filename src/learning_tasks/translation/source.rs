@@ -150,7 +150,13 @@ pub(in crate::learning_tasks) async fn candidates(
                     let Some((primary, clue, verified)) = [locale, "en"]
                         .into_iter()
                         .filter_map(|l| variants.iter().find(|v| v.locale == l))
-                        .find_map(|v| Some((v, chinese_clue(v, &forms)?, verification(v)?)))
+                        .find_map(|v| {
+                            Some((
+                                v,
+                                chinese_clue(v, &forms, &context.cefr_level)?,
+                                verification(v)?,
+                            ))
+                        })
                     else {
                         continue;
                     };
@@ -170,7 +176,7 @@ pub(in crate::learning_tasks) async fn candidates(
                         })
                         .filter_map(|v| {
                             let verified = verification(v)?;
-                            if chinese_clue(v, &forms)?.text != clue.text {
+                            if chinese_clue(v, &forms, &context.cefr_level)?.text != clue.text {
                                 return None;
                             }
                             let answer = v.content.text().trim().to_owned();
@@ -386,7 +392,7 @@ pub(in crate::learning_tasks) fn choice_example(
             };
             Some(LearningChoiceExample {
                 text: text.to_owned(),
-                translation: chinese_clue(variant, &forms)?.text,
+                translation: chinese_clue(variant, &forms, &context.cefr_level)?.text,
                 highlight_start: span.start,
                 highlight_end: span.end,
             })
@@ -471,7 +477,14 @@ fn unique_occurrence(
 fn chinese_clue(
     variant: &NextSentenceVariant,
     forms: &[(Uuid, Dialect, bool, String)],
+    level: &str,
 ) -> Option<TranslationClue> {
+    // Select once when freezing the exercise. Review uses this same clue.
+    let preferred = match level {
+        "A1" | "A2" => Style::WordForWord,
+        "C1" | "C2" => Style::AdaptedCreation,
+        _ => Style::BalancedFluency,
+    };
     variant
         .translations
         .iter()
@@ -490,7 +503,7 @@ fn chinese_clue(
                 Style::WordForWord => 1,
                 Style::AdaptedCreation => 2,
             };
-            (t.locale != "zh-Hans", style)
+            (t.locale != "zh-Hans", t.style != preferred, style)
         })
         .map(|t| TranslationClue {
             text: t.content.text().trim().to_owned(),
@@ -553,4 +566,36 @@ pub(in crate::learning_tasks) async fn rotate_review_examples(
         }
     }
     Ok(())
+}
+
+#[test]
+fn learner_level_selects_one_safe_clue() {
+    use serde_json::json;
+    let id = Uuid::now_v7();
+    let forms = [(id, Dialect::Common, true, "centre".to_owned())];
+    let mut v:NextSentenceVariant=serde_json::from_value(json!({"id":id,"locale":"en","level":"A1","content":{"version":2,"text":"Centre the logo.","annotations":[]},"translations":[
+        {"id":id,"locale":"zh-Hans","style":"balanced_fluency","content":{"version":2,"text":"把标志放在中央。","annotations":[]}},
+        {"id":Uuid::now_v7(),"locale":"zh-Hans","style":"word_for_word","content":{"version":2,"text":"居中标志。","annotations":[]}},
+        {"id":Uuid::now_v7(),"locale":"zh-Hans","style":"adapted_creation","content":{"version":2,"text":"让标志居中。","annotations":[]}}
+    ]})).unwrap();
+    for (level, index) in [
+        ("A1", 1),
+        ("A2", 1),
+        ("B1", 0),
+        ("B2", 0),
+        ("C1", 2),
+        ("C2", 2),
+    ] {
+        assert_eq!(
+            chinese_clue(&v, &forms, level).unwrap().style,
+            v.translations[index].style
+        );
+    }
+    v.translations[1].content =
+        serde_json::from_value(json!({"version":2,"text":"请用 centre。","annotations":[]}))
+            .unwrap();
+    assert_eq!(
+        chinese_clue(&v, &forms, "A1").unwrap().style,
+        Style::BalancedFluency
+    );
 }

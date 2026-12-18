@@ -719,12 +719,14 @@ pub fn question_view(
                     .iter()
                     .map(|option| {
                         Ok(LearningMeaningOption {
+                            pos_label: None,
                             option_id: option.option_id.clone(),
                             definition: choice.definition_for(option)?.to_owned(),
                         })
                     })
                     .collect::<Result<_, AppError>>()?;
                 Ok::<_, AppError>(LearningMeaningChoice {
+                    usage: None,
                     spelling: choice.content.target.spelling.clone(),
                     options,
                 })
@@ -746,6 +748,7 @@ pub fn question_view(
                 .options
                 .iter()
                 .map(|o| LearningMeaningOption {
+                    pos_label: None,
                     option_id: o.option_id.clone(),
                     definition: o.definition.clone(),
                 })

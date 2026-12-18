@@ -54,7 +54,7 @@ async fn receipt_view(
         .iter()
         .find(|q| q.id == a.question_id)
         .ok_or_else(|| AppError::not_found("题目不存在"))?;
-    let result = LearningAnswerReceipt {
+    let mut result = LearningAnswerReceipt {
         answer_id: a.id,
         question_id: q.id,
         is_correct: a.is_correct,
@@ -62,6 +62,12 @@ async fn receipt_view(
         run: run_view(&mut tx, &row, &qs, &access).await?,
         question: question_view(q, Some(a), &access, &row.question_type)?,
     };
+    crate::learning_tasks::presentation::populate(
+        &mut tx,
+        std::iter::once(q),
+        std::slice::from_mut(&mut result.question),
+    )
+    .await?;
     learner(&mut tx, auth).await?;
     tx.commit().await.map_err(AppError::internal)?;
     Ok(result)

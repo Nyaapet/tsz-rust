@@ -700,12 +700,15 @@ pub async fn get_questions(
     let access = sources_for_questions(&mut tx, auth, &lists, &row, &qs).await?;
     let ans = answers(&mut tx, id).await?;
     let total = qs.len() as i64;
-    let items = qs
+    let page = qs
         .iter()
         .skip((u64::from(p - 1) * u64::from(s)) as usize)
-        .take(s as usize)
+        .take(s as usize);
+    let mut items = page
+        .clone()
         .map(|q| question_view(q, ans.get(&q.id), &access, &row.question_type))
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
+    super::presentation::populate(&mut tx, page, &mut items).await?;
     learner(&mut tx, auth).await?;
     tx.commit().await.map_err(AppError::internal)?;
     Ok(LearningQuestionPage {

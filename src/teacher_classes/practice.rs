@@ -507,12 +507,14 @@ async fn exercise_view(
         .filter(|_| kind == Some(Kind::SingleChoice))
         .map(|choice| {
             Ok::<_, AppError>(LearningMeaningChoice {
+                usage: None,
                 spelling: choice.content.target.spelling.clone(),
                 options: choice
                     .options
                     .iter()
                     .map(|o| {
                         Ok(LearningMeaningOption {
+                            pos_label: None,
                             option_id: o.option_id.clone(),
                             definition: choice.definition_for(o)?.into(),
                         })
@@ -533,6 +535,7 @@ async fn exercise_view(
                 .options
                 .iter()
                 .map(|o| LearningMeaningOption {
+                    pos_label: None,
                     option_id: o.option_id.clone(),
                     definition: o.definition.clone(),
                 })

@@ -119,13 +119,19 @@ pub struct ChoiceSnapshot {
 impl ChoiceSnapshot {
     // Public IDs are reissued when shuffling. Only the frozen spelling joins both lists.
     pub(crate) fn definition_for(&self, option: &LearningOption) -> Result<&str, AppError> {
+        Ok(&self.candidate_for(option)?.definition)
+    }
+    pub(crate) fn candidate_for(
+        &self,
+        option: &LearningOption,
+    ) -> Result<&crate::question_bank::dto::QuestionCandidate, AppError> {
         let mut matches = self
             .content
             .options
             .iter()
             .filter(|o| o.candidate.spelling == option.spelling);
         match (matches.next(), matches.next()) {
-            (Some(row), None) => Ok(&row.candidate.definition),
+            (Some(row), None) => Ok(&row.candidate),
             _ => Err(AppError::internal(anyhow::anyhow!(
                 "choice option has no unique snapshot match"
             ))),
