@@ -5004,32 +5004,37 @@ async fn adaptive_wordlist_cross_checks_production_before_meaning_and_scopes_wea
     );
 }
 
-#[sqlx::test]
-async fn adaptive_wordlist_uses_distinct_safe_distractors_for_recognition(pool: PgPool) {
-    let f = fixture(&pool).await;
-    let caps = "choice-v1,mastery-v1,wordlist-spelling-v1,strict-choice-v1,practice-config-v1,choice-en-to-zh-v1,adaptive-wordlist-v1";
+const ADAPTIVE_CHOICE_CAPS: &str = "choice-v1,mastery-v1,wordlist-spelling-v1,strict-choice-v1,practice-config-v1,choice-en-to-zh-v1,adaptive-wordlist-v1";
+async fn adaptive_choice_fixture(pool: &PgPool) -> Fixture {
+    let f = fixture(pool).await;
     for (word, zh, gloss) in [
         ("peach", "桃子", "a fuzzy fruit"),
         ("plum", "李子", "a purple fruit"),
     ] {
-        wordlists_support::next::published_entry(&pool, word, &[zh]).await;
+        wordlists_support::next::published_entry(pool, word, &[zh]).await;
         let sense = json!([{"id":format!("{word}-fruit"),"glosses":[gloss],"hypernyms":[{"word":"fruit"}],"translations":[{"code":"zh","word":zh}]}]);
-        sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator) SELECT id,$1,$1,'noun',$2,'owned-fixture' FROM dictionary.datasets WHERE status='active'").bind(word).bind(sense).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator) SELECT id,$1,$1,'noun',$2,'owned-fixture' FROM dictionary.datasets WHERE status='active'").bind(word).bind(sense).execute(pool).await.unwrap();
     }
+
+    f
+}
+
+async fn open_adaptive_choice(f: &Fixture, policy: &str) -> Value {
+    let caps = ADAPTIVE_CHOICE_CAPS;
     let mut body = json!({"task_type":"longterm","wordlist_ids":[f.list],"schedule":null,"daily_question_count":null,
-        "practice_mode":"adaptive_v1","question_type":"choice_en_to_zh","choice_policy":"strict_tiered_v1"});
+        "practice_mode":"adaptive_v1","question_type":"choice_en_to_zh","choice_policy":policy});
     let path = "/api/v1/me/learning-plans";
     let (status, p) =
-        call_with_capabilities(&f, "POST", &format!("{path}/preview"), body.clone(), caps).await;
+        call_with_capabilities(f, "POST", &format!("{path}/preview"), body.clone(), caps).await;
     assert_eq!(status, 200, "{p}");
     body["idempotency_key"] = json!(Uuid::now_v7());
     body["preview_fingerprint"] = p["preview_fingerprint"].clone();
     body["name"] = json!("单选确认");
     body["reuse_active"] = json!(true);
-    let (status, plan) = call_with_capabilities(&f, "POST", path, body, caps).await;
+    let (status, plan) = call_with_capabilities(f, "POST", path, body, caps).await;
     assert_eq!(status, 200, "{plan}");
     let (status, run) = call_with_capabilities(
-        &f,
+        f,
         "POST",
         &format!("{path}/{}/runs", plan["task"]["id"].as_str().unwrap()),
         learning_tasks_support::start_body(None),
@@ -5037,6 +5042,15 @@ async fn adaptive_wordlist_uses_distinct_safe_distractors_for_recognition(pool: 
     )
     .await;
     assert_eq!(status, 200, "{run}");
+
+    run
+}
+
+#[sqlx::test]
+async fn adaptive_wordlist_uses_distinct_safe_distractors_for_recognition(pool: PgPool) {
+    let f = adaptive_choice_fixture(&pool).await;
+    let caps = ADAPTIVE_CHOICE_CAPS;
+    let run = open_adaptive_choice(&f, "strict_tiered_v1").await;
     let route = format!("/api/v1/me/learning-runs/{}", run["id"].as_str().unwrap());
     let mut sets = std::collections::HashSet::new();
     for round in 1..=3 {
@@ -5121,4 +5135,112 @@ async fn adaptive_wordlist_multiselect_keeps_one_word_and_caps_repeated_material
             assert_eq!(a["run"]["adaptive"]["independent"], 0);
         }
     }
+}
+
+async fn retire_adaptive_distractor(pool: &PgPool, run: &Value) {
+    let entry: Uuid = sqlx::query_scalar(
+        "SELECT (opt#>>'{candidate,source,entry_id}')::uuid
+           FROM learning_cycle_units u JOIN learning_runs r ON r.cycle_id=u.cycle_id
+           CROSS JOIN LATERAL jsonb_array_elements(u.adaptive->'materials') material
+           CROSS JOIN LATERAL jsonb_array_elements(material#>'{answer,choice,content,options}') opt
+           WHERE r.id=$1 AND (opt#>>'{candidate,source,entry_id}')::uuid<>u.entry_id LIMIT 1",
+    )
+    .bind(serde_json::from_value::<Uuid>(run["id"].clone()).unwrap())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE lexicon_next.entries SET status='archived',lifecycle_revision=lifecycle_revision+1 WHERE id=$1").bind(entry).execute(pool).await.unwrap();
+}
+
+#[sqlx::test]
+async fn adaptive_wordlist_restarts_after_issued_distractor_is_retired(pool: PgPool) {
+    let f = adaptive_choice_fixture(&pool).await;
+    let run = open_adaptive_choice(&f, "strict_tiered_v1").await;
+    retire_adaptive_distractor(&pool, &run).await;
+    let path = format!("/api/v1/me/learning-runs/{}", run["id"].as_str().unwrap());
+    let (status, old) =
+        call_with_capabilities(&f, "GET", &path, Value::Null, ADAPTIVE_CHOICE_CAPS).await;
+    assert_eq!(status, 200, "{old}");
+    assert_eq!(old["state"], "invalidated");
+    let next = open_adaptive_choice(&f, "strict_tiered_v1").await;
+    assert_ne!(next["id"], run["id"]);
+    assert_eq!(next["state"], "active");
+}
+
+#[sqlx::test]
+async fn adaptive_wordlist_replaces_a_retired_distractor_before_it_is_asked(pool: PgPool) {
+    let f = adaptive_choice_fixture(&pool).await;
+    let run = open_adaptive_choice(&f, "mixed_tiered_v1").await;
+    retire_adaptive_distractor(&pool, &run).await;
+    let route = format!("/api/v1/me/learning-runs/{}", run["id"].as_str().unwrap());
+    let (_, page) = call_with_capabilities(
+        &f,
+        "GET",
+        &format!("{route}/questions"),
+        Value::Null,
+        ADAPTIVE_CHOICE_CAPS,
+    )
+    .await;
+    let q = &page["items"][0];
+    assert!(q["prompt"].is_object());
+    let (status, answer) = call_with_capabilities(
+        &f,
+        "POST",
+        &format!("{route}/answers"),
+        learning_tasks_support::answer_body(q, "apple"),
+        ADAPTIVE_CHOICE_CAPS,
+    )
+    .await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["run"]["adaptive"]["round"], 2);
+    let (_, page) = call_with_capabilities(
+        &f,
+        "GET",
+        &format!("{route}/questions"),
+        Value::Null,
+        ADAPTIVE_CHOICE_CAPS,
+    )
+    .await;
+    assert!(page["items"][1]["meaning_choice"].is_object());
+}
+
+#[sqlx::test]
+async fn adaptive_wordlist_keeps_last_answer_when_no_safe_next_question_exists(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let run = open_adaptive_choice(&f, "mixed_tiered_v1").await;
+    retire_adaptive_distractor(&pool, &run).await;
+    let route = format!("/api/v1/me/learning-runs/{}", run["id"].as_str().unwrap());
+    let (_, page) = call_with_capabilities(
+        &f,
+        "GET",
+        &format!("{route}/questions"),
+        Value::Null,
+        ADAPTIVE_CHOICE_CAPS,
+    )
+    .await;
+    let answer = learning_tasks_support::answer_body(&page["items"][0], "apple");
+    let (status, receipt) = call_with_capabilities(
+        &f,
+        "POST",
+        &format!("{route}/answers"),
+        answer.clone(),
+        ADAPTIVE_CHOICE_CAPS,
+    )
+    .await;
+    assert_eq!(status, 200, "{receipt}");
+    assert_eq!(receipt["run"]["state"], "invalidated");
+    assert_eq!(receipt["run"]["answered_count"], 1);
+    assert!(receipt["run"]["completion_id"].is_null());
+    let (_, replay) = call_with_capabilities(
+        &f,
+        "POST",
+        &format!("{route}/answers"),
+        answer,
+        ADAPTIVE_CHOICE_CAPS,
+    )
+    .await;
+    assert_eq!(receipt["answer_id"], replay["answer_id"]);
+    let next = open_adaptive_choice(&f, "mixed_tiered_v1").await;
+    assert_ne!(next["id"], run["id"]);
+    assert_eq!(next["state"], "active");
 }

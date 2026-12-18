@@ -446,6 +446,7 @@ async fn preview_in(
     };
     let mut reasons = vec![];
     if input.follow_along_mode.is_some()
+        && (count == 0 || input.practice_mode.as_deref() != Some(adaptive::MODE))
         && !pool.candidates.iter().any(|c| {
             c.answer.follow_along.is_some()
                 || c.alternatives
@@ -517,8 +518,13 @@ async fn preview_in(
             && let Some(summary) = adaptive::progress(tx, &run).await?
         {
             if run.state == LearningRunState::Active {
-                resume_run_id = Some(run.id);
-                adaptive = Some(summary);
+                let items = questions(tx, run.id).await?;
+                let access =
+                    sources_for_questions(tx, auth, &input.wordlist_ids, &run, &items).await?;
+                if effective_run_state(&run, &items, &access, at) == LearningRunState::Active {
+                    resume_run_id = Some(run.id);
+                    adaptive = Some(summary);
+                }
             } else if input.weak_from_run_id.is_none() {
                 previous_practice = Some(PreviousPractice {
                     run_id: run.id,
@@ -549,7 +555,7 @@ async fn preview_in(
             previous_practice,
             adaptive,
             practice_readiness: (include_readiness
-                && input.practice_mode.is_some()
+                && input.practice_mode.as_deref() == Some(super::mastery::MODE)
                 && !input.reuse_active)
                 .then(|| readiness::preview(input, &pool)),
             choice: pool.choice_preview,
@@ -895,6 +901,15 @@ async fn create_with_cache(
     if let Some((key, legacy_key)) = &direct_keys {
         let mut prior: Option<Uuid> = sqlx::query_scalar("SELECT id FROM learning_tasks WHERE user_id=$1 AND state='active' AND direct_practice_key=$2 FOR UPDATE")
             .bind(auth.subject).bind(key).fetch_optional(&mut *tx).await.map_err(AppError::internal)?;
+        // Creation recomputed the preview under the account lock. A task
+        // with no run yet is still startable; an invalidated run is not.
+        if input.practice_mode.as_deref() == Some(adaptive::MODE)
+            && p.adaptive.is_none()
+            && let Some(id) = prior
+            && adaptive::retire_run(&mut tx, id).await?
+        {
+            prior = None;
+        }
         if prior.is_none()
             && let Some(legacy_key) = legacy_key
         {

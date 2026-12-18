@@ -6,14 +6,14 @@ use super::{
     service::answers::{AnswerContext, PracticeEvidence},
 };
 use crate::{
-    error::AppError,
+    error::{AppError, ErrorCode},
     learning_tasks::dto::LearningContext,
     platform::hash_json,
     question_bank::{learning, list_choices},
 };
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
-use sqlx::types::Json;
+use sqlx::{Acquire, types::Json};
 use uuid::Uuid;
 
 pub(crate) const MODE: &str = "adaptive_v1";
@@ -281,9 +281,6 @@ async fn vary_choice(
     let Some(choice) = answer.choice.as_mut() else {
         return Ok(());
     };
-    if !track.attempts.iter().any(|a| a.kind == Kind::SingleChoice) {
-        return Ok(());
-    }
     if pool.is_none() {
         *pool = Some(
             crate::question_bank::algorithm::Pool::load(
@@ -296,6 +293,18 @@ async fn vary_choice(
     }
     let pool = pool.as_mut().expect("initialized question bank");
     let target = &choice.content.target;
+    // Other question types may precede the first choice. Draw from the
+    // current eligible publications when that choice is actually issued.
+    if !track.attempts.iter().any(|a| a.kind == Kind::SingleChoice) {
+        choice.content = pool
+            .content(tx, target, &settings.cefr_level, true, true)
+            .await?
+            .ok_or_else(unavailable)?;
+        choice
+            .supplemental_entries
+            .clone_from(&pool.supplemental_entries);
+        return Ok(());
+    }
     for option in &choice.content.options {
         let id = option.candidate.source.entry_id;
         if id == target.source.entry_id {
@@ -328,13 +337,37 @@ async fn vary_choice(
     Ok(())
 }
 
+/// Retire a broken run and its key together, preserving questions and answers.
+pub(super) async fn retire_run(tx: &mut Tx<'_>, task: Uuid) -> Result<bool, AppError> {
+    let affected = sqlx::query(
+        "UPDATE learning_runs SET state='invalidated' WHERE task_id=$1 AND practice_mode=$2
+         AND state IN ('active','invalidated')",
+    )
+    .bind(task)
+    .bind(MODE)
+    .execute(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
+    if affected.rows_affected() == 0 {
+        return Ok(false);
+    }
+    plans::cancel_cycles(tx, task).await?;
+    sqlx::query("UPDATE learning_tasks SET state='archived',revision=revision+1 WHERE id=$1 AND state='active'")
+        .bind(task)
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+    Ok(true)
+}
+
+/// None means the current answer stands but the run cannot be completed.
 pub(super) async fn record(
     tx: &mut Tx<'_>,
     context: &AnswerContext<'_>,
     answer_id: Uuid,
     practice: &PracticeEvidence,
     correct: bool,
-) -> Result<i32, AppError> {
+) -> Result<Option<i32>, AppError> {
     let q = context.q;
     let row = context.row;
     let unit = q.cycle_unit_id.ok_or_else(unavailable)?;
@@ -358,9 +391,28 @@ pub(super) async fn record(
         plans::cover(tx, Some(unit), answer_id).await?;
     }
     if context.ans.len() + 1 != row.target_count as usize {
-        return Ok(row.target_count);
+        return Ok(Some(row.target_count));
     }
-    append_round(tx, context).await
+    // A withdrawn option can invalidate the next pass. Roll back just
+    // materialization in that case. Database and other errors still propagate.
+    let mut next = tx.begin().await.map_err(AppError::internal)?;
+    match append_round(&mut next, context).await {
+        Ok(count) => {
+            next.commit().await.map_err(AppError::internal)?;
+            Ok(Some(count))
+        }
+        Err(error)
+            if matches!(
+                error.code(),
+                ErrorCode::LearningRunUnavailable | ErrorCode::LearningTaskConflict
+            ) =>
+        {
+            next.rollback().await.map_err(AppError::internal)?;
+            retire_run(tx, row.task_id).await?;
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 async fn append_round(tx: &mut Tx<'_>, context: &AnswerContext<'_>) -> Result<i32, AppError> {

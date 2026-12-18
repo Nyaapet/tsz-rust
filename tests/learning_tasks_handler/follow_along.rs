@@ -1187,8 +1187,7 @@ async fn adaptive_wordlist_mixes_spelling_and_follow_along_without_voice_mastery
     tsz_rust::lexicon_next::backfill_learning_publications(&pool)
         .await
         .unwrap();
-    let caps =
-        ",choice-v1,choice-en-to-zh-v1,strict-choice-v1,multi-select-v1,adaptive-wordlist-v1";
+    let caps = ",choice-v1,choice-en-to-zh-v1,strict-choice-v1,multi-select-v1,adaptive-wordlist-v1,practice-readiness-v1";
     let mut body = json!({"task_type":"longterm","wordlist_ids":[list],"schedule":null,"daily_question_count":null,
         "practice_mode":"adaptive_v1","follow_along_mode":"mixed_v1"});
     let plans = "/api/v1/me/learning-plans";
@@ -1203,6 +1202,10 @@ async fn adaptive_wordlist_mixes_spelling_and_follow_along_without_voice_mastery
     .await;
     assert_eq!(status, 200, "{p}");
     assert_eq!(p["can_create"], true, "{p}");
+    assert!(
+        p.get("practice_readiness").is_none(),
+        "adaptive runs use word counts"
+    );
     body["idempotency_key"] = json!(Uuid::now_v7());
     body["preview_fingerprint"] = p["preview_fingerprint"].clone();
     body["name"] = json!("跟读混练");
@@ -1271,4 +1274,28 @@ async fn adaptive_wordlist_mixes_spelling_and_follow_along_without_voice_mastery
         }
     }
     panic!("four-turn limit exceeded");
+}
+
+#[sqlx::test]
+async fn adaptive_wordlist_keeps_custom_spelling_when_no_demo_exists(pool: PgPool) {
+    let (state, auth, _, _, _) = equipped(&pool).await;
+    let (status,list)=call(&state,&auth,"POST","/api/v1/me/wordlists",
+        json!({"idempotency_key":Uuid::now_v7(),"name":"自定义词","items":[{"item_id":Uuid::now_v7(),"custom_word":{"word":"sun","definition":"太阳"},"private_note":""}]})).await;
+    assert_eq!(status, 200, "{list}");
+    let mut body = json!({"task_type":"longterm","wordlist_ids":[list["id"]],"schedule":null,"daily_question_count":null,
+        "practice_mode":"adaptive_v1","follow_along_mode":"mixed_v1"});
+    for (mode, expected) in [("mixed_v1", true), ("only_v1", false)] {
+        body["follow_along_mode"] = json!(mode);
+        let (status, p) = task_call_with_capability(
+            &state,
+            &auth,
+            "POST",
+            "/api/v1/me/learning-plans/preview",
+            body.clone(),
+            ",adaptive-wordlist-v1",
+        )
+        .await;
+        assert_eq!(status, 200, "{p}");
+        assert_eq!(p["can_create"], expected, "{p}");
+    }
 }

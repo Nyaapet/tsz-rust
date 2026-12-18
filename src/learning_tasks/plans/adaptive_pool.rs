@@ -105,8 +105,13 @@ pub(super) async fn prepare(
         .map_err(AppError::internal)?
         .ok_or_else(|| AppError::not_found("练习记录不存在"))?;
         let weak: HashSet<(String, Uuid)> = sqlx::query_as(
-            "SELECT unit_key,source_membership_id FROM learning_cycle_units
-             WHERE cycle_id=$1 AND adaptive->>'result' IN ('weak','partial')",
+            "SELECT u.unit_key,u.source_membership_id FROM learning_cycle_units u
+             WHERE u.cycle_id=$1 AND u.adaptive->>'result' IN ('weak','partial')
+               AND (u.custom_item_id IS NULL OR EXISTS (
+                   SELECT FROM wordlist_items i WHERE i.wordlist_id=u.source_wordlist_id
+                    AND i.item_id=u.custom_item_id AND i.learning_membership_id=u.source_membership_id
+                    AND i.custom_word=u.answer_snapshot->'custom_word'
+               ))",
         )
         .bind(cycle)
         .fetch_all(&mut **tx)

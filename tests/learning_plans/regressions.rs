@@ -1199,3 +1199,86 @@ async fn adaptive_wordlist_resumes_only_five_unfinished_words_after_day_change(p
     assert_eq!(status, 200, "{again}");
     assert_ne!(again["task"]["id"], plan["task"]["id"]);
 }
+
+#[sqlx::test]
+async fn adaptive_wordlist_excludes_changed_custom_words_from_weak_practice(pool: PgPool) {
+    let (state, auth, list) = fixture(&pool, 1).await;
+    sqlx::query("DELETE FROM wordlist_items WHERE wordlist_id=$1")
+        .bind(list)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let item = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO wordlist_items(wordlist_id,item_id,custom_word,position) VALUES($1,$2,$3,0)",
+    )
+    .bind(list)
+    .bind(item)
+    .bind(json!({"word":"cat","definition":"猫"}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let path = "/api/v1/me/learning-plans";
+    let mut input = preview_body(list, None);
+    input["practice_mode"] = json!("adaptive_v1");
+    let (_, p) = request(
+        &state,
+        &auth,
+        "POST",
+        &format!("{path}/preview"),
+        input.clone(),
+    )
+    .await;
+    let mut body = input.clone();
+    body["name"] = json!("薄弱词重练");
+    body["idempotency_key"] = json!(Uuid::now_v7());
+    body["preview_fingerprint"] = p["preview_fingerprint"].clone();
+    body["reuse_active"] = json!(true);
+    let (status, plan) = request(&state, &auth, "POST", path, body).await;
+    assert_eq!(status, 200, "{plan}");
+    let (status, run) = request(
+        &state,
+        &auth,
+        "POST",
+        &format!("{path}/{}/runs", plan["task"]["id"].as_str().unwrap()),
+        start_body(None),
+    )
+    .await;
+    assert_eq!(status, 200, "{run}");
+    let questions = format!(
+        "/api/v1/me/learning-runs/{}/questions",
+        run["id"].as_str().unwrap()
+    );
+    for i in 0..4 {
+        let (_, page) = request(&state, &auth, "GET", &questions, Value::Null).await;
+        let (status, receipt) = request(
+            &state,
+            &auth,
+            "POST",
+            &answer_path(&run),
+            answer_body(&page["items"][i], "wrong"),
+        )
+        .await;
+        assert_eq!(status, 200, "{receipt}");
+    }
+    input["weak_from_run_id"] = run["id"].clone();
+    for (word, meaning, expected) in [("cat", "猫", 1), ("cat", "小猫", 0), ("dog", "狗", 0)] {
+        sqlx::query("UPDATE wordlist_items SET custom_word=$3 WHERE wordlist_id=$1 AND item_id=$2")
+            .bind(list)
+            .bind(item)
+            .bind(json!({"word":word,"definition":meaning}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (status, preview) = request(
+            &state,
+            &auth,
+            "POST",
+            &format!("{path}/preview"),
+            input.clone(),
+        )
+        .await;
+        assert_eq!(status, 200, "{preview}");
+        assert_eq!(preview["eligible_count"], expected, "{word} {meaning}");
+    }
+}
