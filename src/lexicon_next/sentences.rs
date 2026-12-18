@@ -4,7 +4,7 @@ use crate::{
     admin::{AdminAuth, permissions},
     api::{ApiJson, ApiPath, ApiQuery},
     error::{AppError, ErrorCode},
-    lexicon::normalization::MAX_HEADWORD_CODEPOINTS,
+    lexicon::{normalization::MAX_HEADWORD_CODEPOINTS, text_tokenization::tokenize},
     state::AppState,
     test_resources,
 };
@@ -56,7 +56,7 @@ pub(super) fn valid_source_segments(text: &str, associations: &[NextSentenceAnno
         return false;
     }
     let chars: Vec<_> = text.chars().collect();
-    let tokens = crate::lexicon::text_tokenization::tokenize(text);
+    let tokens = tokenize(text);
     let mut ids = HashSet::new();
     let mut occupied = HashSet::new();
     associations.iter().all(|association| {
@@ -214,10 +214,11 @@ pub(super) async fn hydrate_associations(
 async fn validate_target(
     conn: &mut PgConnection,
     sentence_id: Uuid,
-    target: &NextSentenceTarget,
+    association: &NextSentenceAnnotation,
+    target_kind: &str,
     current_word: Option<(Uuid, &NextDraft)>,
 ) -> Result<(), AppError> {
-    let (source, entry, nodes) = match target {
+    let (source, entry, nodes) = match &association.target {
         NextSentenceTarget::Linked {
             target_source,
             target_entry_id,
@@ -271,14 +272,14 @@ async fn validate_target(
              FROM lexicon_next.entries e
              JOIN lexicon_next.draft_revisions r ON r.entry_id=e.id AND r.revision=e.revision
              LEFT JOIN lexicon_next.publications p ON p.entry_id=e.id AND p.id=$7
-             WHERE e.id=$1 AND e.kind='word' AND ($7::uuid IS NULL OR p.id IS NOT NULL)
+             WHERE e.id=$1 AND e.kind=$8 AND ($7::uuid IS NULL OR p.id IS NOT NULL)
              AND EXISTS(SELECT 1 FROM lexicon_next.nodes WHERE id=$2 AND entry_id=$1 AND kind='sense')
              AND EXISTS(SELECT 1 FROM lexicon_next.form_editor_nodes WHERE id=$3 AND entry_id=$1 AND role='pos')
              AND EXISTS(SELECT 1 FROM lexicon_next.form_editor_nodes WHERE id=$4 AND entry_id=$1 AND role='form' AND parent_id=$3)
              AND EXISTS(SELECT 1 FROM lexicon_next.form_editor_nodes WHERE id=$5 AND entry_id=$1 AND role='form' AND parent_id=$3)
              AND EXISTS(SELECT 1 FROM lexicon_next.form_editor_nodes WHERE id=$6 AND entry_id=$1 AND role='variant' AND parent_id=$5)",
         )
-        .bind(entry).bind(sense).bind(pos).bind(base_form).bind(form).bind(variant).bind(publication)
+        .bind(entry).bind(sense).bind(pos).bind(base_form).bind(form).bind(variant).bind(publication).bind(target_kind)
         .fetch_optional(&mut *conn).await.map_err(AppError::internal)?;
         if let Some(mut document) = document {
             // A single draft save can change both the word's scope and its inline sentences.
@@ -298,7 +299,10 @@ async fn validate_target(
                     "例句关联须选择该专用词形绑定的词义",
                 ));
             }
-            true
+            // Legacy word links can predate the form editor. New phrase links must
+            // still match a live spelling and sense, not just historical node IDs.
+            target_kind != "phrase"
+                || super::definition_associations::matches_target(draft, target_kind, association)
         } else {
             false
         }
@@ -516,9 +520,19 @@ pub(super) async fn prepare(
                     return Err(language::invalid());
                 }
                 let first = association.source_segments.first().unwrap();
+                // Adjacent words can share a segment, while a split phrase has several.
+                let target_kind = match &association.target {
+                    NextSentenceTarget::Linked { .. }
+                        if association.source_segments.len() > 1
+                            || tokenize(&first.surface).len() > 1 =>
+                    {
+                        "phrase"
+                    }
+                    NextSentenceTarget::Pending { kind, .. } => kind.as_str(),
+                    _ => "word",
+                };
                 let (
                     state,
-                    target_kind,
                     target_source,
                     target_word_id,
                     target_publication_id,
@@ -543,7 +557,6 @@ pub(super) async fn prepare(
                         target_publication_id,
                     } => (
                         "linked",
-                        Some("word"),
                         Some(
                             target_source
                                 .as_ref()
@@ -571,7 +584,6 @@ pub(super) async fn prepare(
                         target_entry_id,
                     } => (
                         "entry_only",
-                        Some("word"),
                         Some(
                             target_source
                                 .as_ref()
@@ -595,12 +607,9 @@ pub(super) async fn prepare(
                         None,
                     ),
                     NextSentenceTarget::Pending {
-                        kind,
-                        headword,
-                        gloss,
+                        headword, gloss, ..
                     } => (
                         "pending",
-                        Some(kind.as_str()),
                         Some("v3"),
                         None,
                         None,
@@ -614,7 +623,7 @@ pub(super) async fn prepare(
                         gloss.as_deref(),
                     ),
                 };
-                validate_target(conn, id, &association.target, current_word).await?;
+                validate_target(conn, id, association, target_kind, current_word).await?;
                 sqlx::query(
                     "INSERT INTO lexicon_next.sentence_associations (id,sentence_id,source_variant_id,source_dialect,source_segments,source_start,source_end,source_surface,state,target_kind,target_source,target_word_id,target_publication_id,target_pos_id,target_base_form_id,target_sense_id,target_form_id,target_variant_id,target_dialect,pending_headword,pending_gloss) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)",
                 )

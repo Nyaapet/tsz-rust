@@ -86,7 +86,7 @@ pub(super) fn validate_source(
 
 // Inspect the selected document, not the node registry. Registry identities survive
 // removal from the current draft and do not establish current form/sense membership.
-fn matches_target(draft: &NextDraft, kind: &str, link: &NextSentenceAnnotation) -> bool {
+pub(super) fn matches_target(draft: &NextDraft, kind: &str, link: &NextSentenceAnnotation) -> bool {
     let NextSentenceTarget::Linked {
         target_pos_id,
         target_base_form_id,
