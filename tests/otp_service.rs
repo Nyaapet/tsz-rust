@@ -89,12 +89,12 @@ async fn request_with_mock_sender_saves_fixed_verifiable_code() {
 
     // Mock 通道统一落固定码，内部测试环境无需再查日志取码。
     let code = saved_code(&pool, &prefix, T, Purpose::Login).await;
-    assert_eq!(code, "00000", "Mock 验证码应统一为 00000");
+    assert_eq!(code, "000000", "Mock 验证码应统一为 000000");
 
-    assert!(svc.verify(T, Purpose::Login, "000000").await.is_err());
+    assert!(svc.verify(T, Purpose::Login, "00000").await.is_err());
     assert!(svc.verify(T, Purpose::Login, "12345").await.is_err());
     assert!(
-        svc.verify(T, Purpose::AccountDeletion, "00000")
+        svc.verify(T, Purpose::AccountDeletion, "000000")
             .await
             .is_err()
     );
@@ -105,14 +105,27 @@ async fn request_with_mock_sender_saves_fixed_verifiable_code() {
 }
 
 #[tokio::test]
+async fn previously_issued_five_digit_mock_code_is_no_longer_valid() {
+    let (svc, pool, prefix) = service_with(Duration::ZERO, 0).await;
+    OtpStore::with_prefix(pool, prefix)
+        .save_code(T, Purpose::AdminLogin, "00000", TTL)
+        .await
+        .unwrap();
+    assert!(matches!(
+        svc.verify(T, Purpose::AdminLogin, "00000").await,
+        Err(OtpServiceError::InvalidCode)
+    ));
+}
+
+#[tokio::test]
 async fn mock_account_deletion_uses_fixed_code_in_its_own_keyspace() {
     let (svc, pool, prefix) = service_with(Duration::from_secs(60), 10).await;
     svc.request(T, Purpose::AccountDeletion)
         .await
         .expect("当前约定允许 Mock 发放固定注销码");
     let code = saved_code(&pool, &prefix, T, Purpose::AccountDeletion).await;
-    assert_eq!(code, "00000");
-    svc.verify(T, Purpose::AccountDeletion, "00000")
+    assert_eq!(code, "000000");
+    svc.verify(T, Purpose::AccountDeletion, "000000")
         .await
         .expect("固定注销码应仅在 account_deletion purpose 下可验证");
 }

@@ -110,7 +110,7 @@ async fn bind_email_requires_both_proofs_and_revokes_sessions(pool: PgPool) {
     assert_eq!(s, StatusCode::OK);
     let token = login["access_token"].as_str().unwrap();
     binding_codes(&state, token, "Test@Example.com", "phone").await;
-    let (s, body, clear) = post(&state, "/me/contact/bind", Some(token), json!({"contact":"test@example.com","code":"00000","verification_channel":"phone","verification_code":"00000"})).await;
+    let (s, body, clear) = post(&state, "/me/contact/bind", Some(token), json!({"contact":"test@example.com","code":"000000","verification_channel":"phone","verification_code":"000000"})).await;
     assert_eq!(s, StatusCode::NO_CONTENT, "{body}");
     let clear = clear.unwrap();
     for attribute in ["Max-Age=0", "Path=/api/v1/auth", "HttpOnly", "SameSite=Lax"] {
@@ -172,7 +172,7 @@ async fn binding_without_old_proof_and_cross_user_codes_fail(pool: PgPool) {
     let at = access(&state, &a);
     let bt = access(&state, &b);
     binding_codes(&state, &at, "new@example.com", "phone").await;
-    let payload = json!({"contact":"new@example.com","code":"00000","verification_channel":"phone","verification_code":"00000"});
+    let payload = json!({"contact":"new@example.com","code":"000000","verification_channel":"phone","verification_code":"000000"});
     assert_eq!(
         post(&state, "/me/contact/bind", Some(&bt), payload.clone())
             .await
@@ -201,13 +201,13 @@ async fn target_and_operation_are_part_of_the_old_proof(pool: PgPool) {
     let u = user(&pool, Some("13800138000"), Some("old@example.com")).await;
     let token = access(&state, &u);
     binding_codes(&state, &token, "new@example.com", "phone").await;
-    let (s,_,_)=post(&state,"/me/contact/bind",Some(&token),json!({"contact":"other@example.com","code":"00000","verification_channel":"phone","verification_code":"00000"})).await;
+    let (s,_,_)=post(&state,"/me/contact/bind",Some(&token),json!({"contact":"other@example.com","code":"000000","verification_channel":"phone","verification_code":"000000"})).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     let (s, _, _) = post(
         &state,
         "/me/contact/unbind",
         Some(&token),
-        json!({"channel":"email","verification_channel":"phone","verification_code":"00000"}),
+        json!({"channel":"email","verification_channel":"phone","verification_code":"000000"}),
     )
     .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
@@ -234,7 +234,7 @@ async fn only_contact_cannot_be_unbound_even_with_a_code(pool: PgPool) {
         ),
         (
             "/me/contact/unbind",
-            json!({"channel":"email","verification_channel":"email","verification_code":"00000"}),
+            json!({"channel":"email","verification_channel":"email","verification_code":"000000"}),
         ),
     ] {
         let (s, b, _) = post(&state, path, Some(&token), body).await;
@@ -263,7 +263,7 @@ async fn phone_cannot_be_unbound_but_email_can(pool: PgPool) {
         ),
         (
             "/me/contact/unbind",
-            json!({"channel":"phone","verification_channel":"email","verification_code":"00000"}),
+            json!({"channel":"phone","verification_channel":"email","verification_code":"000000"}),
         ),
     ] {
         let (status, body, _) = post(&state, path, Some(&token), payload).await;
@@ -286,7 +286,7 @@ async fn phone_cannot_be_unbound_but_email_can(pool: PgPool) {
             &state,
             "/me/contact/unbind",
             Some(&token),
-            json!({"channel":"email","verification_channel":"phone","verification_code":"00000"})
+            json!({"channel":"email","verification_channel":"phone","verification_code":"000000"})
         )
         .await
         .0,
@@ -305,7 +305,7 @@ async fn occupied_contact_is_conflict_and_preserves_account(pool: PgPool) {
     let token = access(&state, &u);
     user(&pool, None, Some("occupied@example.com")).await;
     binding_codes(&state, &token, "occupied@example.com", "phone").await;
-    let (s,b,_)=post(&state,"/me/contact/bind",Some(&token),json!({"contact":"occupied@example.com","code":"00000","verification_channel":"phone","verification_code":"00000"})).await;
+    let (s,b,_)=post(&state,"/me/contact/bind",Some(&token),json!({"contact":"occupied@example.com","code":"000000","verification_channel":"phone","verification_code":"000000"})).await;
     assert_eq!(s, StatusCode::CONFLICT, "{b}");
     assert_eq!(b["code"], "user_already_exists");
     let saved = UserRepository::new(pool).get_by_id(&u.id).await.unwrap();
@@ -319,8 +319,8 @@ async fn failed_new_code_does_not_change_contact_and_old_code_is_single_use(pool
     let u = user(&pool, Some("13800138000"), None).await;
     let token = access(&state, &u);
     binding_codes(&state, &token, "new@example.com", "phone").await;
-    for code in ["111111", "00000"] {
-        assert_eq!(post(&state,"/me/contact/bind",Some(&token),json!({"contact":"new@example.com","code":code,"verification_channel":"phone","verification_code":"00000"})).await.0,StatusCode::UNAUTHORIZED);
+    for code in ["111111", "000000"] {
+        assert_eq!(post(&state,"/me/contact/bind",Some(&token),json!({"contact":"new@example.com","code":code,"verification_channel":"phone","verification_code":"000000"})).await.0,StatusCode::UNAUTHORIZED);
     }
     assert!(
         UserRepository::new(pool)
@@ -493,7 +493,7 @@ async fn public_password_reset_codes_can_reset_phone_and_email_accounts(pool: Pg
         assert_eq!(status, StatusCode::ACCEPTED, "{body}");
         let request = json!({
             "identifier": identifier,
-            "code": "00000",
+            "code": "000000",
             "new_password": "Another!River73Cloud"
         });
         let (status, body, _) = post(&state, "/auth/password/reset", None, request.clone()).await;
@@ -540,12 +540,12 @@ async fn reset_has_uniform_forgot_responses_and_revokes_old_sessions(pool: PgPoo
             StatusCode::TOO_MANY_REQUESTS
         );
     }
-    let body = json!({"identifier":"unknown@example.com","code":"00000","new_password":"Another!River73Cloud"});
+    let body = json!({"identifier":"unknown@example.com","code":"000000","new_password":"Another!River73Cloud"});
     assert_eq!(
         post(&state, "/auth/password/reset", None, body).await.0,
         StatusCode::UNAUTHORIZED
     );
-    let body = json!({"identifier":"KNOWN@example.com","code":"00000","new_password":"Another!River73Cloud"});
+    let body = json!({"identifier":"KNOWN@example.com","code":"000000","new_password":"Another!River73Cloud"});
     assert_eq!(
         post(&state, "/auth/password/reset", None, body.clone())
             .await
@@ -594,7 +594,7 @@ async fn released_phone_does_not_transfer_an_old_login_code_to_a_new_account(poo
         .unwrap();
     binding_codes(&state, &token, "13900139000", "email").await;
     assert_eq!(post(&state, "/me/contact/bind", Some(&token),
-        json!({"contact":"13900139000","code":"00000","verification_channel":"email","verification_code":"00000"})).await.0, StatusCode::NO_CONTENT);
+        json!({"contact":"13900139000","code":"000000","verification_channel":"email","verification_code":"000000"})).await.0, StatusCode::NO_CONTENT);
     let new = user(&pool, Some("13800138000"), None).await;
     assert_ne!(new.id, old.id);
     let login = json!({"identifier":"13800138000","code":"123456"});
@@ -646,7 +646,7 @@ async fn expired_and_wrong_purpose_reset_codes_cannot_change_password(pool: PgPo
         .0,
         StatusCode::ACCEPTED
     );
-    let body = json!({"identifier":"owner@example.com","code":"00000","new_password":"Another!River73Cloud"});
+    let body = json!({"identifier":"owner@example.com","code":"000000","new_password":"Another!River73Cloud"});
     assert_eq!(
         post(&state, "/auth/password/reset", None, body.clone())
             .await
@@ -695,7 +695,7 @@ async fn disabled_and_unknown_reset_targets_have_identical_public_responses(pool
             &state,
             "/auth/password/reset",
             None,
-            json!({"identifier":target,"code":"00000","new_password":"Another!River73Cloud"}),
+            json!({"identifier":target,"code":"000000","new_password":"Another!River73Cloud"}),
         )
         .await;
         responses.push((requested.0, requested.1, reset.0, reset.1));
@@ -813,7 +813,7 @@ async fn binding_phone_and_replacing_email_work_for_both_account_shapes(pool: Pg
     let u = user(&pool, None, Some("owner@example.com")).await;
     let token = access(&state, &u);
     binding_codes(&state, &token, "13800138000", "email").await;
-    assert_eq!(post(&state,"/me/contact/bind",Some(&token),json!({"contact":"13800138000","code":"00000","verification_channel":"email","verification_code":"00000"})).await.0,StatusCode::NO_CONTENT);
+    assert_eq!(post(&state,"/me/contact/bind",Some(&token),json!({"contact":"13800138000","code":"000000","verification_channel":"email","verification_code":"000000"})).await.0,StatusCode::NO_CONTENT);
     let saved = UserRepository::new(pool.clone())
         .get_by_id(&u.id)
         .await
@@ -822,7 +822,7 @@ async fn binding_phone_and_replacing_email_work_for_both_account_shapes(pool: Pg
     let (mut state, _) = AppState::for_test_with_otp_store(pool.clone());
     state.cookie_secure = true;
     binding_codes(&state, &token, "replacement@example.com", "phone").await;
-    let (s,b,cookie)=post(&state,"/me/contact/bind",Some(&token),json!({"contact":"replacement@example.com","code":"00000","verification_channel":"phone","verification_code":"00000"})).await;
+    let (s,b,cookie)=post(&state,"/me/contact/bind",Some(&token),json!({"contact":"replacement@example.com","code":"000000","verification_channel":"phone","verification_code":"000000"})).await;
     assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
     let cookie = cookie.unwrap();
     for attribute in [
@@ -945,7 +945,7 @@ async fn phone_password_reset_rejects_wrong_codes_then_accepts_the_normalized_pa
             &state,
             "/auth/password/reset",
             None,
-            json!({"identifier":"13800138000","code":"00000","new_password":"Another!River73Cloud"})
+            json!({"identifier":"13800138000","code":"000000","new_password":"Another!River73Cloud"})
         )
         .await
         .0,
@@ -1088,7 +1088,7 @@ async fn reset_checks_both_contacts_after_otp_proof_without_consuming_rejected_c
             &state,
             "/auth/password/reset",
             None,
-            json!({"identifier":identifier,"code":"00000","new_password":weak}),
+            json!({"identifier":identifier,"code":"000000","new_password":weak}),
         )
         .await;
         assert_eq!(rejected.0, StatusCode::BAD_REQUEST);
@@ -1098,7 +1098,7 @@ async fn reset_checks_both_contacts_after_otp_proof_without_consuming_rejected_c
             &state,
             "/auth/password/reset",
             None,
-            json!({"identifier":identifier,"code":"00000","new_password":"Another!River73Cloud"}),
+            json!({"identifier":identifier,"code":"000000","new_password":"Another!River73Cloud"}),
         )
         .await;
         assert_eq!(valid.0, StatusCode::OK);
@@ -1106,7 +1106,7 @@ async fn reset_checks_both_contacts_after_otp_proof_without_consuming_rejected_c
             &state,
             "/auth/password/reset",
             None,
-            json!({"identifier":identifier,"code":"00000","new_password":"Silver!River92Cloud"}),
+            json!({"identifier":identifier,"code":"000000","new_password":"Silver!River92Cloud"}),
         )
         .await;
         assert_eq!(replay.0, StatusCode::UNAUTHORIZED);
@@ -1138,7 +1138,7 @@ async fn email_account_must_bind_phone_before_business_and_can_then_login_with_s
         assert_eq!(body["code"], "phone_binding_required");
     }
     binding_codes(&state, &token, "13800138000", "email").await;
-    let (_, wrong, _) = post(&state, "/me/contact/bind", Some(&token), json!({"contact":"13800138000","code":"00000","verification_channel":"email","verification_code":"999999"})).await;
+    let (_, wrong, _) = post(&state, "/me/contact/bind", Some(&token), json!({"contact":"13800138000","code":"000000","verification_channel":"email","verification_code":"999999"})).await;
     assert_eq!(wrong["code"], "invalid_otp_code");
     assert!(
         UserRepository::new(pool.clone())
@@ -1148,7 +1148,7 @@ async fn email_account_must_bind_phone_before_business_and_can_then_login_with_s
             .phone
             .is_none()
     );
-    let (status, body, _) = post(&state, "/me/contact/bind", Some(&token), json!({"contact":"13800138000","code":"00000","verification_channel":"email","verification_code":"00000"})).await;
+    let (status, body, _) = post(&state, "/me/contact/bind", Some(&token), json!({"contact":"13800138000","code":"000000","verification_channel":"email","verification_code":"000000"})).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     assert_eq!(
         call(&state, "GET", "/me", Some(&token), None, Value::Null)
@@ -1171,7 +1171,7 @@ async fn email_account_must_bind_phone_before_business_and_can_then_login_with_s
         &state,
         "/auth/login-otp",
         None,
-        json!({"identifier":"13800138000","code":"00000"}),
+        json!({"identifier":"13800138000","code":"000000"}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{login}");

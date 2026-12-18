@@ -12,7 +12,10 @@ use crate::{
         handler::clean_refresh_token_cookie,
     },
     error::{AppError, ErrorCode},
-    otp::{model::Purpose, service::OtpServiceError},
+    otp::{
+        model::Purpose,
+        service::{OtpServiceError, is_valid_code_format},
+    },
     platform::{Password, PasswordError, hash_token},
     state::AppState,
     user::{
@@ -54,10 +57,10 @@ pub struct ContactBindCodeRequest {
 #[serde(deny_unknown_fields)]
 pub struct ContactBindRequest {
     contact: String,
-    #[schema(min_length = 5, max_length = 6, pattern = "^(00000|[0-9]{6})$")]
+    #[schema(min_length = 6, max_length = 6, pattern = "^[0-9]{6}$")]
     code: String,
     verification_channel: ContactChannel,
-    #[schema(min_length = 5, max_length = 6, pattern = "^(00000|[0-9]{6})$")]
+    #[schema(min_length = 6, max_length = 6, pattern = "^[0-9]{6}$")]
     verification_code: String,
 }
 
@@ -66,7 +69,7 @@ pub struct ContactBindRequest {
 pub struct ContactUnbindRequest {
     channel: ContactChannel,
     verification_channel: ContactChannel,
-    #[schema(min_length = 5, max_length = 6, pattern = "^(00000|[0-9]{6})$")]
+    #[schema(min_length = 6, max_length = 6, pattern = "^[0-9]{6}$")]
     verification_code: String,
 }
 
@@ -80,7 +83,7 @@ pub struct PasswordForgotRequest {
 #[serde(deny_unknown_fields)]
 pub struct PasswordResetRequest {
     identifier: String,
-    #[schema(min_length = 5, max_length = 6, pattern = "^(00000|[0-9]{6})$")]
+    #[schema(min_length = 6, max_length = 6, pattern = "^[0-9]{6}$")]
     code: String,
     /// 15–128 个 Unicode 字符，区分大小写，支持符号与空格；须通过弱密码与泄露检查。
     #[schema(min_length = 15, max_length = 128)]
@@ -159,8 +162,8 @@ pub async fn bind(
     ApiJson(input): ApiJson<ContactBindRequest>,
 ) -> Result<impl IntoResponse, AppError> {
     let contact = normalize(&input.contact)?;
-    validate_code(&state, &input.code)?;
-    validate_code(&state, &input.verification_code)?;
+    validate_code(&input.code)?;
+    validate_code(&input.verification_code)?;
     let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
     let user = lock_user(&mut tx, auth.subject).await?;
     check_session(&user, &auth)?;
@@ -202,7 +205,7 @@ pub async fn unbind(
     jar: CookieJar,
     ApiJson(input): ApiJson<ContactUnbindRequest>,
 ) -> Result<impl IntoResponse, AppError> {
-    validate_code(&state, &input.verification_code)?;
+    validate_code(&input.verification_code)?;
     let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
     let user = lock_user(&mut tx, auth.subject).await?;
     check_session(&user, &auth)?;
@@ -260,7 +263,7 @@ pub async fn reset_password(
     let target = normalize(&input.identifier)?;
     let password = Password::parse_for_subjects(&input.new_password, &[&target])
         .map_err(|error| super::handler::map_password_field_error(error, "new_password"))?;
-    validate_code(&state, &input.code)?;
+    validate_code(&input.code)?;
     let found = optional_user(&state, &target).await?;
     let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
     let user = match found {
@@ -528,8 +531,8 @@ fn normalize(value: &str) -> Result<String, AppError> {
     })
 }
 
-fn validate_code(state: &AppState, code: &str) -> Result<(), AppError> {
-    if !state.otp_service.accepts_code_format(code) {
+fn validate_code(code: &str) -> Result<(), AppError> {
+    if !is_valid_code_format(code) {
         return Err(invalid_code());
     }
     Ok(())

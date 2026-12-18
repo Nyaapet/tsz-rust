@@ -310,7 +310,7 @@ async fn cancel_preserves_balance_and_new_application_gets_new_deadline(pool: Pg
         .save_code(
             &format!("{}@example.test", auth.subject),
             Purpose::AccountDeletion,
-            "00000",
+            "000000",
             std::time::Duration::from_secs(300),
         )
         .await

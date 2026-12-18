@@ -18,7 +18,7 @@ OTP 由 Redis Lua 原子校验：错误、过期、未签发、已使用、达�
 `401 invalid_account_deletion_code`，成功即删除 OTP key，因此单次使用且不能重放。普通测试使用
 `OtpSender::Mock`，日志不记录验证码、token 或联系方式。
 
-当前部署约定为所有 OTP（包括 `account_deletion`）暂时使用固定验证码 `00000`。申请接口仍只从
+当前部署约定为所有 OTP（包括 `account_deletion`）暂时使用固定验证码 `000000`。申请接口仍只从
 当前认证用户的数据库记录读取联系方式，并把 purpose 固定为 `account_deletion`；公共 `/otp/send`
 不能创建注销码。Mock 日志不记录验证码或联系方式。真实短信/邮件 provider 后续在 composition root
 替换 Mock，不改变本接口契约。
