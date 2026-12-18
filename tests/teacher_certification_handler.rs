@@ -1715,3 +1715,68 @@ async fn notification_events_are_scoped_committed_and_content_free(pool: PgPool)
             .is_none()
     );
 }
+
+#[sqlx::test]
+async fn unread_page_and_count_share_a_snapshot_during_concurrent_read(pool: PgPool) {
+    let owner = user(&pool).await;
+    let state = AppState::for_test(pool.clone());
+    let token = state.token_manager.generate(owner, "student").unwrap();
+    let id = Uuid::now_v7();
+    sqlx::query("INSERT INTO user_notifications(id,user_id,kind) VALUES($1,$2,'teacher_approved')")
+        .bind(id)
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Only the page query joins wordlists. Block it after the count, then
+    // commit the other tab's read before the page can run.
+    let mut writer = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE wordlists IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *writer)
+        .await
+        .unwrap();
+    let path = "/api/v1/me/notifications?status=unread";
+    let reader = tokio::spawn(get(state.clone(), path, Some(token.clone())));
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let blocked: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
+                 AND $1=ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(pid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if blocked {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the list query must reach the wordlists join");
+    sqlx::query("UPDATE user_notifications SET read_at=now() WHERE id=$1")
+        .bind(id)
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    writer.commit().await.unwrap();
+
+    let (status, page) = reader.await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["unread_count"], 1);
+    assert_eq!(page["items"][0]["id"], id.to_string());
+    assert!(page["items"][0]["read_at"].is_null());
+
+    let (status, refreshed) = get(state, path, Some(token)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(refreshed["total"], 0);
+    assert_eq!(refreshed["unread_count"], 0);
+    assert_eq!(refreshed["items"], json!([]));
+}
