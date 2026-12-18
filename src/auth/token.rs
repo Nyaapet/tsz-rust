@@ -10,6 +10,7 @@ use thiserror::Error;
 
 #[derive(Clone)]
 pub struct Claims {
+    pub(crate) expires_at: i64,
     pub subject: Uuid,
     pub realm: Realm,
     pub role: String,
@@ -119,6 +120,7 @@ impl TokenManager {
             },
         )?;
         Ok(Claims {
+            expires_at: data.claims.exp,
             subject: data.claims.sub,
             realm: self.realm,
             role: data.claims.role,

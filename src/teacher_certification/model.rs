@@ -119,7 +119,21 @@ pub struct UserNotification {
 
 #[derive(Serialize, ToSchema)]
 pub struct NotificationList {
+    /// Latest creation time in this account's list, including other pages.
+    pub read_before: DateTime<Utc>,
     pub items: Vec<UserNotification>,
     pub total: i64,
     pub unread_count: i64,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadAllNotifications {
+    /// Echo read_before from the list without rounding to milliseconds.
+    pub read_before: DateTime<Utc>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ReadNotificationsResult {
+    pub updated: u64,
 }

@@ -27,41 +27,6 @@ impl UserNotification {
 
     fn render(&self, locale: Locale) -> Option<LocalizedNotification> {
         let t = |zh, hant, en| text(locale, zh, hant, en);
-        let title = match self.kind.as_str() {
-            "teacher_approved" => t(
-                "教师认证已通过",
-                "教師認證已通過",
-                "Teacher certification approved",
-            ),
-            "teacher_rejected" => t(
-                "教师申请已驳回",
-                "教師申請已駁回",
-                "Teacher application rejected",
-            ),
-            "teacher_revoked" => t(
-                "教师资格已撤销",
-                "教師資格已撤銷",
-                "Teacher qualification revoked",
-            ),
-            "wordlist_approved" => t(
-                "词表公开申请已通过",
-                "詞表公開申請已通過",
-                "Word list publication approved",
-            ),
-            "wordlist_rejected" => t(
-                "词表公开申请已驳回",
-                "詞表公開申請已駁回",
-                "Word list publication rejected",
-            ),
-            "wordlist_liked" => t("词表收到点赞", "詞表收到讚", "Word list liked"),
-            "wordlist_tipped" => t("词表收到投币", "詞表收到投幣", "Word list tipped"),
-            "wordlist_deleted" => t(
-                "使用中的词表已删除",
-                "使用中的詞表已刪除",
-                "A word list you use was deleted",
-            ),
-            _ => return None,
-        };
         let actor = self
             .actor_name
             .as_deref()
@@ -70,6 +35,47 @@ impl UserNotification {
             .wordlist_name
             .as_deref()
             .unwrap_or_else(|| t("（已删除）", "（已刪除）", "(deleted)"));
+        let title = match self.kind.as_str() {
+            "teacher_approved" => t(
+                "教师认证已通过",
+                "教師認證已通過",
+                "Teacher certification approved",
+            )
+            .to_owned(),
+            "teacher_rejected" => t(
+                "教师申请已驳回",
+                "教師申請已駁回",
+                "Teacher application rejected",
+            )
+            .to_owned(),
+            "teacher_revoked" => t(
+                "教师资格已撤销",
+                "教師資格已撤銷",
+                "Teacher qualification revoked",
+            )
+            .to_owned(),
+            "wordlist_approved" => match locale {
+                Locale::ZhHans => format!("「{wordlist}」已通过公开审核"),
+                Locale::ZhHant => format!("「{wordlist}」已通過公開審核"),
+                Locale::EnGb | Locale::EnUs => format!("“{wordlist}” approved for publication"),
+            },
+            "wordlist_rejected" => match locale {
+                Locale::ZhHans => format!("「{wordlist}」公开申请未通过"),
+                Locale::ZhHant => format!("「{wordlist}」公開申請未通過"),
+                Locale::EnGb | Locale::EnUs => {
+                    format!("Publication request for “{wordlist}” declined")
+                }
+            },
+            "wordlist_liked" => t("词表收到点赞", "詞表收到讚", "Word list liked").to_owned(),
+            "wordlist_tipped" => t("词表收到投币", "詞表收到投幣", "Word list tipped").to_owned(),
+            "wordlist_deleted" => t(
+                "使用中的词表已删除",
+                "使用中的詞表已刪除",
+                "A word list you use was deleted",
+            )
+            .to_owned(),
+            _ => return None,
+        };
         // Format the decimal string without numeric conversion or loss of precision.
         let amount = self.amount.as_deref().map(|value| {
             let grouped: String = value
@@ -97,12 +103,7 @@ impl UserNotification {
             )
         });
         let body = match self.kind.as_str() {
-            "teacher_approved" => t("你已获得教师身份，可在账号菜单中切换工作台，原有学生身份保持不变。", "你已獲得教師身分，可在帳號選單中切換工作臺，原有學生身分保持不變。", "You now have a teacher role. Switch workspaces in the account menu; your student role is unchanged.").to_owned(),
-            "wordlist_approved" | "wordlist_rejected" => match locale {
-                Locale::ZhHans => format!("词表「{wordlist}」的公开申请已审核。"),
-                Locale::ZhHant => format!("詞表「{wordlist}」的公開申請已審核。"),
-                Locale::EnGb | Locale::EnUs => format!("The publication request for “{wordlist}” has been reviewed."),
-            },
+            "teacher_approved" => t("你可以在账号菜单中切换到教师工作台，原有学生身份保持不变。", "你已獲得教師身分，可在帳號選單中切換工作臺，原有學生身分保持不變。", "You now have a teacher role. Switch workspaces in the account menu; your student role is unchanged.").to_owned(),
             "wordlist_liked" => match locale {
                 Locale::ZhHans => format!("{actor}赞了你的词表「{wordlist}」。"),
                 Locale::ZhHant => format!("{actor}讚了你的詞表「{wordlist}」。"),
@@ -122,7 +123,7 @@ impl UserNotification {
         };
         Some(LocalizedNotification {
             locale,
-            title: title.to_owned(),
+            title,
             body,
         })
     }

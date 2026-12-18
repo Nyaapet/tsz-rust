@@ -1547,3 +1547,171 @@ async fn notification_localization_is_a_read_time_view_and_read_retries_do_not_r
 #[path = "teacher_certification_handler/classes.rs"]
 mod classes;
 mod wordlists_support;
+
+#[sqlx::test]
+async fn notifications_filter_before_paging_and_mark_only_the_owners_snapshot(pool: PgPool) {
+    let owner = user(&pool).await;
+    let other = user(&pool).await;
+    let state = AppState::for_test(pool.clone());
+    let token = state.token_manager.generate(owner, "student").unwrap();
+    let add = |uid: Uuid, read: bool| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query("INSERT INTO user_notifications(id,user_id,kind,read_at) VALUES($1,$2,'teacher_approved',CASE WHEN $3 THEN now() END)")
+              .bind(Uuid::now_v7()).bind(uid).bind(read).execute(&pool).await.unwrap();
+        }
+    };
+    add(owner, false).await;
+    add(owner, false).await;
+    add(other, false).await;
+    add(owner, true).await;
+    let (_, page) = get(
+        state.clone(),
+        "/api/v1/me/notifications?status=unread&page_size=1",
+        Some(token.clone()),
+    )
+    .await;
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["unread_count"], 2);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert!(page["items"][0]["read_at"].is_null());
+    add(owner, false).await;
+    for expected in [2, 0] {
+        let (status, result) = send(
+            &state,
+            "PATCH",
+            "/api/v1/me/notifications/read-all",
+            &token,
+            json!({"read_before":page["read_before"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(result["updated"], expected);
+    }
+    let (_, all) = get(state, "/api/v1/me/notifications", Some(token)).await;
+    assert_eq!(all["unread_count"], 1);
+    assert!(all["items"][0]["read_at"].is_null());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM user_notifications WHERE user_id=$1 AND read_at IS NULL"
+        )
+        .bind(other)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        1
+    );
+}
+
+#[sqlx::test]
+async fn notification_events_are_scoped_committed_and_content_free(pool: PgPool) {
+    use std::time::Duration;
+    let owner = user(&pool).await;
+    let other = user(&pool).await;
+    let state = AppState::for_test(pool.clone());
+    let path = "/api/v1/me/notifications/events";
+    let token = state.token_manager.generate(owner, "student").unwrap();
+    assert_eq!(
+        get(state.clone(), path, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let response = tsz_rust::router(state.clone())
+        .oneshot(
+            Request::builder()
+                .uri(path)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/event-stream"
+    );
+    assert_eq!(response.headers()["x-accel-buffering"], "no");
+    let mut body = response.into_body();
+    async fn event(body: &mut Body) -> String {
+        let bytes = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), event(&mut body))
+            .await
+            .unwrap(),
+        "data: ready\n\n"
+    );
+    let insert = "INSERT INTO user_notifications (id,user_id,kind,reason) VALUES ($1,$2,'teacher_rejected','private')";
+    sqlx::query(insert)
+        .bind(Uuid::now_v7())
+        .bind(other)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(insert)
+        .bind(Uuid::now_v7())
+        .bind(owner)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(180), event(&mut body))
+            .await
+            .is_err()
+    );
+    let id = Uuid::now_v7();
+    sqlx::query(insert)
+        .bind(id)
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), event(&mut body))
+            .await
+            .unwrap(),
+        "data: changed\n\n"
+    );
+    let read = format!("/api/v1/me/notifications/{id}/read");
+    assert_eq!(
+        send(&state, "PATCH", &read, &token, json!({})).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), event(&mut body))
+            .await
+            .unwrap(),
+        "data: changed\n\n"
+    );
+    assert_eq!(
+        send(&state, "PATCH", &read, &token, json!({})).await.0,
+        StatusCode::OK
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(180), event(&mut body))
+            .await
+            .is_err()
+    );
+
+    // Invalidate an already open stream before a later event can reach it.
+    sqlx::query("UPDATE users SET security_version=security_version+1 WHERE id=$1")
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(insert)
+        .bind(Uuid::now_v7())
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), body.frame())
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

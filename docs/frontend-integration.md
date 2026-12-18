@@ -301,7 +301,8 @@ POST 的游标随查询与草稿范围绑定，切换范围后从首页重新查
 - `GET|DELETE /me/teacher-certification/files/{id}`：本人读取／删除未提交材料；已提交材料不能删除。返回元数据不含对象 key 或公开 URL。
 - `POST /me/teacher-certification/applications`：姓名、联系方式、说明、身份证正反面、学历和语言证明全部必填；后两类各 1–10 张。待审／已认证时拒绝重复提交（409）。
 - `GET /me/teacher-certification/applications/{id}`：本人历史申请，不用最新申请代替通知关联的旧申请。
-- `GET /me/notifications`、`PATCH /me/notifications/{id}/read`：本人分页通知与幂等标已读。
+- `GET /me/notifications`、`PATCH /me/notifications/{id}/read`：本人分页通知与幂等标已读。可选 status=unread 在分页前筛选，total 为筛选结果数，unread_count 为本人全局未读数。PATCH /me/notifications/read-all 原样传入列表的 {read_before}（跨页最新创建时间，保留微秒），只更新本人该时间及之前尚未读的通知，返回 {updated}。详见 tsz docs/features/notification-center/README.md。
+- `GET /me/notifications/events` 使用本人 Bearer 鉴权，返回 `text/event-stream`。收到 `ready` 或 `changed` 后从列表接口读取最新状态，事件不含通知数据。连接结束重连，无法建立时保留轮询。依赖迁移 `20261218230000`。
 
 公开个人词表互动通知（前端主记录：tsz `docs/features/wordlist-notifications/README.md`）：新增 `wordlist_liked`、`wordlist_tipped`。点赞仅新增关系时通知作者，取消不通知；投币每笔成功交易通知一次，幂等重试不重复。通知与业务同事务提交，历史事件不补发。响应按需返回 `wordlist_id`、`wordlist_name`、`actor_name`、`amount`（正整数字符串）；无关联值时省略，原教师通知形状保持不变。名称在读取时关联当前对象，删除后不保留名称快照。复用原未读统计与标已读接口，前端标签页按现有轮询/聚焦刷新提示。先发布能展示新增 kind 的前端，再发布后端；新增通知存在时迁移 down 明确拒绝，回退应用须保留迁移与通知数据。
 
