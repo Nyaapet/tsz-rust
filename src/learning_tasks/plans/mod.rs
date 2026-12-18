@@ -13,6 +13,7 @@ pub(crate) mod readiness;
 mod runs;
 mod source_refresh;
 mod spelling_resume;
+pub mod study;
 use super::adaptive;
 
 use super::{dto::*, question::*, repository::*, service, translation};

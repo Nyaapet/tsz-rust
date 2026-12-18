@@ -21,6 +21,7 @@ struct TaskCycle {
 pub(super) enum View {
     Full,
     Featured,
+    Board,
 }
 
 pub(super) async fn load(
@@ -119,7 +120,7 @@ pub(super) async fn load(
         let mastery = cycle.as_ref().and_then(|c| progress.remove(&c.id));
         let item = plan_view(&mut tx, auth, plan, at, cycle, runs.remove(&id), mastery).await?;
         let selected = view == View::Featured && item.can_start;
-        if view == View::Full || items.is_empty() || selected {
+        if view != View::Featured || items.is_empty() || selected {
             items.push(item);
         }
         if selected {

@@ -528,6 +528,53 @@ async fn page_rows(
     .map_err(AppError::internal)
 }
 
+// Reuse capability filtering and ordered private-practice grant boundaries.
+// Board summaries omit source cards and do not stop at the first ready item.
+pub(super) async fn board_plans(
+    pool: &PgPool,
+    auth: &AuthUser,
+    filter: PlanFilter,
+    history: bool,
+    include_direct: bool,
+) -> Result<Vec<LearningPlan>, AppError> {
+    let mut tx = begin_plan_read(pool, auth, &[]).await?;
+    let state = if history {
+        LearningTaskState::Archived
+    } else {
+        LearningTaskState::Active
+    };
+    let rows = page_rows(
+        &mut tx,
+        auth,
+        state,
+        1,
+        u32::MAX,
+        &filter,
+        if include_direct {
+            batch::View::Featured
+        } else {
+            batch::View::Board
+        },
+    )
+    .await?;
+    tx.commit().await.map_err(AppError::internal)?;
+    let mut groups = HashMap::<Vec<Uuid>, Vec<Uuid>>::new();
+    for (id, lists) in rows {
+        groups.entry(lists).or_default().push(id);
+    }
+    let mut items = Vec::new();
+    for (lists, ids) in groups {
+        for chunk in ids.chunks(50) {
+            match batch::load(pool, auth, &lists, chunk, batch::View::Board).await {
+                Ok(plans) => items.extend(plans.into_iter().filter(|p| p.task.state == state)),
+                Err(err) if err.status_code() == axum::http::StatusCode::NOT_FOUND => continue,
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    Ok(items)
+}
+
 pub(super) async fn featured(
     pool: &PgPool,
     auth: &AuthUser,
