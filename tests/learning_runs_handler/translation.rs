@@ -117,10 +117,15 @@ async fn published_entry_with_gloss(
                 "content":{"version":2,"text":english,"annotations":[]},
                 "translations":[
                     {"id":Uuid::now_v7(),"locale":"zh-Hans","style":"balanced_fluency","content":{"version":2,"text":chinese,"annotations":[]}},
-                    {"id":Uuid::now_v7(),"locale":"zh-Hans","style":"word_for_word","content":{"version":2,"text":"把画放在桌面正中央。","annotations":[]}}
+                    {"id":Uuid::now_v7(),"locale":"zh-Hans","style":"word_for_word","content":{"version":2,"text":"把画放在墙面正中央（centre）。","annotations":[]}}
                 ]
             }
             });
+            if english == "Centre the logo on the page." {
+                let translations = change["variant"]["translations"].as_array_mut().unwrap();
+                translations[1]["content"]["text"] = json!("居中放置页面上的标志。");
+                translations.push(json!({"id":Uuid::now_v7(),"locale":"zh-Hans","style":"adapted_creation","content":{"version":2,"text":"让标志在页面上居中。","annotations":[]}}));
+            }
             if english.starts_with("Centre ") {
                 let form = &editor["pos"][0]["forms"][0];
                 change["variant"]["associations"] = json!([{
@@ -797,10 +802,14 @@ async fn translation_keeps_meaning_credit_through_rewrite_and_reopens_without_an
         review["id"].as_str().unwrap()
     );
     let next = ok(&state, &auth, "GET", &review_questions, Value::Null).await;
+    let hints = &next["items"][0]["translation"]["clues"];
     assert_eq!(
-        next["items"][0]["translation"]["clues"][0]["text"],
-        "把标志放在页面正中央。"
+        hints,
+        &json!([{"style":"word_for_word", "text":"居中放置页面上的标志。"}])
     );
+    assert!(!next.to_string().contains("Centre the logo"));
+    let reopened = ok(&state, &auth, "GET", &review_questions, Value::Null).await;
+    assert_eq!(&reopened["items"][0]["translation"]["clues"], hints);
     let next_route = format!(
         "{review_questions}/{}/translation",
         next["items"][0]["id"].as_str().unwrap()

@@ -387,7 +387,18 @@ pub struct LearningOption {
 
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+pub struct LearningUsage {
+    pub text: String,
+    pub highlight_start: usize,
+    pub highlight_end: usize,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct LearningMeaningChoice {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub usage: Option<LearningUsage>,
     pub spelling: String,
     pub options: Vec<LearningMeaningOption>,
 }
@@ -395,6 +406,9 @@ pub struct LearningMeaningChoice {
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LearningMeaningOption {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub pos_label: Option<String>,
     pub option_id: String,
     pub definition: String,
 }

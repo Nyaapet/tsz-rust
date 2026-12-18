@@ -201,6 +201,15 @@ async fn publish_form_recording(pool: &PgPool, f: &mut Fixture) -> (Uuid, Uuid) 
     let mut current = command(&f.state, actor, "GET", &path, Value::Null).await;
     current["draft"]["form_editor"]["contents"][0]["regional_variants"]["uk"]["pronunciations"]
         [0]["audio_assets"] = json!([metadata]);
+    let grammar = Uuid::now_v7();
+    current["draft"]["grammar_structures"] = json!([{"id":grammar,"part_of_speech":"noun","sub_pos":current["draft"]["senses"][0]["sub_pos"],"variants":[{"id":Uuid::now_v7(),"locale":"en","content":{"version":2,"text":"an apple","annotations":[]}}]}]);
+    for d in current["draft"]["senses"][0]["definitions"]
+        .as_array_mut()
+        .unwrap()
+    {
+        d.as_object_mut().unwrap().remove("grammar_unbound");
+        d["grammar_structure_id"] = json!(grammar);
+    }
     let sentence_id = Uuid::now_v7();
     current["draft"]["senses"][0]["sentence_ids"] = json!([sentence_id]);
     let saved = command(
@@ -237,7 +246,7 @@ async fn publish_form_recording(pool: &PgPool, f: &mut Fixture) -> (Uuid, Uuid) 
 #[sqlx::test]
 async fn choice_explanation_and_meaning_options_are_revealed_only_after_grading(pool: PgPool) {
     const LEGACY: &str = "choice-v1,mastery-v1,wordlist-spelling-v1,strict-choice-v1,practice-config-v1,handwriting-v1";
-    const REVERSE: &str = "choice-v1,mastery-v1,wordlist-spelling-v1,strict-choice-v1,practice-config-v1,handwriting-v1,choice-en-to-zh-v1";
+    const REVERSE: &str = "practice-display-v1,choice-v1,mastery-v1,wordlist-spelling-v1,strict-choice-v1,practice-config-v1,handwriting-v1,choice-en-to-zh-v1";
     let mut f = fixture(&pool).await;
     let (publication, asset) = publish_form_recording(&pool, &mut f).await;
     let legacy = call_with_capabilities(
@@ -309,7 +318,29 @@ async fn choice_explanation_and_meaning_options_are_revealed_only_after_grading(
     assert!(question["feedback"].is_null());
     assert!(question.get("options").is_none());
     assert_eq!(question["meaning_choice"]["spelling"], "apple");
+    let old = call_with_capabilities(
+        &f,
+        "GET",
+        &path,
+        Value::Null,
+        REVERSE.trim_start_matches("practice-display-v1,"),
+    )
+    .await;
+    assert!(
+        old.1["items"][0]["meaning_choice"]["options"][0]
+            .get("pos_label")
+            .is_none()
+    );
+    assert!(old.1["items"][0]["meaning_choice"].get("usage").is_none());
+    assert_eq!(question["meaning_choice"]["usage"]["text"], "an apple");
+    assert_eq!(question["meaning_choice"]["usage"]["highlight_start"], 3);
     let options = question["meaning_choice"]["options"].as_array().unwrap();
+    assert!(
+        options.iter().all(|o| o["pos_label"]
+            .as_str()
+            .is_some_and(|label| label.contains("名词"))),
+        "{options:?}"
+    );
     let mut labels: Vec<_> = options
         .iter()
         .map(|o| o["definition"].as_str().unwrap())
@@ -4280,7 +4311,7 @@ async fn publish_test_read_aloud_demo(pool: &PgPool, entry: Uuid) {
     .await;
 }
 
-const STRUCTURED_CAPS: &str = "choice-v1,choice-en-to-zh-v1,mastery-v1,wordlist-spelling-v1,strict-choice-v1,practice-config-v1,multi-select-v1,wordlist-meanings-v1,multiselect-diagnostics-v1";
+const STRUCTURED_CAPS: &str = "practice-display-v1,choice-v1,choice-en-to-zh-v1,mastery-v1,wordlist-spelling-v1,strict-choice-v1,practice-config-v1,multi-select-v1,wordlist-meanings-v1,multiselect-diagnostics-v1";
 
 async fn structured_request(f: &Fixture, method: &str, path: &str, body: Value) -> Value {
     let (status, value) = call_with_capabilities(f, method, path, body, STRUCTURED_CAPS).await;
@@ -4513,6 +4544,12 @@ async fn structured_selection_is_graded_once_and_changes_the_next_due_skill(pool
         assert_eq!(question["multi_select"]["text"], "cricket");
         assert!(question["feedback"].is_null());
         let options = question["multi_select"]["options"].as_array().unwrap();
+        assert!(
+            options.iter().all(|o| o["pos_label"]
+                .as_str()
+                .is_some_and(|label| label.contains("名词"))),
+            "{options:?}"
+        );
         assert_eq!(
             options
                 .iter()

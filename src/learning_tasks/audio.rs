@@ -9,7 +9,7 @@ use crate::{
     auth::extract::AuthUser,
     dictionary::{
         dto::DictionaryAudio,
-        service::{frozen_form_audio, own_audio, playable_audio},
+        service::{frozen_form_playback, own_audio, playable_audio},
     },
     error::{AppError, ErrorCode},
     lexicon::{dto::AdminWordV3, published::PublishedContentV3},
@@ -72,7 +72,18 @@ pub struct LearningAudioSelection {
 }
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+pub struct LearningReading {
+    pub style: crate::lexicon::dto::PronunciationStyle,
+    pub phonetic: String,
+    #[schema(required = true)]
+    pub audio: Option<LearningAudioSelection>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct LearningQuestionAudio {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub readings: Vec<LearningReading>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub phonetic: Option<String>,
@@ -92,8 +103,17 @@ pub async fn read(
     auth: AuthUser,
     ApiPath((id, question_id)): ApiPath<(Uuid, Uuid)>,
     ApiQuery(query): ApiQuery<LearningAudioQuery>,
+    headers: HeaderMap,
 ) -> Result<(HeaderMap, Json<LearningQuestionAudio>), AppError> {
-    let value = read_in(&state, &auth, id, question_id, query.accent).await?;
+    let value = read_in(
+        &state,
+        &auth,
+        id,
+        question_id,
+        query.accent,
+        super::presentation::capable(&headers),
+    )
+    .await?;
     let mut headers = HeaderMap::new();
     headers.insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
     Ok((headers, Json(value)))
@@ -105,6 +125,7 @@ async fn read_in(
     id: Uuid,
     question_id: Uuid,
     accent: LearningAudioAccent,
+    extended: bool,
 ) -> Result<LearningQuestionAudio, AppError> {
     let task_id = run_task(&state.pool, auth, id).await?;
     let lists = task_lists(&state.pool, auth, task_id).await?;
@@ -172,6 +193,7 @@ async fn read_in(
             .await
             .map_err(AppError::internal)?;
     let mut response = LearningQuestionAudio {
+        readings: Vec::new(),
         phonetic: None,
         policy_version: playback::POLICY.into(),
         occurrence: 1,
@@ -197,6 +219,8 @@ async fn read_in(
         if form_spelling && matching_profile {
             response.phonetic.clone_from(&snapshot.spelling_phonetic);
         }
+        let mut reading_ids = Vec::new();
+        let mut usage_playback = false;
         let mut audio = if let Some(multi) = &snapshot.multi_select {
             if matching_profile {
                 crate::dictionary::service::frozen_structure_audio(
@@ -221,11 +245,70 @@ async fn read_in(
                     (form_spelling && matching_profile && form_ids.len() == 1).then(|| form_ids[0])
                 });
             match target {
-                Some(form) => frozen_form_audio(&mut tx, entry, publication, form).await?,
+                Some(form) => {
+                    let playback = frozen_form_playback(&mut tx, entry, publication, form).await?;
+                    if extended && matching_profile && form_spelling {
+                        use crate::lexicon::dto::{Dialect, PronunciationStyle as Style};
+                        let side = match accent {
+                            LearningAudioAccent::Uk => Dialect::Uk,
+                            LearningAudioAccent::Us => Dialect::Us,
+                        };
+                        for style in [Style::Strong, Style::Weak] {
+                            let mut matches = playback.readings.iter().filter(|(_, d, s, _)| {
+                                (*d == side || *d == Dialect::Common) && *s == style
+                            });
+                            if let Some((id, _, _, ipa)) = matches.next()
+                                && matches.next().is_none()
+                            {
+                                reading_ids.push(*id);
+                                response.readings.push(LearningReading {
+                                    style,
+                                    phonetic: ipa.clone(),
+                                    audio: None,
+                                });
+                            }
+                        }
+                        if let Some(first) = response.readings.first() {
+                            response.phonetic = Some(first.phonetic.clone());
+                        }
+                    }
+                    let mut audio = playback.audio;
+                    if extended
+                        && matching_profile
+                        && meaning_choice
+                        && let Some(choice) = &snapshot.choice
+                        && let Some((structure, usage)) =
+                            super::presentation::audio_usage(&mut tx, &choice.content.target)
+                                .await?
+                    {
+                        let recorded = crate::dictionary::service::frozen_structure_audio(
+                            &mut tx,
+                            entry,
+                            publication,
+                            structure,
+                            &usage.text,
+                            accent.group(),
+                        )
+                        .await?;
+                        if !recorded.is_empty() {
+                            audio = recorded;
+                            usage_playback = true;
+                        }
+                    }
+                    audio
+                }
                 None => Vec::new(),
             }
         };
         audio.retain(|candidate| candidate.accent_group == accent.group());
+        if !reading_ids.is_empty() {
+            audio.sort_by_key(|a| {
+                reading_ids
+                    .iter()
+                    .position(|id| *id == a.target_id)
+                    .unwrap_or(usize::MAX)
+            });
+        }
         let has_phonetic = response.phonetic.is_some();
         let key: Option<String> = if let Some(chosen) = audio.first() {
             let key = sqlx::query_scalar("SELECT object_key FROM lexicon.audio_assets WHERE id=$1 AND reclamation_started_at IS NULL")
@@ -239,6 +322,16 @@ async fn read_in(
         } else {
             None
         };
+        let mut extra_keys = Vec::new();
+        for target in &reading_ids {
+            let Some(chosen) = audio.iter().find(|a| a.target_id == *target) else {
+                continue;
+            };
+            let object:Option<String>=sqlx::query_scalar("SELECT object_key FROM lexicon.audio_assets WHERE id=$1 AND reclamation_started_at IS NULL").bind(chosen.asset_id).fetch_optional(&mut *tx).await.map_err(AppError::internal)?;
+            if let Some(object) = object {
+                extra_keys.push((chosen, object));
+            }
+        }
         // Only audio-only spelling prompts must obtain a playable URL before recording the hint.
         // Sign other assets after committing so slow storage cannot block another answer.
         let signed = match &key {
@@ -261,6 +354,41 @@ async fn read_in(
         }
         learner(&mut tx, auth).await?;
         tx.commit().await.map_err(AppError::internal)?;
+        for (row, target) in response.readings.iter_mut().zip(&reading_ids) {
+            let Some((chosen, object)) = extra_keys.iter().find(|(c, _)| c.target_id == *target)
+            else {
+                continue;
+            };
+            let suffix = if row.style == crate::lexicon::dto::PronunciationStyle::Strong {
+                "strong"
+            } else {
+                "weak"
+            };
+            let kind = format!("{}-{suffix}", accent.as_str());
+            if let Ok((url, expires_at)) = task_link(
+                state,
+                object,
+                access.practice_run.as_deref(),
+                id,
+                question_id,
+                &kind,
+            )
+            .await
+            {
+                row.audio = Some(LearningAudioSelection {
+                    publication_id: publication,
+                    target_id: chosen.target_id,
+                    asset_id: chosen.asset_id,
+                    locale: chosen.locale.clone(),
+                    accent_group: accent,
+                    source_dialect: chosen.source_dialect,
+                    effective_rank: 1,
+                    candidate_count: audio.iter().filter(|a| a.target_id == *target).count() as i32,
+                    url,
+                    expires_at,
+                });
+            }
+        }
         if let Some((key, chosen)) = key.as_deref().zip(audio.first()) {
             let (url, expires_at) = match signed {
                 Some(value) => value,
@@ -279,7 +407,7 @@ async fn read_in(
                     Err(error) => return Err(error),
                 },
             };
-            response.policy_version = if snapshot.multi_select.is_some() {
+            response.policy_version = if snapshot.multi_select.is_some() || usage_playback {
                 "next_structure_v1"
             } else {
                 "next_form_primary_v1"
@@ -500,15 +628,29 @@ pub async fn practice_audio(
         tx.commit().await.map_err(AppError::internal)?;
         (q.question.asset_id, q.question.publication_id)
     } else {
-        let accent = match kind.as_str() {
+        use crate::lexicon::dto::PronunciationStyle as Style;
+        let (accent, style) = kind.split_once('-').unwrap_or((&kind, ""));
+        let accent = match accent {
             "uk" => LearningAudioAccent::Uk,
             "us" => LearningAudioAccent::Us,
             _ => return Err(unavailable()),
         };
-        let a = read_in(&state, &auth, id, question, accent)
-            .await?
-            .audio
-            .ok_or_else(unavailable)?;
+        let requested = match style {
+            "" => None,
+            "strong" => Some(Style::Strong),
+            "weak" => Some(Style::Weak),
+            _ => return Err(unavailable()),
+        };
+        let response = read_in(&state, &auth, id, question, accent, true).await?;
+        let a = match requested {
+            Some(style) => response
+                .readings
+                .into_iter()
+                .find(|r| r.style == style)
+                .and_then(|r| r.audio),
+            None => response.audio,
+        }
+        .ok_or_else(unavailable)?;
         (a.asset_id, a.publication_id)
     };
     let mut tx = begin(&state.pool, &auth, &lists).await?;

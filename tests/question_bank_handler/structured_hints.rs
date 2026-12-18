@@ -311,3 +311,72 @@ async fn withdrawn_multi_options_preserve_single_fallback_and_unaffected_targets
     .await;
     assert_eq!(run["state"], "active");
 }
+
+#[sqlx::test]
+async fn spelling_uses_only_the_frozen_accent_and_explicit_strong_weak_rows(pool: PgPool) {
+    let mut f = fixture(&pool).await;
+    let entry = wordlists_support::next::published_entry(&pool, "can", &["罐头"]).await;
+    fixture_list(&mut f, &[entry]).await;
+    wordlists_support::next::republish(&pool, entry, |draft| {
+        let editor = &mut draft["form_editor"];
+        let rows = &mut editor["contents"][0]["regional_variants"]["uk"]["pronunciations"];
+        let strong = Uuid::now_v7();
+        rows[0]["style"] = json!("weak");
+        rows[0]["dict_phonetic"] = json!("kən");
+        rows.as_array_mut()
+            .unwrap()
+            .push(json!({"id":strong,"style":"strong","dict_phonetic":"kæn","actual_pron":"kæn"}));
+        editor["pos"][0]["forms"][0]["regional_bindings"]["uk"]["pronunciations"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":Uuid::now_v7(),"content_slot_id":strong}));
+    })
+    .await;
+    let mut input = json!({"question_type":"form_spelling_zh_to_en","practice_mode":"mastery_v1",
+            "task_type":"longterm","wordlist_ids":[f.list],"daily_question_count":null,"schedule":null});
+    let preview = structured_request(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        input.clone(),
+    )
+    .await;
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    input["name"] = json!("强弱读");
+    input["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    let plan = structured_request(&f, "POST", "/api/v1/me/learning-plans", input).await;
+    let run = structured_request(
+        &f,
+        "POST",
+        &format!(
+            "/api/v1/me/learning-plans/{}/runs",
+            plan["task"]["id"].as_str().unwrap()
+        ),
+        learning_tasks_support::start_body(None),
+    )
+    .await;
+    let path = format!(
+        "/api/v1/me/learning-runs/{}/questions",
+        run["id"].as_str().unwrap()
+    );
+    let page = structured_request(&f, "GET", &path, Value::Null).await;
+    let id = page["items"][0]["id"].as_str().unwrap();
+    let endpoint = format!("{path}/{id}/audio?accent=");
+    let us = structured_request(&f, "GET", &format!("{endpoint}us"), Value::Null).await;
+    assert!(us.get("readings").is_none());
+    let uk = structured_request(&f, "GET", &format!("{endpoint}uk"), Value::Null).await;
+    assert_eq!(
+        uk["readings"],
+        json!([{"style":"strong","phonetic":"kæn","audio":null},{"style":"weak","phonetic":"kən","audio":null}])
+    );
+    let old = call_with_capabilities(
+        &f,
+        "GET",
+        &format!("{endpoint}uk"),
+        Value::Null,
+        STRUCTURED_CAPS.trim_start_matches("practice-display-v1,"),
+    )
+    .await;
+    assert_eq!(old.0, 200);
+    assert!(old.1.get("readings").is_none());
+}

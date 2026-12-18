@@ -947,17 +947,57 @@ pub(crate) async fn frozen_form_audio(
     publication: Uuid,
     form: Uuid,
 ) -> Result<Vec<DictionaryAudio>, AppError> {
+    Ok(frozen_form_playback(tx, entry, publication, form)
+        .await?
+        .audio)
+}
+
+#[derive(Default)]
+pub(crate) struct FrozenFormPlayback {
+    pub audio: Vec<DictionaryAudio>,
+    pub readings: Vec<(
+        Uuid,
+        Dialect,
+        crate::lexicon::dto::PronunciationStyle,
+        String,
+    )>,
+}
+
+pub(crate) async fn frozen_form_playback(
+    tx: &mut Transaction<'_, Postgres>,
+    entry: Uuid,
+    publication: Uuid,
+    form: Uuid,
+) -> Result<FrozenFormPlayback, AppError> {
     let Some((snapshot, assets)) = frozen_audio_source(tx, entry, publication).await? else {
-        return Ok(Vec::new());
+        return Ok(FrozenFormPlayback::default());
     };
     let Some(editor) = snapshot.draft.form_editor else {
-        return Ok(Vec::new());
+        return Ok(FrozenFormPlayback::default());
     };
     let mut forms = editor.resolve().map_err(|error| error.into_app_error())?;
     for pos in &mut forms.pos {
         pos.forms.retain(|candidate| candidate.id == form);
     }
-    publication_audio(tx, &forms, Vec::new(), assets, &mut None).await
+    let mut readings = Vec::new();
+    for form in forms.pos.iter().flat_map(|p| &p.forms) {
+        for variant in form.regional_variants.variants() {
+            for pron in variant.pronunciations {
+                if let Some(style) = pron.style
+                    && !pron.dict_phonetic.trim().is_empty()
+                {
+                    readings.push((
+                        pron.id,
+                        variant.dialect,
+                        style,
+                        pron.dict_phonetic.trim().to_owned(),
+                    ));
+                }
+            }
+        }
+    }
+    let audio = publication_audio(tx, &forms, Vec::new(), assets, &mut None).await?;
+    Ok(FrozenFormPlayback { audio, readings })
 }
 
 fn dialect(locale: &str) -> Dialect {

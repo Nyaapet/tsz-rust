@@ -141,32 +141,40 @@ pub async fn get_run(
 }
 #[utoipa::path(get,path="/api/v1/me/learning-runs/{id}/questions",tag="learning_tasks",security(("bearer_auth"=[])),params(("id"=Uuid,Path),LearningPageQuery),responses((status=200,description="本人学习事实",body=LearningQuestionPage),(status=400,description="参数无效"),(status=401,description="会话失效"),(status=403,description="需要已绑定手机的学生资格"),(status=404,description="资源不存在"),(status=409,description="版本、请求键、轮次或来源冲突"),(status=422,description="JSON不符合契约")))]
 pub async fn get_questions(
+    headers: axum::http::HeaderMap,
     State(state): State<AppState>,
     auth: AuthUser,
     ApiPath(id): ApiPath<Uuid>,
     ApiQuery(query): ApiQuery<LearningPageQuery>,
 ) -> Result<Json<LearningQuestionPage>, AppError> {
-    Ok(Json(
-        service::get_questions(&state.pool, &auth, id, query).await?,
-    ))
+    let mut page = service::get_questions(&state.pool, &auth, id, query).await?;
+    if !super::presentation::capable(&headers) {
+        for item in &mut page.items {
+            super::presentation::legacy(item);
+        }
+    }
+    Ok(Json(page))
 }
 #[utoipa::path(post,path="/api/v1/me/learning-runs/{id}/answers",tag="learning_tasks",security(("bearer_auth"=[])),params(("id"=Uuid,Path)),request_body=SubmitLearningAnswer,responses((status=200,description="本人学习事实",body=LearningAnswerReceipt),(status=400,description="参数无效"),(status=401,description="会话失效"),(status=403,description="需要已绑定手机的学生资格"),(status=404,description="资源不存在"),(status=409,description="版本、请求键、轮次或来源冲突"),(status=422,description="JSON不符合契约")))]
 pub async fn answer(
+    headers: axum::http::HeaderMap,
     State(state): State<AppState>,
     auth: AuthUser,
     ApiPath(id): ApiPath<Uuid>,
     ApiJson(input): ApiJson<SubmitLearningAnswer>,
 ) -> Result<Json<LearningAnswerReceipt>, AppError> {
-    Ok(Json(
-        service::answer(
-            &state.pool,
-            &auth,
-            id,
-            input,
-            state.invitation_reward_amount.is_some(),
-            state.learning_memory_enabled,
-            state.multiselect_review_enabled && state.vocabulary_agent.is_some(),
-        )
-        .await?,
-    ))
+    let mut receipt = service::answer(
+        &state.pool,
+        &auth,
+        id,
+        input,
+        state.invitation_reward_amount.is_some(),
+        state.learning_memory_enabled,
+        state.multiselect_review_enabled && state.vocabulary_agent.is_some(),
+    )
+    .await?;
+    if !super::presentation::capable(&headers) {
+        super::presentation::legacy(&mut receipt.question);
+    }
+    Ok(Json(receipt))
 }
