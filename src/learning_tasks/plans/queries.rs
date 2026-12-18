@@ -106,7 +106,10 @@ impl CycleView {
             );
         }
         Ok(Self {
-            mastery: plan_meta.generation_policy == mastery::MODE,
+            mastery: matches!(
+                plan_meta.generation_policy.as_str(),
+                mastery::MODE | crate::learning_tasks::skills::MODE
+            ),
             access,
             replacements,
         })
@@ -252,6 +255,33 @@ async fn plan_view(
             .iter()
             .filter(|unit| unit.available && ids.contains(&unit.id))
             .count() as i64;
+        let available = if m.generation_policy == super::super::skills::MODE {
+            let allowed = coverage
+                .iter()
+                .filter(|u| u.available)
+                .map(|u| u.id)
+                .collect::<Vec<_>>();
+            let remainder = current_run
+                .as_ref()
+                .filter(|r| r.state == LearningRunState::Invalidated)
+                .map(|r| (r.target_count as usize).saturating_sub(r.answered_count as usize));
+            let supply = super::super::skills::select_units(
+                tx,
+                c.id,
+                &allowed,
+                day,
+                remainder.unwrap_or(t.daily_question_count.unwrap_or(20) as usize),
+            )
+            .await?
+            .len();
+            if remainder.is_some_and(|n| supply != n) {
+                0
+            } else {
+                supply as i64
+            }
+        } else {
+            available
+        };
         let active = current_run
             .as_ref()
             .is_some_and(|r| r.state == LearningRunState::Active);
@@ -416,6 +446,11 @@ async fn plan_view(
             },
         )
     };
+    if m.generation_policy==super::super::skills::MODE && let Some(cycle)=&cycle
+       && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM learning_cycle_units u JOIN learning_skill_goals g ON g.unit_id=u.id WHERE u.cycle_id=$1 AND g.skill='single_choice' AND covered_answer_id IS NOT NULL AND practice_next_day IS NULL)")
+       .bind(cycle.id).fetch_one(&mut **tx).await.map_err(AppError::internal)?{
+        reasons.push("部分单选题缺少不同的选项组合，已暂停重复验证。题源更新后可重新确认来源。".into());
+    }
     let mastery = progress.map(|p| p.summary);
     let can_next = m.generation_policy != super::super::adaptive::MODE
         && mastery.is_none()
@@ -487,6 +522,7 @@ async fn plan_view(
 pub struct PlanFilter {
     pub unsupported_types: Vec<&'static str>,
     pub include_adaptive: bool,
+    pub include_skills: bool,
     pub include_mastery: bool,
     pub include_configured: bool,
     pub include_follow_along: bool,
@@ -509,7 +545,7 @@ async fn page_rows(
             AND question_type <> ALL($3::text[]) AND ($4 OR generation_policy<>'mastery_v1')
             AND ($5 OR choice_policy IS DISTINCT FROM 'mixed_tiered_v1')
             AND ($6 OR follow_along_mode IS NULL) AND ($7 OR translation_mode IS NULL)
-            AND ($8 OR direct_practice_key IS NULL) AND ($11 OR generation_policy<>'adaptive_v1')
+            AND ($8 OR direct_practice_key IS NULL) AND ($11 OR generation_policy<>'adaptive_v1') AND ($12 OR generation_policy<>'skill_v1')
          ORDER BY created_at DESC,id DESC LIMIT $9 OFFSET $10",
     )
     .bind(auth.subject)
@@ -523,6 +559,7 @@ async fn page_rows(
     .bind(i64::from(s))
     .bind(i64::from(p - 1) * i64::from(s))
     .bind(filter.include_adaptive)
+    .bind(filter.include_skills)
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::internal)
@@ -578,7 +615,7 @@ pub async fn list(
         "SELECT count(*) FROM learning_tasks
          WHERE user_id=$1 AND state=$2 AND private_practice.readable(user_id,wordlist_ids)
             AND direct_practice_key IS NULL
-            AND question_type <> ALL($3::text[]) AND ($4 OR generation_policy<>'mastery_v1')
+            AND ($8 OR generation_policy<>'skill_v1') AND question_type <> ALL($3::text[]) AND ($4 OR generation_policy<>'mastery_v1')
             AND ($5 OR choice_policy IS DISTINCT FROM 'mixed_tiered_v1')
             AND ($6 OR follow_along_mode IS NULL) AND ($7 OR translation_mode IS NULL)",
     )
@@ -589,6 +626,7 @@ pub async fn list(
     .bind(filter.include_configured)
     .bind(filter.include_follow_along)
     .bind(filter.include_translation)
+    .bind(filter.include_skills)
     .fetch_one(&mut *tx)
     .await
     .map_err(AppError::internal)?;

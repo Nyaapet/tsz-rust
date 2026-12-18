@@ -62,6 +62,10 @@ async fn receipt_view(
         run: run_view(&mut tx, &row, &qs, &access).await?,
         question: question_view(q, Some(a), &access, &row.question_type)?,
     };
+    if row.practice_mode.as_deref() == Some(super::super::skills::MODE) {
+        super::super::skills::groups(&mut tx, run_id, std::slice::from_mut(&mut result.question))
+            .await?;
+    }
     crate::learning_tasks::presentation::populate(
         &mut tx,
         std::iter::once(q),
@@ -335,12 +339,16 @@ pub(in crate::learning_tasks) async fn record(
     use crate::learning_tasks::adaptive;
     let adaptive_run = row.practice_mode.as_deref() == Some(adaptive::MODE);
     let mut target_count = Some(row.target_count);
-    if adaptive_run {
+    let skill_run = row.practice_mode.as_deref() == Some(super::super::skills::MODE);
+    if skill_run {
+        plans::cover(tx, q.cycle_unit_id, answer_id).await?;
+        super::super::skills::record(tx, q, answer_id, correct, at).await?;
+    } else if adaptive_run {
         target_count = adaptive::record(tx, &context, answer_id, &practice, correct).await?;
     } else {
         plans::cover(tx, q.cycle_unit_id, answer_id).await?;
     }
-    if !adaptive_run && row.practice_mode.is_some() {
+    if !adaptive_run && !skill_run && row.practice_mode.is_some() {
         match practice {
             PracticeEvidence::TranslationIndependent => mastery::record(tx, q, true, true).await?,
             PracticeEvidence::TranslationMistake => mastery::record(tx, q, false, true).await?,
@@ -436,6 +444,19 @@ pub(in crate::learning_tasks) async fn record(
         && grading_version == GRADING_VERSION
         && q.practice_kind != "retry"
         && !q.spelling_hint_seen
+        && (!skill_run
+            || sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(
+               SELECT FROM learning_tasks t JOIN learning_runs r ON r.task_id=t.id
+               JOIN learning_questions q ON q.run_id=r.id
+               JOIN learning_skill_slots s ON s.question_id=q.id
+               WHERE q.id=$1 AND t.direct_practice_key IS NULL AND NOT s.exposed
+               AND q.answer_snapshot->>'form_spelling'='true')",
+            )
+            .bind(q.id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(AppError::internal)?)
     {
         crate::learning_memory::record_answer(tx, auth.subject, row, q, answer_id, &final_access)
             .await?;

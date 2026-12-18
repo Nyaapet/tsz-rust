@@ -871,6 +871,9 @@ pub fn question_view(
         && multi_select.is_none())
     .then_some(true);
     Ok(LearningQuestion {
+        group_index: None,
+        group_size: None,
+        skill_kind: None,
         feedback_pending: pending.then_some(true),
         adaptive_result: q.adaptive_result.clone(),
         follow_along,
@@ -967,6 +970,7 @@ pub async fn run_view(
     }
     let translation_summary = (translations.question_count > 0).then_some(translations);
     Ok(LearningRun {
+        skill_progress: super::skills::progress(tx, row).await?,
         adaptive: super::adaptive::progress(tx, row).await?,
         translation_summary,
         practice_mode: row.practice_mode.clone(),

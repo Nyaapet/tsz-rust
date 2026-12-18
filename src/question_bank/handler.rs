@@ -62,6 +62,9 @@ pub async fn capabilities(
         }),
         practice_modes: crate::learning_tasks::mastery::capable(&headers).then(|| {
             let mut modes = vec![crate::learning_tasks::mastery::MODE.into()];
+            if state.learning_skills_enabled && crate::learning_tasks::skills::capable(&headers) {
+                modes.push(crate::learning_tasks::skills::MODE.into());
+            }
             if crate::learning_tasks::adaptive::capable(&headers) {
                 modes.push(crate::learning_tasks::adaptive::MODE.into());
             }

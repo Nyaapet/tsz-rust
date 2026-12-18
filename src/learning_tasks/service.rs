@@ -717,6 +717,9 @@ pub async fn get_questions(
         .map(|q| question_view(q, ans.get(&q.id), &access, &row.question_type))
         .collect::<Result<Vec<_>, _>>()?;
     super::presentation::populate(&mut tx, page, &mut items).await?;
+    if row.practice_mode.as_deref() == Some(super::skills::MODE) {
+        super::skills::groups(&mut tx, id, &mut items).await?;
+    }
     learner(&mut tx, auth).await?;
     tx.commit().await.map_err(AppError::internal)?;
     Ok(LearningQuestionPage {

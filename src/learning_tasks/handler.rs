@@ -34,6 +34,14 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/me/learning-runs/{id}/answers", post(answer))
         .route(
+            "/api/v1/me/learning-runs/{id}/remedies/next",
+            post(super::skills::remedies::next),
+        )
+        .route(
+            "/api/v1/me/learning-runs/{id}/remedies/{remedy_id}/answers",
+            post(super::skills::remedies::submit),
+        )
+        .route(
             "/api/v1/me/learning-runs/{id}/questions/{question_id}/choice-explanation",
             get(super::choice_explanation::read),
         )

@@ -213,7 +213,9 @@ pub async fn capability_guard(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.split(',').any(|cap| cap.trim() == "wordlist-meanings-v1"));
     let adaptive = crate::learning_tasks::adaptive::capable(request.headers());
-    if adaptive
+    let skills = crate::learning_tasks::skills::capable(request.headers());
+    if skills
+        && adaptive
         && structured
         && list_meanings
         && mastery_capable
@@ -240,6 +242,22 @@ pub async fn capability_guard(
     let creates_cycle = path.contains("/cycles");
     let (mut request_parts, body) = request.into_parts();
     let auth = AuthUser::from_request_parts(&mut request_parts, &state).await?;
+    if !skills {
+        let sql = if is_run {
+            "SELECT EXISTS(SELECT FROM learning_runs WHERE id=$1 AND user_id=$2 AND practice_mode='skill_v1')"
+        } else {
+            "SELECT EXISTS(SELECT FROM learning_tasks WHERE id=$1 AND user_id=$2 AND generation_policy='skill_v1')"
+        };
+        if sqlx::query_scalar::<_, bool>(sql)
+            .bind(id)
+            .bind(auth.subject)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(AppError::internal)?
+        {
+            return Err(super::conflict("请更新客户端后打开考点练习"));
+        }
+    }
     if is_run && !list_meanings && sqlx::query_scalar::<_,bool>(
         "SELECT EXISTS(SELECT FROM learning_questions q JOIN learning_runs r ON q.run_id=r.id
           WHERE r.id=$1 AND r.user_id=$2 AND q.answer_snapshot#>>'{multi_select,list_scoped}'='true')")

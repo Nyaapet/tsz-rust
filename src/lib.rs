@@ -363,6 +363,7 @@ pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> a
         invitation_reward_amount,
         login_reward_enabled: config.login_reward_enabled,
         learning_memory_enabled: config.learning_memory_enabled,
+        learning_skills_enabled: config.learning_skills_enabled,
         handwriting: services.handwriting,
         object_storage: services.storage,
         test_resources: config.test_resources.map(Arc::new),

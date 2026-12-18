@@ -4,6 +4,7 @@ use sqlx::PgPool;
 use tsz_rust::{auth::extract::AuthUser, state::AppState};
 use uuid::Uuid;
 mod regressions;
+mod skills;
 #[sqlx::test]
 async fn mixed_custom_questions_are_included_in_platform_archive_impact(pool: PgPool) {
     use crate::wordlists_support::{admin, admin_call};

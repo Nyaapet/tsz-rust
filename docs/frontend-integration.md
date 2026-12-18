@@ -608,3 +608,12 @@ Rust 重建当前上下文后调用 Agent 的 `POST /v2/lexicon/example-assistan
 ### C 端词典联想
 
 已登录用户可用 `GET /api/v1/dictionary/suggest?q=…` 查询 2–100 字符的英文前缀。返回 `items`，最多 6 条，每项含 `entry_id`、`term`、`pos`、`gloss`、`correction`。只读当前已发布数据，选择后仍须按词面重新查询。旧服务缺少接口时 Web 保留本地历史和提交查词。跨仓记录见 tsz 的 `docs/features/dictionary-autocomplete/README.md`。
+
+## 个人考点练习 skill_v1
+
+个人词表直练、每日与长期任务支持单选、原形拼写及其组合。发布前需迁移 `20261218233100_skill_practice`。`LEARNING_SKILLS_ENABLED` 默认关闭，开启后客户端将 `skill-practice-v1` 加入原学习能力头，在 `GET /api/v1/me/learning-capabilities` 的 `practice_modes` 包含 `skill_v1` 时才允许新建。关闭开关保留存量练习访问。旧客户端读取旧任务，禁止重新解释已发题。
+
+- 创建和预览传 `practice_mode=skill_v1` 以及 `skill_config`。`entry` 为 `plan` 或单份长期直练 `wordlist`，`question_types` 取 `single_choice`、`spelling` 的非空不重复子集。省略旧题型开关。沿用预览指纹、幂等键、权限校验和题面快照。
+- 主练完成后按需请求 `POST /api/v1/me/learning-runs/{id}/remedies/next`，以幂等键领取或恢复。`ready` 返回题面，`cooldown` 可以稍后重试，`finished` 表示当前无需补练。通过 `POST /api/v1/me/learning-runs/{id}/remedies/{remedy_id}/answers` 提交。已答请求回放为 `answered`。补练不改主练总量、首答、奖励和打卡。
+- 词表学习数据按能力头返回单项 `skill_status`。同一考点的辨义与主动拼写分别确认。材料频率无法跨词比较时保留中性排序。私有练习仍需原授权。已有新模式数据时数据库拒绝有损回退。
+- 前端主记录位于 `tsz/docs/features/practice-by-skill/plan.md`，当前只涉及阶段 0 至 5。旧模式及班级协议继续沿用原有规则。

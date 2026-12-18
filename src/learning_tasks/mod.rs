@@ -9,6 +9,7 @@ mod rewards;
 pub mod service;
 
 pub mod plans;
+pub(crate) mod skills;
 
 pub(crate) mod adaptive;
 pub(crate) mod mastery;

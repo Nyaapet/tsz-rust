@@ -3,6 +3,10 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 
 // Custom item identity is scoped to its wordlist; platform units use entry/POS/sense.
+// Older cycles have no suffix. One skill cycle may contain both a choice and a spelling for the same sense.
+fn skill_suffix(key: &str) -> Option<&str> {
+    key.rsplit_once('#').map(|(_, kind)| kind)
+}
 type Identity = (
     Option<Uuid>,
     Option<Uuid>,
@@ -76,7 +80,8 @@ pub(super) async fn preview_in(
     input: &PreviewLearningCycle,
     prepare_multiselect_review: bool,
 ) -> Result<(LearningCyclePreview, Vec<Candidate>, CycleRow), AppError> {
-    if m.generation_policy != super::super::mastery::MODE {
+    let skill = m.generation_policy == skills::MODE;
+    if !skill && m.generation_policy != super::super::mastery::MODE {
         return Err(conflict("此任务不支持保留掌握进度的来源更新"));
     }
     let c = latest(tx, t.id).await?;
@@ -93,7 +98,10 @@ pub(super) async fn preview_in(
     }
     let rows = units(tx, c.id).await?;
     let old = summarize(tx, auth, t, &c, &rows, None).await?;
-    let by_identity: HashMap<_, _> = rows.iter().map(|u| (identity(&u.question), u)).collect();
+    let by_identity: HashMap<_, _> = rows
+        .iter()
+        .map(|u| ((identity(&u.question), skill_suffix(&u.unit_key)), u))
+        .collect();
     let mut entries: Vec<_> = rows.iter().filter_map(|u| u.question.entry_id).collect();
     entries.sort();
     entries.dedup();
@@ -105,7 +113,39 @@ pub(super) async fn preview_in(
         prepare_multiselect_review,
         ..m.extra_questions()
     };
-    let pool = if extra.follow_along.is_some() || extra.translation.is_some() {
+    let pool = if skill {
+        let mut kinds = Vec::new();
+        if t.question_type.as_deref() == Some(crate::question_bank::learning::CHOICE_EN_TO_ZH) {
+            kinds.push(skills::SkillKind::SingleChoice);
+        }
+        if !crate::question_bank::learning::is_strict(m.choice_policy.as_deref()) {
+            kinds.push(skills::SkillKind::Spelling);
+        }
+        let request = PreviewLearningPlan {
+            skill_config: Some(skills::SkillConfig {
+                entry: skills::SkillEntry::Plan,
+                question_types: kinds,
+            }),
+            task_type: t.task_type,
+            wordlist_ids: t.wordlist_ids.clone(),
+            daily_question_count: t.daily_question_count,
+            schedule: schedule(m),
+            weak_from_run_id: None,
+            reuse_active: false,
+            follow_along_mode: None,
+            translation_mode: None,
+            choice_policy: None,
+            practice_mode: Some(skills::MODE.into()),
+            question_type: None,
+        };
+        let (fresh, _, current, _) = skills::prepare(tx, auth, &request).await?;
+        if current.cefr_level != settings.cefr_level
+            || current.english_variant != settings.english_variant
+        {
+            return Err(conflict("学习等级或口音已变化，请按新设置创建任务"));
+        }
+        fresh
+    } else if extra.follow_along.is_some() || extra.translation.is_some() {
         mixed_questions::refresh_pool(
             tx,
             &access,
@@ -132,11 +172,22 @@ pub(super) async fn preview_in(
     let candidates: Vec<_> = pool
         .candidates
         .into_iter()
-        .filter(|candidate| by_identity.contains_key(&candidate_identity(candidate)))
+        .filter(|candidate| {
+            by_identity.contains_key(&(
+                candidate_identity(candidate),
+                skill_suffix(&candidate.unit_key),
+            ))
+        })
         .collect();
     let mut changed = 0;
     for candidate in &candidates {
-        if !same_content(by_identity[&candidate_identity(candidate)], candidate)? {
+        if !same_content(
+            by_identity[&(
+                candidate_identity(candidate),
+                skill_suffix(&candidate.unit_key),
+            )],
+            candidate,
+        )? {
             changed += 1;
         }
     }
@@ -167,6 +218,7 @@ pub(super) async fn preview_in(
                 unavailable_count: rows.len() as i64 - count,
             }),
             preview: LearningPlanPreview {
+                skill_preview: None,
                 previous_practice: None,
                 adaptive: None,
                 practice_readiness: None,
@@ -213,12 +265,23 @@ pub(super) async fn apply(
     candidates: &[Candidate],
 ) -> Result<Vec<Uuid>, AppError> {
     let rows = units(tx, c.id).await?;
-    let by_identity: HashMap<_, _> = rows.iter().map(|u| (identity(&u.question), u)).collect();
+    let by_identity: HashMap<_, _> = rows
+        .iter()
+        .map(|u| ((identity(&u.question), skill_suffix(&u.unit_key)), u))
+        .collect();
     let day = business_window(now(tx).await?).0;
     let mut refreshed = Vec::new();
     for candidate in candidates {
-        let unit = by_identity[&candidate_identity(candidate)];
+        let unit = by_identity[&(
+            candidate_identity(candidate),
+            skill_suffix(&candidate.unit_key),
+        )];
         let keep = same_content(unit, candidate)?;
+        if !keep && skill_suffix(&unit.unit_key).is_some() {
+            sqlx::query("UPDATE learning_skill_goals SET failed=false,material_history='{}',waiting_batches=0 WHERE unit_id=$1")
+                .bind(unit.question.id).execute(&mut **tx).await.map_err(AppError::internal)?;
+        }
+
         let mut answer = candidate.answer.clone();
         if let Some(choice) = answer.choice.as_mut() {
             choice.deferred = true;
@@ -235,6 +298,10 @@ pub(super) async fn apply(
             .bind(&candidate.form_ids).bind(serde_json::to_value(&candidate.prompt).map_err(AppError::internal)?)
             .bind(serde_json::to_value(answer).map_err(AppError::internal)?).bind(hash(candidate)?)
             .bind(keep).bind(day).execute(&mut **tx).await.map_err(AppError::internal)?;
+        if skill_suffix(&unit.unit_key) == Some("single_choice") && keep {
+            sqlx::query("UPDATE learning_cycle_units SET practice_next_day=$2,practice_last_day=$2::date-1 WHERE id=$1 AND practice_next_day IS NULL AND covered_answer_id IS NOT NULL")
+                .bind(unit.question.id).bind(day).execute(&mut **tx).await.map_err(AppError::internal)?;
+        }
         refreshed.push(unit.question.id);
     }
     // Refreshed units use the new projection; keep old runs/answers on their original versions.
