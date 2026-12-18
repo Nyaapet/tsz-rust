@@ -292,19 +292,19 @@ async fn vary_choice(
         );
     }
     let pool = pool.as_mut().expect("initialized question bank");
-    let target = &choice.content.target;
-    // Other question types may precede the first choice. Draw from the
-    // current eligible publications when that choice is actually issued.
+    // Refresh even on retries: a preview distractor may have been withdrawn.
+    // If this is the only valid set, observe() marks repeated evidence as limited.
+    choice.content = pool
+        .content(tx, &choice.content.target, &settings.cefr_level, true, true)
+        .await?
+        .ok_or_else(unavailable)?;
+    choice
+        .supplemental_entries
+        .clone_from(&pool.supplemental_entries);
     if !track.attempts.iter().any(|a| a.kind == Kind::SingleChoice) {
-        choice.content = pool
-            .content(tx, target, &settings.cefr_level, true, true)
-            .await?
-            .ok_or_else(unavailable)?;
-        choice
-            .supplemental_entries
-            .clone_from(&pool.supplemental_entries);
         return Ok(());
     }
+    let target = &choice.content.target;
     for option in &choice.content.options {
         let id = option.candidate.source.entry_id;
         if id == target.source.entry_id {

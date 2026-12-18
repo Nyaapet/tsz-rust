@@ -5005,12 +5005,15 @@ async fn adaptive_wordlist_cross_checks_production_before_meaning_and_scopes_wea
 }
 
 const ADAPTIVE_CHOICE_CAPS: &str = "choice-v1,mastery-v1,wordlist-spelling-v1,strict-choice-v1,practice-config-v1,choice-en-to-zh-v1,adaptive-wordlist-v1";
-async fn adaptive_choice_fixture(pool: &PgPool) -> Fixture {
+async fn adaptive_choice_fixture(pool: &PgPool, spares: usize) -> Fixture {
     let f = fixture(pool).await;
     for (word, zh, gloss) in [
         ("peach", "桃子", "a fuzzy fruit"),
         ("plum", "李子", "a purple fruit"),
-    ] {
+    ]
+    .into_iter()
+    .take(spares)
+    {
         wordlists_support::next::published_entry(pool, word, &[zh]).await;
         let sense = json!([{"id":format!("{word}-fruit"),"glosses":[gloss],"hypernyms":[{"word":"fruit"}],"translations":[{"code":"zh","word":zh}]}]);
         sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator) SELECT id,$1,$1,'noun',$2,'owned-fixture' FROM dictionary.datasets WHERE status='active'").bind(word).bind(sense).execute(pool).await.unwrap();
@@ -5048,7 +5051,7 @@ async fn open_adaptive_choice(f: &Fixture, policy: &str) -> Value {
 
 #[sqlx::test]
 async fn adaptive_wordlist_uses_distinct_safe_distractors_for_recognition(pool: PgPool) {
-    let f = adaptive_choice_fixture(&pool).await;
+    let f = adaptive_choice_fixture(&pool, 2).await;
     let caps = ADAPTIVE_CHOICE_CAPS;
     let run = open_adaptive_choice(&f, "strict_tiered_v1").await;
     let route = format!("/api/v1/me/learning-runs/{}", run["id"].as_str().unwrap());
@@ -5154,7 +5157,7 @@ async fn retire_adaptive_distractor(pool: &PgPool, run: &Value) {
 
 #[sqlx::test]
 async fn adaptive_wordlist_restarts_after_issued_distractor_is_retired(pool: PgPool) {
-    let f = adaptive_choice_fixture(&pool).await;
+    let f = adaptive_choice_fixture(&pool, 2).await;
     let run = open_adaptive_choice(&f, "strict_tiered_v1").await;
     retire_adaptive_distractor(&pool, &run).await;
     let path = format!("/api/v1/me/learning-runs/{}", run["id"].as_str().unwrap());
@@ -5169,7 +5172,7 @@ async fn adaptive_wordlist_restarts_after_issued_distractor_is_retired(pool: PgP
 
 #[sqlx::test]
 async fn adaptive_wordlist_replaces_a_retired_distractor_before_it_is_asked(pool: PgPool) {
-    let f = adaptive_choice_fixture(&pool).await;
+    let f = adaptive_choice_fixture(&pool, 1).await;
     let run = open_adaptive_choice(&f, "mixed_tiered_v1").await;
     retire_adaptive_distractor(&pool, &run).await;
     let route = format!("/api/v1/me/learning-runs/{}", run["id"].as_str().unwrap());
@@ -5201,7 +5204,46 @@ async fn adaptive_wordlist_replaces_a_retired_distractor_before_it_is_asked(pool
         ADAPTIVE_CHOICE_CAPS,
     )
     .await;
-    assert!(page["items"][1]["meaning_choice"].is_object());
+    let second = &page["items"][1];
+    assert!(second["meaning_choice"].is_object());
+    let (status, receipt) = call_with_capabilities(
+        &f,
+        "POST",
+        &format!("{route}/answers"),
+        learning_tasks_support::answer_body(second, "不确定"),
+        ADAPTIVE_CHOICE_CAPS,
+    )
+    .await;
+    assert_eq!(status, 200, "{receipt}");
+    assert_eq!(receipt["run"]["state"], "active");
+    let (_, page) = call_with_capabilities(
+        &f,
+        "GET",
+        &format!("{route}/questions"),
+        Value::Null,
+        ADAPTIVE_CHOICE_CAPS,
+    )
+    .await;
+    let last = &page["items"][2];
+    let answer = last["meaning_choice"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|option| option["definition"] == "苹果")
+        .unwrap()["option_id"]
+        .as_str()
+        .unwrap();
+    let (status, done) = call_with_capabilities(
+        &f,
+        "POST",
+        &format!("{route}/answers"),
+        learning_tasks_support::answer_body(last, answer),
+        ADAPTIVE_CHOICE_CAPS,
+    )
+    .await;
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(done["run"]["state"], "completed");
+    assert_eq!(done["run"]["adaptive"]["insufficient"], 1);
 }
 
 #[sqlx::test]
