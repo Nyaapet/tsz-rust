@@ -5487,3 +5487,5 @@ async fn study_board_offers_next_structured_batch(pool: PgPool) {
     .await;
     assert_ne!(first["id"], second["id"]);
 }
+#[path = "question_bank_handler/skills.rs"]
+mod skills;

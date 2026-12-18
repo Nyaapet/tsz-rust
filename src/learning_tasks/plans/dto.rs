@@ -70,6 +70,9 @@ pub(in crate::learning_tasks) struct ExtraQuestions {
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewLearningPlan {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub skill_config: Option<crate::learning_tasks::skills::SkillConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub weak_from_run_id: Option<Uuid>,
@@ -100,6 +103,9 @@ pub struct PreviewLearningPlan {
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateLearningPlan {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub skill_config: Option<crate::learning_tasks::skills::SkillConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub weak_from_run_id: Option<Uuid>,
@@ -135,6 +141,7 @@ pub struct CreateLearningPlan {
 impl CreateLearningPlan {
     pub fn preview(&self) -> PreviewLearningPlan {
         PreviewLearningPlan {
+            skill_config: self.skill_config.clone(),
             weak_from_run_id: self.weak_from_run_id,
             reuse_active: self.reuse_active
                 && self.practice_mode.as_deref() != Some(super::super::adaptive::MODE)
@@ -234,6 +241,9 @@ pub struct PreviousPractice {
 #[derive(Clone, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LearningPlanPreview {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub skill_preview: Option<crate::learning_tasks::skills::SkillPreview>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub previous_practice: Option<PreviousPractice>,
@@ -469,6 +479,7 @@ pub struct LearningPlanRunPage {
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum LearningPlanMode {
+    SkillV1,
     LegacyV1,
     CoverageV1,
     MasteryV1,

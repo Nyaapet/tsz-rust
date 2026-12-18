@@ -1,0 +1,847 @@
+use super::*;
+use axum::{body::Body, http::Request};
+use http_body_util::BodyExt;
+use tower::ServiceExt;
+const LEGACY: &str = "choice-v1,mastery-v1,wordlist-spelling-v1,strict-choice-v1,practice-config-v1,handwriting-v1,choice-en-to-zh-v1,unified-spelling-v1,mixed-follow-along-v1,multi-select-v1,translation-v1,wordlist-meanings-v1,adaptive-wordlist-v1,practice-display-v1";
+const PLANS: &str = "/api/v1/me/learning-plans";
+async fn send(
+    state: &AppState,
+    auth: &AuthUser,
+    method: &str,
+    url: &str,
+    body: Value,
+    modern: bool,
+) -> (u16, Value) {
+    let token = state
+        .token_manager
+        .generate_with_version(auth.subject, "student", auth.security_version)
+        .unwrap();
+    let response = tsz_rust::router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(url)
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .header(
+                    "X-TSZ-Learning-Capabilities",
+                    if modern {
+                        format!("{LEGACY},skill-practice-v1")
+                    } else {
+                        LEGACY.into()
+                    },
+                )
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+async fn api(state: &AppState, auth: &AuthUser, method: &str, path: &str, body: Value) -> Value {
+    let (status, v) = send(state, auth, method, path, body, true).await;
+    assert_eq!(status, 200, "{method} {path}: {v}");
+    v
+}
+#[sqlx::test]
+async fn skill_legacy_modes_unchanged(pool: PgPool) {
+    let (s, a, _) = fixture(&pool, 1).await;
+    let path = "/api/v1/me/learning-capabilities";
+    let (_, old) = send(&s, &a, "GET", path, Value::Null, false).await;
+    assert_eq!(old["practice_modes"], json!(["mastery_v1", "adaptive_v1"]));
+}
+#[sqlx::test]
+async fn skill_preview_matches_started_batch(pool: PgPool) {
+    let (s, a, list) = fixture(&pool, 4).await;
+    let mut s = s;
+    s.learning_skills_enabled = true;
+    let mut body = preview_body(list, Some(20));
+    body["practice_mode"] = json!("skill_v1");
+    body["skill_config"] = json!({"entry":"plan","question_types":["spelling"]});
+    let preview = api(&s, &a, "POST", &format!("{PLANS}/preview"), body.clone()).await;
+    assert_eq!(preview["skill_preview"]["main_count"], 2, "{preview}");
+    assert_eq!(preview["skill_preview"]["goal_count"], 4);
+    body["name"] = json!("考点测试");
+    body["idempotency_key"] = json!(Uuid::now_v7());
+    body["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    let plan = api(&s, &a, "POST", PLANS, body).await;
+    let id = plan["task"]["id"].as_str().unwrap();
+    let day = api(
+        &s,
+        &a,
+        "GET",
+        &format!(
+            "/api/v1/me/check-ins/{}",
+            preview["business_day"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(day["day"]["total"], 2, "before starting");
+    let run = api(
+        &s,
+        &a,
+        "POST",
+        &format!("{PLANS}/{id}/runs"),
+        start_body(None),
+    )
+    .await;
+    assert_eq!(run["target_count"], 2);
+    let path = format!("/api/v1/me/learning-runs/{}", run["id"].as_str().unwrap());
+    assert_eq!(send(&s, &a, "GET", &path, Value::Null, false).await.0, 409);
+    let page = api(&s, &a, "GET", &format!("{path}/questions"), Value::Null).await;
+    for (i, q) in page["items"].as_array().unwrap().iter().enumerate() {
+        let answer = answer_body(q, if i == 0 { "wrong" } else { "apple" });
+        let receipt = api(&s, &a, "POST", &answer_path(&run), answer.clone()).await;
+        let again = api(&s, &a, "POST", &answer_path(&run), answer).await;
+        assert_eq!(receipt["answer_id"], again["answer_id"]);
+    }
+    let done = api(&s, &a, "GET", &path, Value::Null).await;
+    assert_eq!(done["state"], "completed");
+    assert_eq!(done["skill_progress"]["main_total"], 2);
+    assert_eq!(done["skill_progress"]["first_correct"], 1);
+    // Both clues point to apple. Its spelling was already shown after the error.
+    assert_eq!(done["skill_progress"]["independent_correct"], 0);
+    assert_eq!(done["skill_progress"]["remedy_count"], 1);
+}
+
+#[sqlx::test]
+async fn skill_remedy_does_not_change_first_answer(pool: PgPool) {
+    let pool = controlled_clock(&pool).await;
+    let (mut s, a, list) = fixture(&pool, 1).await;
+    s.learning_skills_enabled = true;
+    let mut b = preview_body(list, None);
+    b["practice_mode"] = json!("skill_v1");
+    b["skill_config"] = json!({"entry":"wordlist","question_types":["spelling"]});
+    let p = api(&s, &a, "POST", &format!("{PLANS}/preview"), b.clone()).await;
+    b["preview_fingerprint"] = p["preview_fingerprint"].clone();
+    b["name"] = json!("词表测试");
+    b["idempotency_key"] = json!(Uuid::now_v7());
+    let created = api(&s, &a, "POST", PLANS, b).await;
+    let plan = created["task"]["id"].as_str().unwrap();
+    let run = api(
+        &s,
+        &a,
+        "POST",
+        &format!("{PLANS}/{plan}/runs"),
+        start_body(None),
+    )
+    .await;
+    let url = format!("/api/v1/me/learning-runs/{}", run["id"].as_str().unwrap());
+    let page = api(&s, &a, "GET", &format!("{url}/questions"), Value::Null).await;
+    let q = &page["items"][0];
+    api(&s, &a, "POST", &answer_path(&run), answer_body(q, "wrong")).await;
+    let mut before = preview_body(list, None);
+    before["practice_mode"] = json!("skill_v1");
+    before["skill_config"] = json!({"entry":"wordlist","question_types":["spelling"]});
+    let reopen = api(&s, &a, "POST", &format!("{PLANS}/preview"), before).await;
+    assert_eq!(reopen["previous_practice"]["run_id"], run["id"]);
+    let next = format!("{url}/remedies/next");
+    let request = json!({"idempotency_key":Uuid::now_v7()});
+    let wait = api(&s, &a, "POST", &next, request.clone()).await;
+    assert_eq!(wait["status"], "cooldown");
+    sqlx::query("UPDATE plan_clock.instant SET at=at+interval '10 minutes'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let again = api(&s, &a, "POST", &next, request.clone()).await;
+    assert_eq!(again["status"], "ready");
+    assert_eq!(again, api(&s, &a, "POST", &next, request).await);
+    let submit = format!(
+        "{url}/remedies/{}/answers",
+        again["remedy_id"].as_str().unwrap()
+    );
+    let body = json!({"idempotency_key":Uuid::now_v7(),"answer":"apple"});
+    let result = api(&s, &a, "POST", &submit, body.clone()).await;
+    assert_eq!(result["is_correct"], true);
+    assert_eq!(result, api(&s, &a, "POST", &submit, body).await);
+    let done = api(&s, &a, "GET", &url, Value::Null).await;
+    assert_eq!(done["skill_progress"]["corrected_count"], 1);
+    assert_eq!(done["skill_progress"]["remedy_remaining"], 0);
+    assert_eq!(done["correct_count"], 0);
+    assert_eq!(done["target_count"], 1);
+}
+
+#[sqlx::test]
+async fn skill_daily_cross_day_after_wrong_and_concurrent_replay(pool: PgPool) {
+    let pool = controlled_clock(&pool).await;
+    let (mut s, a, list) = fixture(&pool, 1).await;
+    s.learning_skills_enabled = true;
+    let mut input = preview_body(list, Some(10));
+    input["practice_mode"] = json!("skill_v1");
+    input["skill_config"] = json!({"entry":"plan","question_types":["spelling"]});
+    let p = api(&s, &a, "POST", &format!("{PLANS}/preview"), input.clone()).await;
+    assert_eq!(p["skill_preview"]["main_count"], 1);
+    input["name"] = json!("跨日复习");
+    input["preview_fingerprint"] = p["preview_fingerprint"].clone();
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    let plan = api(&s, &a, "POST", PLANS, input).await;
+    let path = format!("{PLANS}/{}", plan["task"]["id"].as_str().unwrap());
+    for (day, days, spacing) in [(0, 0, 1), (1, 1, 1), (2, 2, 3)] {
+        if day > 0 {
+            sqlx::query("UPDATE plan_clock.instant SET at=at+interval '1 day'")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let current = api(&s, &a, "GET", &path, Value::Null).await;
+        assert_eq!(current["can_start"], true, "{current}");
+        let run = api(&s, &a, "POST", &format!("{path}/runs"), start_body(None)).await;
+        let qs = api(
+            &s,
+            &a,
+            "GET",
+            &format!(
+                "/api/v1/me/learning-runs/{}/questions",
+                run["id"].as_str().unwrap()
+            ),
+            Value::Null,
+        )
+        .await;
+        let request = answer_body(&qs["items"][0], if day == 0 { "bad" } else { "apple" });
+        let url = answer_path(&run);
+        let (first, replay) = tokio::join!(
+            api(&s, &a, "POST", &url, request.clone()),
+            api(&s, &a, "POST", &url, request)
+        );
+        assert_eq!(first["answer_id"], replay["answer_id"]);
+        let state:(i16,i32)=sqlx::query_as("SELECT practice_success_days,practice_next_day-practice_last_day FROM learning_cycle_units").fetch_one(&pool).await.unwrap();
+        assert_eq!(state, (days, spacing));
+        assert_eq!(first["run"]["target_count"], 1);
+        let done = api(&s, &a, "GET", &path, Value::Null).await;
+        assert_eq!(done["can_start"], false);
+    }
+    let counts:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM learning_completions),(SELECT count(*) FROM learning_skill_evidence),(SELECT count(*) FROM learning_answers)").fetch_one(&pool).await.unwrap();
+    assert_eq!(counts, (3, 3, 3));
+}
+
+#[sqlx::test]
+#[ignore = "isolated preview and first-batch timing"]
+async fn skill_supply_baseline(pool: PgPool) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tracing_subscriber::prelude::*;
+    static SQL: AtomicUsize = AtomicUsize::new(0);
+    struct Counter;
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Counter {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if event.metadata().target() == "sqlx::query" {
+                SQL.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    // Only count SQL events for this isolated run. No statement or parameter logging.
+    let subscriber = tracing_subscriber::registry().with(Counter);
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let read = || SQL.swap(0, Ordering::Relaxed);
+
+    use std::time::Instant;
+    let (mut state, auth) = crate::account_deletion_support::setup_bound(&pool).await;
+    state.learning_skills_enabled = true;
+    sqlx::query(
+        "INSERT INTO student_profiles(user_id,cefr_level,english_variant) VALUES($1,'B1','AmE')",
+    )
+    .bind(auth.subject)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for n in [20, 200, 1000] {
+        let custom:Vec<_>=(0..n).map(|i|json!({"item_id":Uuid::now_v7(),"custom_word":{"word":format!("sample{}{}{}",(b'a'+(i/676)as u8)as char,(b'a'+((i/26)%26)as u8)as char,(b'a'+(i%26)as u8)as char),"definition":format!("样本{i:04}")},"private_note":""})).collect();
+        let added = api(
+            &state,
+            &auth,
+            "POST",
+            "/api/v1/me/wordlists",
+            json!({"idempotency_key":Uuid::now_v7(),"name":"基线","items":custom}),
+        )
+        .await;
+        let list: Uuid = serde_json::from_value(added["id"].clone()).unwrap();
+        for mode in ["mastery_v1", "adaptive_v1", "skill_v1"] {
+            let mut body = preview_body(list, None);
+            body["practice_mode"] = json!(mode);
+            if mode == "skill_v1" {
+                body["skill_config"] = json!({"entry":"wordlist","question_types":["spelling"]});
+            } else {
+                body["question_type"] = json!("form_spelling_zh_to_en");
+            }
+            read();
+            let time = Instant::now();
+            let p = api(
+                &state,
+                &auth,
+                "POST",
+                &format!("{PLANS}/preview"),
+                body.clone(),
+            )
+            .await;
+            let cold = time.elapsed().as_millis();
+            let qc = read();
+            let time = Instant::now();
+            let hot = api(
+                &state,
+                &auth,
+                "POST",
+                &format!("{PLANS}/preview"),
+                body.clone(),
+            )
+            .await;
+            let warm = time.elapsed().as_millis();
+            let qw = read();
+            assert_eq!(p["eligible_count"], hot["eligible_count"]);
+            body["preview_fingerprint"] = p["preview_fingerprint"].clone();
+            body["name"] = json!("基线");
+            body["idempotency_key"] = json!(Uuid::now_v7());
+            if mode == "adaptive_v1" {
+                body["reuse_active"] = json!(true);
+            }
+            let plan = api(&state, &auth, "POST", PLANS, body).await;
+            read();
+            let time = Instant::now();
+            let run = api(
+                &state,
+                &auth,
+                "POST",
+                &format!("{PLANS}/{}/runs", plan["task"]["id"].as_str().unwrap()),
+                start_body(None),
+            )
+            .await;
+            let _page = api(
+                &state,
+                &auth,
+                "GET",
+                &format!(
+                    "/api/v1/me/learning-runs/{}/questions",
+                    run["id"].as_str().unwrap()
+                ),
+                Value::Null,
+            )
+            .await;
+            println!(
+                "sample n={n} {mode} cold={cold} warm={warm} start={} main={} sql={qc}/{qw}/{}",
+                time.elapsed().as_millis(),
+                run["target_count"],
+                read()
+            );
+        }
+        read();
+        let time = Instant::now();
+        let (_, url) = crate::wordlists_support::classroom::assignment(
+            &state,
+            &auth,
+            &json!(list),
+            &["spelling"],
+        )
+        .await;
+        let elapsed = time.elapsed().as_millis();
+        let setup_queries = read();
+        let t = Instant::now();
+        let (status, _) = crate::wordlists_support::classroom::request(
+            &state,
+            &auth,
+            "GET",
+            &format!("{url}/next"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, 200);
+        println!(
+            "class n={n} setup_preview_publish={elapsed} next={} sql={setup_queries}/{}",
+            t.elapsed().as_millis(),
+            read()
+        );
+    }
+}
+
+#[sqlx::test]
+async fn skill_twenty_plus_four_preserves_budget_rewards_and_check_in(pool: PgPool) {
+    let pool = controlled_clock(&pool).await;
+    sqlx::query("UPDATE plan_clock.instant SET at=statement_timestamp()-interval '1 day'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../ops/enable-learning-rewards.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE plan_clock.instant SET at=statement_timestamp()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (mut s, a, list) = fixture(&pool, 1).await;
+    s.learning_skills_enabled = true;
+    let words = [
+        "bear", "book", "cake", "door", "egg", "fish", "gold", "hair", "ice", "jelly", "key",
+        "land", "moon", "nest", "oak", "pear", "queen", "rose", "star",
+    ];
+    for (i, word) in words.iter().enumerate() {
+        sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,custom_word,position) VALUES($1,gen_random_uuid(),$2,$3)")
+        .bind(list).bind(json!({"word":word,"definition":format!("样本{i:02}")})).bind((i+1)as i32).execute(&pool).await.unwrap();
+    }
+    let mut input = preview_body(list, Some(20));
+    input["practice_mode"] = json!("skill_v1");
+    input["skill_config"] = json!({"entry":"plan","question_types":["spelling"]});
+    let p = api(&s, &a, "POST", &format!("{PLANS}/preview"), input.clone()).await;
+    assert_eq!(p["skill_preview"]["main_count"], 20);
+    input["name"] = json!("首答与补练");
+    input["preview_fingerprint"] = p["preview_fingerprint"].clone();
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    let plan = api(&s, &a, "POST", PLANS, input).await;
+    let task = plan["task"]["id"].as_str().unwrap();
+    let run = api(
+        &s,
+        &a,
+        "POST",
+        &format!("{PLANS}/{task}/runs"),
+        start_body(None),
+    )
+    .await;
+    let path = format!("/api/v1/me/learning-runs/{}", run["id"].as_str().unwrap());
+    let page = api(
+        &s,
+        &a,
+        "GET",
+        &format!("{path}/questions?page_size=50"),
+        Value::Null,
+    )
+    .await;
+    let key = |q: &Value| -> &'static str {
+        q["prompt"]["definition"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("样本")
+            .map(|s| words[s.parse::<usize>().unwrap()])
+            .unwrap_or("apple")
+    };
+    for (index, q) in page["items"].as_array().unwrap().iter().enumerate() {
+        if index == 0 {
+            let hint = api(
+                &s,
+                &a,
+                "GET",
+                &format!(
+                    "{path}/questions/{}/audio?accent=uk",
+                    q["id"].as_str().unwrap()
+                ),
+                Value::Null,
+            )
+            .await;
+            assert!(hint["phonetic"].is_string());
+        }
+        let answer = if [2, 5, 9].contains(&index) {
+            "wrong"
+        } else {
+            key(q)
+        };
+        let r = api(&s, &a, "POST", &answer_path(&run), answer_body(q, answer)).await;
+        assert_eq!(r["run"]["target_count"], 20);
+    }
+    for _ in 0..4 {
+        let remedy = api(
+            &s,
+            &a,
+            "POST",
+            &format!("{path}/remedies/next"),
+            json!({"idempotency_key":Uuid::now_v7()}),
+        )
+        .await;
+        assert_eq!(remedy["status"], "ready");
+        let response = api(
+            &s,
+            &a,
+            "POST",
+            &format!(
+                "{path}/remedies/{}/answers",
+                remedy["remedy_id"].as_str().unwrap()
+            ),
+            json!({"idempotency_key":Uuid::now_v7(),"answer":key(&remedy["question"])}),
+        )
+        .await;
+        assert_eq!(response["is_correct"], true);
+    }
+    let done = api(&s, &a, "GET", &path, Value::Null).await;
+    let progress = &done["skill_progress"];
+    for (field, n) in [
+        ("main_total", 20),
+        ("graded_count", 20),
+        ("first_correct", 17),
+        ("independent_correct", 16),
+        ("corrected_count", 4),
+    ] {
+        assert_eq!(progress[field], n, "{progress}");
+    }
+    let day = api(
+        &s,
+        &a,
+        "GET",
+        &format!(
+            "/api/v1/me/check-ins/{}",
+            run["business_day"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(day["day"]["total"], 20, "{day}");
+    assert_eq!(day["day"]["answered"], 20);
+    let award = api(
+        &s,
+        &a,
+        "GET",
+        "/api/v1/me/coins/learning-rewards",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(award["qualifying_units"], 10, "{award}");
+    assert_eq!(award["status"], "awarded", "{award}");
+    let grants:(i64,i64)=sqlx::query_as("SELECT count(*),sum(awarded_amount)::bigint FROM learning_reward_settlements WHERE user_id=$1 AND status='awarded'").bind(a.subject).fetch_one(&pool).await.unwrap();
+    assert_eq!(grants, (1, 5));
+
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM learning_completions")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+#[sqlx::test]
+async fn skill_snapshot_is_private_and_limits_new_plans(pool: PgPool) {
+    let (mut state, auth, list) = fixture(&pool, 1).await;
+    let mut b = preview_body(list, Some(20));
+    b["practice_mode"] = json!("skill_v1");
+    b["skill_config"] = json!({"entry":"plan","question_types":["spelling"]});
+    let preview = format!("{PLANS}/preview");
+    assert_eq!(
+        send(&state, &auth, "POST", &preview, b.clone(), true)
+            .await
+            .0,
+        409
+    );
+    state.learning_skills_enabled = true;
+    assert_ne!(
+        send(&state, &auth, "POST", &preview, b.clone(), false)
+            .await
+            .0,
+        200
+    );
+    let p = api(&state, &auth, "POST", &preview, b.clone()).await;
+    let mut dup = b.clone();
+    dup["skill_config"]["question_types"] = json!(["spelling", "spelling"]);
+    assert_eq!(
+        send(&state, &auth, "POST", &preview, dup, true).await.0,
+        400
+    );
+    b["name"] = json!("新版本");
+    b["idempotency_key"] = json!(Uuid::now_v7());
+    b["preview_fingerprint"] = p["preview_fingerprint"].clone();
+    let task = api(&state, &auth, "POST", PLANS, b).await;
+    let id = task["task"]["id"].as_str().unwrap();
+    let (status, old) = send(&state, &auth, "GET", PLANS, Value::Null, false).await;
+    assert_eq!(status, 200);
+    assert_eq!(old["items"], json!([]));
+    let (_, old) = send(
+        &state,
+        &auth,
+        "GET",
+        &format!("{PLANS}/featured"),
+        Value::Null,
+        false,
+    )
+    .await;
+    assert_eq!(old["plan"], Value::Null);
+    state.learning_skills_enabled = false;
+    let run = api(
+        &state,
+        &auth,
+        "POST",
+        &format!("{PLANS}/{id}/runs"),
+        start_body(None),
+    )
+    .await;
+    let path = format!("/api/v1/me/learning-runs/{}", run["id"].as_str().unwrap());
+    let (_, stranger) = crate::account_deletion_support::setup_bound(&pool).await;
+    sqlx::query(
+        "INSERT INTO student_profiles(user_id,cefr_level,english_variant) VALUES($1,'A1','BrE')",
+    )
+    .bind(stranger.subject)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        send(&state, &stranger, "GET", &path, Value::Null, true)
+            .await
+            .0,
+        404
+    );
+    assert_eq!(
+        send(
+            &state,
+            &stranger,
+            "POST",
+            &format!("{path}/remedies/next"),
+            json!({"idempotency_key":Uuid::now_v7()}),
+            true
+        )
+        .await
+        .0,
+        404
+    );
+}
+
+#[sqlx::test]
+async fn skill_recovery_preserves_answered_part_of_daily_budget(pool: PgPool) {
+    let (mut s, a, list) = fixture(&pool, 1).await;
+    s.learning_skills_enabled = true;
+    for (i, word) in ["blue", "red", "green"].iter().enumerate() {
+        sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,custom_word,position) VALUES($1,gen_random_uuid(),$2,$3)")
+    .bind(list).bind(json!({"word":word,"definition":format!("色彩{i}")})).bind((i+1)as i32).execute(&pool).await.unwrap();
+    }
+    let mut input = preview_body(list, Some(2));
+    input["practice_mode"] = json!("skill_v1");
+    input["skill_config"] = json!({"entry":"plan","question_types":["spelling"]});
+    let p = api(&s, &a, "POST", &format!("{PLANS}/preview"), input.clone()).await;
+    input["name"] = json!("来源变化");
+    input["preview_fingerprint"] = p["preview_fingerprint"].clone();
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    let plan = api(&s, &a, "POST", PLANS, input).await;
+    let path = format!("{PLANS}/{}", plan["task"]["id"].as_str().unwrap());
+    let runs = format!("{path}/runs");
+    let run = api(&s, &a, "POST", &runs, start_body(None)).await;
+    let old = run["id"].as_str().unwrap();
+    let page = api(
+        &s,
+        &a,
+        "GET",
+        &format!("/api/v1/me/learning-runs/{old}/questions"),
+        Value::Null,
+    )
+    .await;
+    api(
+        &s,
+        &a,
+        "POST",
+        &answer_path(&run),
+        answer_body(&page["items"][0], "apple"),
+    )
+    .await;
+    let deleted=sqlx::query("DELETE FROM wordlist_items WHERE wordlist_id=$1 AND learning_membership_id=(SELECT source_membership_id FROM learning_questions WHERE id=$2)")
+    .bind(list).bind(page["items"][1]["id"].as_str().unwrap().parse::<Uuid>().unwrap()).execute(&pool).await.unwrap();
+    assert_eq!(deleted.rows_affected(), 1);
+    let updated = api(&s, &a, "GET", &path, Value::Null).await;
+    assert_eq!(updated["current_run"]["state"], "invalidated");
+    assert_eq!(updated["today_available_count"], 1);
+    let replacement = api(&s, &a, "POST", &runs, start_body(Some(old))).await;
+    assert_eq!(replacement["target_count"], 1);
+    let again = api(
+        &s,
+        &a,
+        "GET",
+        &format!("/api/v1/me/learning-runs/{old}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(again["answered_count"], 1);
+    assert_eq!(again["state"], "invalidated");
+}
+
+async fn frozen_daily(pool: &PgPool, spares: usize) -> (AppState, AuthUser, Uuid, Value, Value) {
+    let (mut state, auth, list) = fixture(pool, 1).await;
+    state.learning_skills_enabled = true;
+    for (i, w) in ["sky", "bird", "leaf"].iter().take(spares).enumerate() {
+        sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,custom_word,position) VALUES($1,gen_random_uuid(),$2,$3)").bind(list).bind(json!({"word":w,"definition":format!("样本{i}")})).bind(1+i as i32).execute(pool).await.unwrap();
+    }
+    let mut input = preview_body(list, Some(2));
+    input["practice_mode"] = json!("skill_v1");
+    input["skill_config"] = json!({"entry":"plan","question_types":["spelling"]});
+    let preview = api(
+        &state,
+        &auth,
+        "POST",
+        &format!("{PLANS}/preview"),
+        input.clone(),
+    )
+    .await;
+    input["name"] = json!("冻结题量");
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    input["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    let plan = api(&state, &auth, "POST", PLANS, input).await;
+    let run = api(
+        &state,
+        &auth,
+        "POST",
+        &format!("{PLANS}/{}/runs", plan["task"]["id"].as_str().unwrap()),
+        start_body(None),
+    )
+    .await;
+    let items = api(
+        &state,
+        &auth,
+        "GET",
+        &format!(
+            "/api/v1/me/learning-runs/{}/questions",
+            run["id"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await;
+    api(
+        &state,
+        &auth,
+        "POST",
+        &answer_path(&run),
+        answer_body(&items["items"][0], "apple"),
+    )
+    .await;
+    (state, auth, list, plan, run)
+}
+#[sqlx::test]
+async fn skill_refresh_never_restarts_daily_budget(pool: PgPool) {
+    let (s, a, _, plan, run) = frozen_daily(&pool, 3).await;
+    let path = format!("{PLANS}/{}", plan["task"]["id"].as_str().unwrap());
+    for _ in 0..2 {
+        reconfirm(&s, &a, &path).await;
+    }
+    let detail = api(&s, &a, "GET", &path, Value::Null).await;
+    assert_eq!(detail["today_available_count"], 1);
+    let mut input = start_body(run["id"].as_str());
+    input["expected_revision"] = detail["task"]["revision"].clone();
+    let remaining = api(&s, &a, "POST", &format!("{path}/runs"), input).await;
+    assert_eq!(remaining["target_count"], 1);
+    let d = api(
+        &s,
+        &a,
+        "GET",
+        &format!(
+            "/api/v1/me/check-ins/{}",
+            run["business_day"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(d["day"]["total"], 2);
+}
+#[sqlx::test]
+async fn skill_no_shortcut_to_check_in(pool: PgPool) {
+    let (s, a, list, _, run) = frozen_daily(&pool, 1).await;
+    sqlx::query("DELETE FROM wordlist_items WHERE wordlist_id=$1 AND position=1")
+        .bind(list)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE wordlists SET revision=revision+1 WHERE id=$1")
+        .bind(list)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let d = api(
+        &s,
+        &a,
+        "GET",
+        &format!(
+            "/api/v1/me/check-ins/{}",
+            run["business_day"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(d["day"]["total"], 2, "{d}");
+    assert_eq!(d["day"]["answered"], 1);
+    assert_ne!(d["day"]["status"], "completed");
+}
+
+#[sqlx::test]
+async fn skill_preview_offers_unfinished_old_wordlist_run(pool: PgPool) {
+    let (mut s, a, list) = fixture(&pool, 1).await;
+    let mut input = preview_body(list, None);
+    input["practice_mode"] = json!("adaptive_v1");
+    let p = api(&s, &a, "POST", &format!("{PLANS}/preview"), input.clone()).await;
+    input["preview_fingerprint"] = p["preview_fingerprint"].clone();
+    input["name"] = json!("旧版练习");
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    input["reuse_active"] = json!(true);
+    let plan = api(&s, &a, "POST", PLANS, input).await;
+    let run = api(
+        &s,
+        &a,
+        "POST",
+        &format!("{PLANS}/{}/runs", plan["task"]["id"].as_str().unwrap()),
+        start_body(None),
+    )
+    .await;
+    s.learning_skills_enabled = true;
+    let mut new = preview_body(list, None);
+    new["practice_mode"] = json!("skill_v1");
+    new["skill_config"] = json!({"entry":"wordlist","question_types":["spelling"]});
+    let fresh = api(&s, &a, "POST", &format!("{PLANS}/preview"), new).await;
+    assert_eq!(fresh["skill_preview"]["legacy_resume_run_id"], run["id"]);
+}
+
+async fn reconfirm(s: &AppState, a: &AuthUser, path: &str) {
+    let detail = api(s, a, "GET", path, Value::Null).await;
+    let mut input = json!({"after_cycle_id":detail["current_cycle"]["id"],"expected_revision":detail["task"]["revision"],"operation":"refresh_sources"});
+    let p = api(
+        s,
+        a,
+        "POST",
+        &format!("{path}/cycles/preview"),
+        input.clone(),
+    )
+    .await;
+    input["preview_fingerprint"] = p["preview"]["preview_fingerprint"].clone();
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    api(s, a, "POST", &format!("{path}/cycles"), input).await;
+}
+
+#[sqlx::test]
+async fn skill_direct_preview_matches_replacement_after_reconfirmation(pool: PgPool) {
+    let (mut s, a, list) = fixture(&pool, 1).await;
+    s.learning_skills_enabled = true;
+    for i in 0..24u8 {
+        sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,custom_word,position) VALUES($1,gen_random_uuid(),$2,$3)")
+   .bind(list).bind(json!({"word":format!("sample{}",char::from(b'a'+i)),"definition":format!("样本{i:02}")}))
+   .bind(i32::from(i)+1).execute(&pool).await.unwrap();
+    }
+    let mut input = preview_body(list, None);
+    input["practice_mode"] = json!("skill_v1");
+    input["skill_config"] = json!({"entry":"wordlist","question_types":["spelling"]});
+    let original = api(&s, &a, "POST", &format!("{PLANS}/preview"), input.clone()).await;
+    assert_eq!(original["skill_preview"]["main_count"], 20);
+    let mut b = input.clone();
+    b["preview_fingerprint"] = original["preview_fingerprint"].clone();
+    b["idempotency_key"] = json!(Uuid::now_v7());
+    b["name"] = json!("直练剩余");
+    let plan = api(&s, &a, "POST", PLANS, b).await;
+    let path = format!("{PLANS}/{}", plan["task"]["id"].as_str().unwrap());
+    let run = api(&s, &a, "POST", &format!("{path}/runs"), start_body(None)).await;
+    let qs = api(
+        &s,
+        &a,
+        "GET",
+        &format!(
+            "/api/v1/me/learning-runs/{}/questions",
+            run["id"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await;
+    for q in &qs["items"].as_array().unwrap()[..10] {
+        api(&s, &a, "POST", &answer_path(&run), answer_body(q, "wrong")).await;
+    }
+    reconfirm(&s, &a, &path).await;
+    let preview = api(&s, &a, "POST", &format!("{PLANS}/preview"), input).await;
+    let detail = api(&s, &a, "GET", &path, Value::Null).await;
+    let mut request = start_body(run["id"].as_str());
+    request["expected_revision"] = detail["task"]["revision"].clone();
+    let remaining = api(&s, &a, "POST", &format!("{path}/runs"), request).await;
+    assert_eq!(remaining["target_count"], 10);
+    assert_eq!(
+        preview["skill_preview"]["main_count"],
+        remaining["target_count"]
+    );
+    assert_eq!(detail["today_available_count"], remaining["target_count"]);
+}

@@ -146,7 +146,10 @@ async fn read_in(
     let snapshot: AnswerSnapshot =
         serde_json::from_value(q.answer_snapshot.clone()).map_err(AppError::internal)?;
     let structured = matches!(run.question_type.as_str(), MULTI_SELECT | FORM_SPELLING)
-        || run.practice_mode.as_deref() == Some(super::adaptive::MODE);
+        || matches!(
+            run.practice_mode.as_deref(),
+            Some(super::adaptive::MODE | super::skills::MODE)
+        );
     let form_spelling = structured
         && snapshot.form_spelling
         && snapshot.choice.is_none()

@@ -104,7 +104,7 @@ fn recognition(kind: Kind) -> bool {
     matches!(kind, Kind::SingleChoice | Kind::MultiSelect)
 }
 
-fn material(answer: &AnswerSnapshot) -> Result<Option<Vec<u8>>, AppError> {
+pub(super) fn material(answer: &AnswerSnapshot) -> Result<Option<Vec<u8>>, AppError> {
     if let Some(example) = &answer.translation {
         return hash_json(&example.sentence_id).map(Some);
     }
@@ -271,11 +271,11 @@ fn decide(kinds: &[Kind], attempts: &[Attempt]) -> (Option<Kind>, Option<ResultK
     finish(result)
 }
 
-async fn vary_choice(
+pub(super) async fn vary_choice(
     tx: &mut Tx<'_>,
     pool: &mut Option<crate::question_bank::algorithm::Pool>,
     settings: &LearningContext,
-    track: &Track,
+    history: &[Vec<u8>],
     answer: &mut AnswerSnapshot,
 ) -> Result<(), AppError> {
     let Some(choice) = answer.choice.as_mut() else {
@@ -301,7 +301,7 @@ async fn vary_choice(
     choice
         .supplemental_entries
         .clone_from(&pool.supplemental_entries);
-    if !track.attempts.iter().any(|a| a.kind == Kind::SingleChoice) {
+    if history.is_empty() {
         return Ok(());
     }
     let target = &choice.content.target;
@@ -321,11 +321,7 @@ async fn vary_choice(
                 .collect();
             definitions.sort();
             let digest = hash_json(&(&target.spelling, definitions))?;
-            if !track
-                .attempts
-                .iter()
-                .any(|a| a.material.as_ref() == Some(&digest))
-            {
+            if !history.contains(&digest) {
                 choice.content = fresh;
                 choice
                     .supplemental_entries
@@ -461,7 +457,13 @@ async fn append_round(tx: &mut Tx<'_>, context: &AnswerContext<'_>) -> Result<i3
     for (unit, Json(track)) in pending {
         let mut c = track.next_candidate()?;
         if !list_choices::is_list(&c.answer) {
-            vary_choice(tx, &mut redraw, &settings, &track, &mut c.answer).await?;
+            let history = track
+                .attempts
+                .iter()
+                .filter(|a| a.kind == Kind::SingleChoice)
+                .filter_map(|a| a.material.clone())
+                .collect::<Vec<_>>();
+            vary_choice(tx, &mut redraw, &settings, &history, &mut c.answer).await?;
             if let Some(choice) = &mut c.answer.choice {
                 learning::freeze_options(choice);
                 learning::shuffle_answer(&mut c.answer, None);

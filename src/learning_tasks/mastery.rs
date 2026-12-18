@@ -19,6 +19,9 @@ pub fn capable(headers: &axum::http::HeaderMap) -> bool {
         .is_some_and(|s| s.split(',').any(|s| s.trim() == "mastery-v1"))
 }
 pub fn require(headers: &axum::http::HeaderMap, mode: Option<&str>) -> Result<(), AppError> {
+    if mode == Some(super::skills::MODE) && super::skills::capable(headers) {
+        return Ok(());
+    }
     if mode == Some(super::adaptive::MODE) && super::adaptive::capable(headers) {
         return Ok(());
     }

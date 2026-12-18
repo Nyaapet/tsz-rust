@@ -33,6 +33,7 @@ pub enum StudySource {
 pub enum StudyUnit {
     Question,
     Meaning,
+    Skill,
     Word,
 }
 
@@ -162,6 +163,8 @@ impl Candidate {
                 i64::from(c.total_count),
                 if p.mode == "adaptive_v1" {
                     StudyUnit::Word
+                } else if p.mode == crate::learning_tasks::skills::MODE {
+                    StudyUnit::Skill
                 } else if p.mastery.is_some() {
                     StudyUnit::Meaning
                 } else {

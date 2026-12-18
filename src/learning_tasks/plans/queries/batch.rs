@@ -104,7 +104,12 @@ pub(super) async fn load(
     let mut runs: HashMap<_, _> = runs.into_iter().map(|r| (r.task_id, r)).collect();
     let mastery_cycles: Vec<_> = plans
         .iter()
-        .filter(|p| p.meta.generation_policy == mastery::MODE)
+        .filter(|p| {
+            matches!(
+                p.meta.generation_policy.as_str(),
+                mastery::MODE | crate::learning_tasks::skills::MODE
+            )
+        })
         .map(|p| cycles[&p.task.id].id)
         .collect();
     let mut progress: HashMap<_, _> = mastery::progress(&mut tx, &mastery_cycles, day)

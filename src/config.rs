@@ -118,6 +118,8 @@ pub struct Config {
     #[serde(default)]
     pub learning_memory_enabled: bool,
     #[serde(default)]
+    pub learning_skills_enabled: bool,
+    #[serde(default)]
     pub multiselect_review_enabled: bool,
     #[serde(default)]
     pub private_recommendations_enabled: bool,

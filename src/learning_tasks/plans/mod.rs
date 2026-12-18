@@ -15,6 +15,7 @@ mod source_refresh;
 mod spelling_resume;
 pub mod study;
 use super::adaptive;
+use super::skills;
 
 use super::{dto::*, question::*, repository::*, service, translation};
 use crate::{auth::extract::AuthUser, error::AppError, platform::hash_json as hash};
@@ -201,7 +202,11 @@ pub(crate) fn mixed_follow_along_capable(headers: &axum::http::HeaderMap) -> boo
         })
 }
 fn validate(input: &PreviewLearningPlan) -> Result<(), AppError> {
-    if input.weak_from_run_id.is_some() && input.practice_mode.as_deref() != Some(adaptive::MODE) {
+    skills::validate(input)?;
+    if input.weak_from_run_id.is_some()
+        && input.skill_config.is_none()
+        && input.practice_mode.as_deref() != Some(adaptive::MODE)
+    {
         return Err(invalid("仅词表直练支持再练薄弱词"));
     }
     if input.translation_mode == Some(TranslationMode::OnlyV1)
@@ -269,7 +274,7 @@ fn validate(input: &PreviewLearningPlan) -> Result<(), AppError> {
     if input
         .practice_mode
         .as_deref()
-        .is_some_and(|m| m != super::mastery::MODE && m != adaptive::MODE)
+        .is_some_and(|m| m != super::mastery::MODE && m != adaptive::MODE && m != skills::MODE)
     {
         return Err(invalid("练习模式无效"));
     }
@@ -395,7 +400,12 @@ async fn preview_in(
         follow_along: input.follow_along_mode,
         translation: input.translation_mode,
     };
-    let (pool, entry_count, settings) = if input.practice_mode.as_deref() == Some(adaptive::MODE) {
+    let mut skill_preview = None;
+    let (pool, entry_count, settings) = if input.skill_config.is_some() {
+        let (pool, count, ctx, preview) = skills::prepare(tx, auth, input).await?;
+        skill_preview = Some(preview);
+        (pool, count, ctx)
+    } else if input.practice_mode.as_deref() == Some(adaptive::MODE) {
         adaptive_pool::prepare(tx, auth, input, extra).await?
     } else {
         service::pool_for_plan(
@@ -417,7 +427,58 @@ async fn preview_in(
     .map_err(AppError::internal)?;
     let at = now(tx).await?;
     let day = business_window(at).0;
-    let count = pool.candidates.len() as i64;
+    let mut skill_resume = None;
+    let mut previous_practice = None;
+    if input.skill_config.as_ref().is_some_and(|c| c.direct())
+        && let Some(preview) = skill_preview.as_mut()
+    {
+        let key = hash(&(input, &settings, &pool.candidates))?;
+        skill_resume = skills::resume_preview(tx, auth.subject, &key, day, preview).await?;
+        let completed: Option<RunRow> = sqlx::query_as(
+            "SELECT r.* FROM learning_tasks t JOIN learning_runs r ON r.task_id=t.id
+             WHERE t.user_id=$1 AND t.direct_practice_key=$2 AND r.state='completed'
+             ORDER BY r.started_at DESC,r.id DESC LIMIT 1",
+        )
+        .bind(auth.subject)
+        .bind(key)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+        if let Some(run) = completed
+            && let Some(summary) = skills::progress(tx, &run).await?
+        {
+            previous_practice = Some(PreviousPractice {
+                run_id: run.id,
+                weak_count: summary.graded_count - summary.independent_correct,
+            });
+        }
+        if input.weak_from_run_id.is_none()
+            && let Some(config) = &input.skill_config
+        {
+            let (kind, policy) = config.stored();
+            let legacy: Option<RunRow>=sqlx::query_as(
+              "SELECT r.* FROM learning_tasks t JOIN learning_runs r ON r.task_id=t.id
+               WHERE t.user_id=$1 AND t.wordlist_ids=$2 AND t.direct_practice_key IS NOT NULL
+                 AND t.state='active' AND r.state='active' AND t.generation_policy IN ('adaptive_v1','mastery_v1')
+                 AND (t.question_type=$3 OR ($3='form_spelling_zh_to_en' AND t.question_type='spelling_zh_to_en'))
+                 AND t.choice_policy IS NOT DISTINCT FROM $4 AND r.settings_snapshot=$5
+                 AND t.follow_along_mode IS NULL AND t.translation_mode IS NULL
+               ORDER BY r.started_at DESC,r.id DESC LIMIT 1")
+              .bind(auth.subject).bind(&input.wordlist_ids).bind(kind).bind(policy).bind(sqlx::types::Json(&settings))
+              .fetch_optional(&mut **tx).await.map_err(AppError::internal)?;
+            if let Some(run) = legacy {
+                let items = questions(tx, run.id).await?;
+                let access =
+                    sources_for_questions(tx, auth, &input.wordlist_ids, &run, &items).await?;
+                if effective_run_state(&run, &items, &access, at) == LearningRunState::Active {
+                    preview.legacy_resume_run_id = Some(run.id);
+                }
+            }
+        }
+    }
+    let count = skill_preview
+        .as_ref()
+        .map_or(pool.candidates.len() as i64, |p| i64::from(p.main_count));
     let translation_count = input.translation_mode.map(|_| {
         pool.candidates
             .iter()
@@ -460,6 +521,8 @@ async fn preview_in(
         reasons.push("词表中没有符合当前口音的正式示范音，暂不能创建跟读任务".into());
     } else if translation_count == Some(0) && count == 0 {
         reasons.push("这份词表暂无可练的中英例句".into());
+    } else if count == 0 && skill_resume.is_some() {
+        reasons.push("本轮主练已完成，暂无到期复习".to_owned());
     } else if count == 0 {
         reasons.push(
             if prepare_multiselect_review && multiselect_preparing(&pool) {
@@ -503,7 +566,6 @@ async fn preview_in(
     });
     let mut adaptive = None;
     let mut resume_run_id = None;
-    let mut previous_practice = None;
     if input.practice_mode.as_deref() == Some(adaptive::MODE) {
         let key = adaptive_key(input, &settings, &pool.candidates)?;
         let latest: Option<RunRow> = sqlx::query_as(
@@ -538,7 +600,19 @@ async fn preview_in(
     }
     // A continuation can survive more answers in this run, but must not
     // silently create or join another run after completion on a second device.
-    let preview_fingerprint = if let Some(run_id) = resume_run_id {
+    let preview_fingerprint = if let Some(snapshot) = &skill_preview {
+        digest(&(
+            auth.subject,
+            input,
+            &pool.candidates,
+            &settings,
+            day,
+            earliest,
+            snapshot,
+            skill_resume,
+            &snapshot.frequencies,
+        ))?
+    } else if let Some(run_id) = resume_run_id {
         digest(&(input, run_id))?
     } else if input.choice_policy.is_some() {
         digest(&(
@@ -556,6 +630,7 @@ async fn preview_in(
     Ok((
         LearningPlanPreview {
             previous_practice,
+            skill_preview,
             adaptive,
             practice_readiness: (include_readiness
                 && input.practice_mode.as_deref() == Some(super::mastery::MODE)
@@ -728,6 +803,9 @@ async fn write_cycle(
             .await
             .map_err(AppError::internal)?;
     }
+    if let Some(summary) = &preview.skill_preview {
+        skills::register(tx, id, &summary.frequencies).await?;
+    }
     Ok(id)
 }
 // An upgraded client may finish a matching older run before starting a
@@ -849,7 +927,10 @@ async fn create_with_cache(
         }
         return Err(conflict("题量、来源或学习设置已变化，请重新核对预览后创建"));
     }
-    if p.choice.as_ref().is_some_and(|c| c.unavailable_count > 0) && !input.accept_partial_choice {
+    if p.skill_preview.is_none()
+        && p.choice.as_ref().is_some_and(|c| c.unavailable_count > 0)
+        && !input.accept_partial_choice
+    {
         return Err(invalid(
             if input.question_type.as_deref() == Some(crate::question_bank::learning::MULTI_SELECT)
             {
@@ -864,7 +945,9 @@ async fn create_with_cache(
             crate::i18n::errors::DetailTemplate::LearningPlanReasons(p.reasons),
         ));
     }
-    let direct_keys = if input.practice_mode.as_deref() == Some(adaptive::MODE) {
+    let direct_keys = if input.skill_config.as_ref().is_some_and(|c| c.direct()) {
+        Some((hash(&(&configuration, &p.settings, &candidates))?, None))
+    } else if input.practice_mode.as_deref() == Some(adaptive::MODE) {
         Some((
             adaptive_key(&configuration, &p.settings, &candidates)?,
             None,
@@ -928,8 +1011,18 @@ async fn create_with_cache(
     }
     let id = Uuid::now_v7();
     let s = input.schedule.as_ref();
+    let (stored_kind, stored_policy) = input.skill_config.as_ref().map_or(
+        (
+            input
+                .question_type
+                .as_deref()
+                .unwrap_or("spelling_zh_to_en"),
+            input.choice_policy.as_deref(),
+        ),
+        |c| c.stored(),
+    );
     sqlx::query("INSERT INTO learning_tasks(id,user_id,name,task_type,wordlist_ids,daily_question_count,ends_at,create_key,create_hash,generation_policy,start_date,end_date,question_type,choice_policy,follow_along_mode,translation_mode) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$13,$10,$11,$12,$14,$15,$16)")
- .bind(id).bind(auth.subject).bind(input.name.trim()).bind(input.task_type).bind(&input.wordlist_ids).bind(input.daily_question_count).bind(s.map(|s|boundary(s.end_date+Duration::days(1)))).bind(input.idempotency_key).bind(h).bind(s.map(|s|s.start_date)).bind(s.map(|s|s.end_date)).bind(input.question_type.as_deref().unwrap_or("spelling_zh_to_en")).bind(input.practice_mode.as_deref().unwrap_or("coverage_v1")).bind(input.choice_policy.as_deref()).bind(input.follow_along_mode.map(FollowAlongMode::as_str)).bind(input.translation_mode.map(TranslationMode::as_str)).execute(&mut *tx).await.map_err(AppError::internal)?;
+ .bind(id).bind(auth.subject).bind(input.name.trim()).bind(input.task_type).bind(&input.wordlist_ids).bind(input.daily_question_count).bind(s.map(|s|boundary(s.end_date+Duration::days(1)))).bind(input.idempotency_key).bind(h).bind(s.map(|s|s.start_date)).bind(s.map(|s|s.end_date)).bind(stored_kind).bind(input.practice_mode.as_deref().unwrap_or("coverage_v1")).bind(stored_policy).bind(input.follow_along_mode.map(FollowAlongMode::as_str)).bind(input.translation_mode.map(TranslationMode::as_str)).execute(&mut *tx).await.map_err(AppError::internal)?;
     if let Some((key, _)) = direct_keys {
         sqlx::query("UPDATE learning_tasks SET direct_practice_key=$2 WHERE id=$1")
             .bind(id)
@@ -1021,7 +1114,7 @@ pub(super) async fn cover(
         let Some(cycle) = cycle else {
             return Ok(());
         };
-        sqlx::query("UPDATE learning_cycles SET state='completed',completed_at=clock_timestamp() WHERE id=$1 AND state='active' AND NOT EXISTS(SELECT 1 FROM learning_tasks t WHERE t.id=learning_cycles.task_id AND t.generation_policy='mastery_v1') AND NOT EXISTS(SELECT 1 FROM learning_cycle_units WHERE cycle_id=$1 AND covered_answer_id IS NULL)").bind(cycle).execute(&mut **tx).await.map_err(AppError::internal)?;
+        sqlx::query("UPDATE learning_cycles SET state='completed',completed_at=clock_timestamp() WHERE id=$1 AND state='active' AND NOT EXISTS(SELECT 1 FROM learning_tasks t WHERE t.id=learning_cycles.task_id AND t.generation_policy IN ('mastery_v1','skill_v1')) AND NOT EXISTS(SELECT 1 FROM learning_cycle_units WHERE cycle_id=$1 AND covered_answer_id IS NULL)").bind(cycle).execute(&mut **tx).await.map_err(AppError::internal)?;
     }
     Ok(())
 }
@@ -1101,6 +1194,7 @@ async fn cycle_preview_in(
         earliest = earliest.max(m.start_date.unwrap_or(day));
     }
     let req = PreviewLearningPlan {
+        skill_config: None,
         weak_from_run_id: None,
         reuse_active: false,
         follow_along_mode: m
@@ -1283,6 +1377,7 @@ mod structured_policy_tests {
     #[test]
     fn structured_plans_reject_an_implicit_or_unrelated_fallback_policy() {
         let mut plan = PreviewLearningPlan {
+            skill_config: None,
             weak_from_run_id: None,
             reuse_active: false,
             choice_policy: Some("multi_single_v1".into()),
