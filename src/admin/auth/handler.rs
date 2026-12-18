@@ -265,12 +265,12 @@ pub struct AdminLoginRequest {
     /// 登录标识：手机号
     #[schema(example = "13800138000")]
     pub phone: String,
-    /// 真实通道为 6 位，模拟通道临时使用 00000。
+    /// 六位数字验证码。
     #[schema(
         example = "123456",
-        min_length = 5,
+        min_length = 6,
         max_length = 6,
-        pattern = "^(00000|[0-9]{6})$"
+        pattern = "^[0-9]{6}$"
     )]
     pub code: String,
     /// 登录密码

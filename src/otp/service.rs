@@ -29,12 +29,12 @@ pub struct OtpService {
 
 /// 日限窗口固定 24h（滚动）。
 const DAILY_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
-impl OtpService {
-    pub(crate) fn accepts_code_format(&self, code: &str) -> bool {
-        self.sender.fixed_code() == Some(code)
-            || (code.len() == 6 && code.bytes().all(|c| c.is_ascii_digit()))
-    }
 
+pub(crate) fn is_valid_code_format(code: &str) -> bool {
+    code.len() == 6 && code.bytes().all(|c| c.is_ascii_digit())
+}
+
+impl OtpService {
     pub fn new(
         store: OtpStore,
         sender: OtpSender,
@@ -86,7 +86,7 @@ impl OtpService {
             return Err(OtpServiceError::RateLimited);
         }
 
-        // 3) Mock 通道固定为 00000，方便内部联调；真实短信通道仍生成 6 位 CSPRNG 码。
+        // 3) 模拟通道使用固定码，真实短信通道生成六位随机码。
         let code = self
             .sender
             .fixed_code()
@@ -110,10 +110,11 @@ impl OtpService {
         purpose: Purpose,
         code: &str,
     ) -> Result<(), OtpServiceError> {
-        if self
-            .store
-            .verify_code_without_consuming(target, purpose, code, self.max_attempts)
-            .await?
+        if is_valid_code_format(code)
+            && self
+                .store
+                .verify_code_without_consuming(target, purpose, code, self.max_attempts)
+                .await?
         {
             Ok(())
         } else {
@@ -127,10 +128,11 @@ impl OtpService {
         purpose: Purpose,
         code: &str,
     ) -> Result<(), OtpServiceError> {
-        if self
-            .store
-            .verify_code(target, purpose, code, self.max_attempts)
-            .await?
+        if is_valid_code_format(code)
+            && self
+                .store
+                .verify_code(target, purpose, code, self.max_attempts)
+                .await?
         {
             Ok(())
         } else {
