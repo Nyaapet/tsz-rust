@@ -7468,6 +7468,15 @@ async fn inline_sentence_resources_group_links_and_keep_legacy_variants(pool: Pg
 
 #[sqlx::test]
 async fn next_sentence_association_roundtrips_to_a_next_entry_target(pool: PgPool) {
+    assert_sentence_target(pool, "word", "target").await;
+}
+
+#[sqlx::test]
+async fn next_sentence_association_roundtrips_to_a_phrase(pool: PgPool) {
+    assert_sentence_target(pool, "phrase", "dress up").await;
+}
+
+async fn assert_sentence_target(pool: PgPool, kind: &str, surface: &str) {
     let actor = admin(
         &pool,
         &[
@@ -7481,46 +7490,44 @@ async fn next_sentence_association_roundtrips_to_a_next_entry_target(pool: PgPoo
     )
     .await;
     let state = AppState::for_test(pool.clone());
-    let target_entry = Uuid::now_v7();
-    let target_pos = Uuid::now_v7();
-    let target_form = Uuid::now_v7();
-    let target_variant = Uuid::now_v7();
-    let target_sense = Uuid::now_v7();
-    sqlx::query("INSERT INTO lexicon_next.entries(id,target_language,medium_locale,kind,headword,owner_id,revision) VALUES($1,'en','zh-Hans','word','target',$2,1)")
-        .bind(target_entry)
-        .bind(actor)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO lexicon_next.draft_revisions(entry_id,revision,actor_id,document) VALUES($1,1,$2,$3)")
-        .bind(target_entry)
-        .bind(actor)
-        .bind(json!({"schema_version":1,"headword":"target","forms":[],"senses":[]}))
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO lexicon_next.nodes(id,entry_id,kind,parent_id) VALUES($1,$2,'sense',NULL)",
+    let pos = if kind == "phrase" {
+        sqlx::query("INSERT INTO catalog.parts_of_speech(id,code,kind,name_zh,name_en,abbreviation,short_name_zh,full_name_en) VALUES($1,'phrase_verbal_constituent','phrase','动词性成分','Verbal constituent','V','动词性成分','Verbal constituent')").bind(Uuid::now_v7()).execute(&pool).await.unwrap();
+        "phrase_verbal_constituent"
+    } else {
+        "noun"
+    };
+    let (status, entry) = publications::full_call(
+        &state,
+        actor,
+        "POST",
+        "/entries",
+        json!({
+            "target_language":"en","medium_locale":"zh-Hans","kind":kind,"headword":surface
+        }),
     )
-    .bind(target_sense)
-    .bind(target_entry)
-    .execute(&pool)
-    .await
-    .unwrap();
-    for (id, role, parent) in [
-        (target_pos, "pos", None),
-        (target_form, "form", Some(target_pos)),
-        (target_variant, "variant", Some(target_form)),
-    ] {
-        sqlx::query("INSERT INTO lexicon_next.form_editor_nodes(id,entry_id,role,parent_id) VALUES($1,$2,$3,$4)")
-            .bind(id)
-            .bind(target_entry)
-            .bind(role)
-            .bind(parent)
-            .execute(&pool)
-            .await
-            .unwrap();
-    }
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{entry}");
+    let target_entry = entry["id"].as_str().unwrap();
+    let target_sense = Uuid::now_v7();
+    let mut editor = wordlists_support::next::form_editor(surface, surface);
+    editor["pos"][0]["pos"] = json!(pos);
+    let mut draft = entry["draft"].clone();
+    draft["form_editor"] = editor.clone();
+    draft["senses"] =
+        json!([{"id":target_sense,"part_of_speech":pos,"definitions":[],"equivalents":[]}]);
+    let (status, saved) = publications::full_call(
+        &state,
+        actor,
+        "PUT",
+        &format!("/entries/{target_entry}"),
+        json!({"expected_revision":1,"draft":draft}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let target_pos = &editor["pos"][0]["pos_id"];
+    let form = &editor["pos"][0]["forms"][0];
+    let target_form = &form["id"];
+    let target_variant = &form["regional_bindings"]["uk"]["id"];
     let sentence = Uuid::now_v7();
     let variant = Uuid::now_v7();
     let body = json!({
@@ -7532,12 +7539,12 @@ async fn next_sentence_association_roundtrips_to_a_next_entry_target(pool: PgPoo
             "id": variant,
             "locale": "en-GB",
             "level": "A1",
-            "content": {"version":2,"text":"target","annotations":[]},
+            "content": {"version":2,"text":surface,"annotations":[]},
             "translations": [],
             "associations": [{
                 "id": Uuid::now_v7(),
                 "source_dialect": "uk",
-                "source_segments": [{"start":0,"end":6,"surface":"target"}],
+                "source_segments": [{"start":0,"end":surface.chars().count(),"surface":surface}],
                 "target": {
                     "state":"linked",
                     "target_source":"lexicon_next",
@@ -7547,27 +7554,44 @@ async fn next_sentence_association_roundtrips_to_a_next_entry_target(pool: PgPoo
                     "target_form_id": target_form,
                     "target_variant_id": target_variant,
                     "target_sense_id": target_sense,
-                    "target_dialect":"common"
+                    "target_dialect":"uk"
                 }
             }]
         }
     });
-    sqlx::query("UPDATE lexicon_next.entries SET kind='phrase' WHERE id=$1")
-        .bind(target_entry)
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        call_associations(&state, actor, "POST", "/sentences", body.clone())
-            .await
-            .0,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
-    sqlx::query("UPDATE lexicon_next.entries SET kind='word' WHERE id=$1")
-        .bind(target_entry)
-        .execute(&pool)
-        .await
-        .unwrap();
+    if kind == "phrase" {
+        let mut mismatch = body.clone();
+        mismatch["variant"]["content"]["text"] = json!("dress in");
+        mismatch["variant"]["associations"][0]["source_segments"][0]["surface"] = json!("dress in");
+        assert_eq!(
+            call_associations(&state, actor, "POST", "/sentences", mismatch)
+                .await
+                .0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        let mut overlap = body.clone();
+        let links = overlap["variant"]["associations"].as_array_mut().unwrap();
+        links.push(json!({
+            "id":Uuid::now_v7(), "source_dialect":"uk",
+            "source_segments":[{"start":6,"end":8,"surface":"up"}],
+            "target":{"state":"pending","kind":"word","headword":"up"}
+        }));
+        assert_eq!(
+            call_associations(&state, actor, "POST", "/sentences", overlap)
+                .await
+                .0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        let mut single = body.clone();
+        single["variant"]["associations"][0]["source_segments"] =
+            json!([{"start":0,"end":5,"surface":"dress"}]);
+        assert_eq!(
+            call_associations(&state, actor, "POST", "/sentences", single)
+                .await
+                .0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
     let mut invalid = body.clone();
     invalid["variant"]["associations"][0]["source_segments"][0]["end"] = json!(99);
     assert_eq!(
@@ -7593,10 +7617,10 @@ async fn next_sentence_association_roundtrips_to_a_next_entry_target(pool: PgPoo
     assert_eq!(status, StatusCode::OK, "{read}");
     assert_eq!(
         read["draft"]["variants"][0]["associations"][0]["target"]["target_entry_id"],
-        target_entry.to_string()
+        target_entry
     );
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM lexicon_next.sentence_associations WHERE sentence_id=$1 AND target_source='lexicon_next'")
-        .bind(sentence)
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM lexicon_next.sentence_associations WHERE sentence_id=$1 AND target_source='lexicon_next' AND target_kind=$2")
+        .bind(sentence).bind(kind)
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -7609,7 +7633,7 @@ async fn next_sentence_association_roundtrips_to_a_next_entry_target(pool: PgPoo
     assert_eq!(references["items"][0]["source_id"], sentence.to_string());
     assert_eq!(
         references["items"][0]["source_segments"][0]["surface"],
-        "target"
+        surface
     );
 
     let reader = admin(&pool, &["words.access"]).await;
