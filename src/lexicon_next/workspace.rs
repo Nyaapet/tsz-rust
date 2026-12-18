@@ -589,6 +589,12 @@ pub async fn command(
                     .bind(target.entry_id).bind(next).execute(&mut *tx).await.map_err(annotation_write_error)?;
                 if next == "published" {
                     super::learning_publication::project_current(&mut tx, target.entry_id).await?;
+                } else if next == "archived" {
+                    crate::learning_tasks::plans::refresh_check_in_replacements(
+                        &mut tx,
+                        target.entry_id,
+                    )
+                    .await?;
                 }
             }
             NextListAction::Delete => {

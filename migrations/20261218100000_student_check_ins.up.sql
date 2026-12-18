@@ -84,6 +84,25 @@ BEGIN
     );
 END $$;
 
+-- A replacement can be another multi-select group or an independent
+-- spelling/single-choice item. The planner supplies the real grouping key.
+CREATE INDEX check_in_multi_active ON learning_tasks(id)
+    WHERE task_type='daily' AND question_type='multi_select_en_to_zh' AND state='active';
+CREATE TABLE check_in_replacements (
+    task_id uuid PRIMARY KEY,
+    cycle_id uuid NOT NULL,
+    groups_by_unit jsonb NOT NULL,
+    dependencies uuid[] NOT NULL
+);
+CREATE INDEX check_in_replacement_sources ON check_in_replacements USING gin(dependencies);
+CREATE FUNCTION check_in_remove_replacements() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    DELETE FROM check_in_replacements WHERE task_id=OLD.task_id AND cycle_id=OLD.id;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER check_in_remove_cycle AFTER DELETE ON learning_cycles
+    FOR EACH ROW EXECUTE FUNCTION check_in_remove_replacements();
+
 CREATE FUNCTION check_in_personal(tid uuid, d date) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
     t record;
@@ -188,21 +207,20 @@ BEGIN
     INSERT INTO check_in_slots
     WITH eligible AS (
         SELECT CASE WHEN t.generation_policy='mastery_v1' THEN coalesce(u.entry_id,u.custom_item_id)
+                    WHEN x.groups_by_unit ? u.id::text AND NOT check_in_available(u.answer_snapshot,true)
+                        THEN (x.groups_by_unit->>u.id::text)::uuid
                     WHEN t.question_type='multi_select_en_to_zh' THEN coalesce((u.answer_snapshot#>>'{multi_select,structure_id}')::uuid,u.id)
                     ELSE u.id END AS unit,
                CASE WHEN t.generation_policy='mastery_v1' AND u.custom_item_id IS NOT NULL THEN u.source_wordlist_id END AS custom_list,
                CASE WHEN u.covered_answer_id IS NULL THEN first_day
                     ELSE greatest(first_day,u.practice_next_day,u.practice_last_day+1) END AS due
         FROM learning_cycle_units u
+        LEFT JOIN check_in_replacements x ON x.task_id=tid AND x.cycle_id=u.cycle_id
         JOIN wordlists w ON w.id=u.source_wordlist_id AND w.deleted_at IS NULL
         JOIN wordlist_items i ON i.wordlist_id=w.id AND i.learning_membership_id=u.source_membership_id
         WHERE u.cycle_id=t.cycle
           AND check_in_owner_enabled(w.owner_user_id)
-          -- A frozen distractor cannot be used again, but a mixed structured
-          -- batch may replace it over the same authorized target and publication.
-          AND (check_in_available(u.answer_snapshot,true) OR (
-               t.question_type='multi_select_en_to_zh' AND u.answer_snapshot->>'multi_select' IS NOT NULL
-               AND t.choice_policy IN ('mixed_tiered_v1','multi_single_spelling_v1')
+          AND (check_in_available(u.answer_snapshot,true) OR (x.groups_by_unit ? u.id::text
                AND EXISTS(SELECT FROM learning_source.current_publications p
                           WHERE p.entry_id=u.entry_id AND p.publication_id=u.publication_id)))
           AND (w.owner_user_id=t.user_id OR (w.state='published' AND w.learning_public_generation=u.source_public_generation))
@@ -288,7 +306,7 @@ DECLARE
 BEGIN
     CASE TG_TABLE_NAME
         WHEN 'learning_tasks' THEN tid := NEW.id;
-        WHEN 'learning_cycle_requests' THEN tid := NEW.task_id;
+        WHEN 'learning_cycle_requests', 'check_in_replacements' THEN tid := NEW.task_id;
         WHEN 'learning_runs' THEN tid := NEW.task_id; d := NEW.business_day;
         WHEN 'learning_answers' THEN
             SELECT task_id,business_day INTO tid,d FROM learning_runs WHERE id=NEW.run_id AND task_type='daily';
@@ -299,6 +317,8 @@ BEGIN
 END $$;
 CREATE CONSTRAINT TRIGGER check_in_assignment AFTER INSERT OR UPDATE OF name,state,legacy_supply_ready ON learning_tasks
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.task_type='daily') EXECUTE FUNCTION check_in_learning_event();
+CREATE CONSTRAINT TRIGGER check_in_replacement AFTER INSERT OR UPDATE ON check_in_replacements
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_in_learning_event();
 CREATE CONSTRAINT TRIGGER check_in_cycle AFTER INSERT ON learning_cycle_requests
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_in_learning_event();
 CREATE CONSTRAINT TRIGGER check_in_run AFTER INSERT ON learning_runs
