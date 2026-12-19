@@ -48,7 +48,12 @@ pub(super) fn summarize(
             .iter()
             .map(|i| i.frequency.min(i32::MAX as u32) as i32)
             .collect(),
-        goal_count: items.iter().map(|x| &x.goal).collect::<HashSet<_>>().len() as i32,
+        goal_count: items
+            .iter()
+            .flat_map(|x| x.keys())
+            .map(|s| s.split(":example:").next().unwrap())
+            .collect::<HashSet<_>>()
+            .len() as i32,
         main_count: selected.len() as i32,
         due_count: due,
         new_count: selected.len() as i32 - due,
@@ -77,15 +82,23 @@ pub(crate) async fn prepare(
     // word count. Keep the neutral band instead of comparing unrelated percentages.
     let index = super::eligibility::inventory(&sources, &ctx, &HashMap::new());
     let mut reasons = index.reasons;
+    if config.text && config.question_types.contains(&SkillKind::SingleChoice) {
+        // A bound sentence can resolve what the bare-word inventory rejected.
+        reasons.remove("needs_context");
+    }
     let weak = if let Some(run) = input.weak_from_run_id {
-        let keys:Vec<(String,Uuid)>=sqlx::query_as("SELECT s.reward_key,q.source_membership_id
+        let keys:Vec<(String,Uuid)>=sqlx::query_as("SELECT weak.key,q.source_membership_id
             FROM learning_questions q
             JOIN learning_runs r ON r.id=q.run_id JOIN learning_tasks t ON t.id=r.task_id
             JOIN learning_skill_slots s ON s.question_id=q.id JOIN learning_answers a ON a.question_id=q.id
             JOIN learning_skill_evidence e ON e.answer_id=a.id
             JOIN wordlist_items i ON i.learning_membership_id=q.source_membership_id AND i.wordlist_id=q.source_wordlist_id
+            CROSS JOIN LATERAL unnest(ARRAY[q.unit_key] ||
+              CASE WHEN q.answer_snapshot ? 'multi_select' THEN
+                  ARRAY(SELECT k||'#single_choice' FROM unnest(e.missed) k)
+              ELSE '{}'::text[] END) weak(key)
             WHERE r.id=$1 AND r.user_id=$2 AND r.practice_mode='skill_v1' AND r.state='completed'
-            AND t.wordlist_ids=$3 AND NOT e.independent
+            AND t.wordlist_ids=$3 AND e.graded AND NOT e.independent
             AND (q.custom_item_id IS NULL OR (i.item_id=q.custom_item_id AND i.custom_word=q.answer_snapshot->'custom_word'))")
  .bind(run).bind(auth.subject).bind(&input.wordlist_ids).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
         Some(keys.into_iter().collect::<HashSet<_>>())
@@ -100,22 +113,35 @@ pub(crate) async fn prepare(
         choice_failures: Default::default(),
     };
     let mut items = vec![];
+    let custom = service::structured_custom(&access);
+    let mut unique = HashSet::new();
     for (kind, q, policy) in [
         (
             Kind::Choice,
             choice::CHOICE_EN_TO_ZH,
             Some(choice::STRICT_POLICY),
         ),
+        (Kind::Multi, choice::MULTI_SELECT, None),
         (Kind::Spelling, choice::FORM_SPELLING, None),
+        (Kind::Translation, super::super::translation::KIND, None),
     ] {
-        if !config.question_types.contains(&if kind == Kind::Choice {
-            SkillKind::SingleChoice
-        } else {
-            SkillKind::Spelling
-        }) {
+        if !config.question_types.contains(&kind.wire()) {
             continue;
         }
-        let part = if kind == Kind::Spelling {
+        let mut part = if kind == Kind::Translation {
+            let mut result = CandidatePool {
+                candidates: vec![],
+                exclusions: Default::default(),
+                practice_supply: Default::default(),
+                choice_preview: None,
+                choice_failures: Default::default(),
+            };
+            result.candidates =
+                super::super::translation::skill_candidates(tx, &access, &ctx, &selections).await?;
+            result
+        } else if config.text && matches!(kind, Kind::Choice | Kind::Multi) {
+            super::choices::pool(tx, &sources, &ctx, &selections, kind == Kind::Multi).await?
+        } else if kind == Kind::Spelling {
             use crate::learning_tasks::question::structured;
             structured::configured_pool(
                 tx,
@@ -144,17 +170,36 @@ pub(crate) async fn prepare(
             )
             .await?
         };
-        if kind == Kind::Choice {
+        if config.text && kind == Kind::Choice {
+            for c in &custom {
+                if let Some(choice) = super::custom::custom_choice(c, &custom) {
+                    part.candidates.push(choice);
+                } else {
+                    *reasons
+                        .entry("insufficient_distractors".into())
+                        .or_default() += 1;
+                }
+            }
+        }
+        if config.text && kind == Kind::Spelling {
+            part.candidates
+                .extend(super::spelling::expand(&sources, &ctx, &selections)?);
+        }
+        if matches!(kind, Kind::Choice | Kind::Multi) {
             for reason in part.choice_failures.values() {
                 *reasons.entry(reason.clone()).or_default() += 1;
             }
-            pool.choice_preview = part.choice_preview;
+            if kind == Kind::Choice {
+                pool.choice_preview = part.choice_preview;
+            }
         } else {
             pool.exclusions = part.exclusions;
         }
         for mut c in part.candidates {
             let mut frequency = 0;
-            if let (Some(entry), Some(pos), Some(sense)) = (c.entry_id, c.pos_id, c.sense_id) {
+            if (!config.text || (kind == Kind::Spelling && c.answer.form_spelling))
+                && let (Some(entry), Some(pos), Some(sense)) = (c.entry_id, c.pos_id, c.sense_id)
+            {
                 let Some(&rank) = index.eligible.get(&(entry, pos, sense)) else {
                     continue;
                 };
@@ -164,17 +209,23 @@ pub(crate) async fn prepare(
                     continue;
                 }
             }
-            if weak
-                .as_ref()
-                .is_some_and(|set| !set.contains(&(c.unit_key.clone(), c.source_membership_id)))
-            {
+            if weak.as_ref().is_some_and(|set| {
+                !set.contains(&(
+                    format!("{}#{}", c.unit_key, kind.name()),
+                    c.source_membership_id,
+                ))
+            }) {
+                continue;
+            }
+            if !unique.insert((kind, c.unit_key.clone())) {
                 continue;
             }
             let word = c
                 .entry_id
-                .map_or_else(|| c.unit_key.clone(), |v| v.to_string());
+                .map_or_else(|| reward_key(&c.unit_key).to_owned(), |v| v.to_string());
             items.push(Item {
                 word,
+                recognition: recognition(&c, kind),
                 goal: c.unit_key.clone(),
                 kind,
                 position: items.len(),
@@ -189,6 +240,14 @@ pub(crate) async fn prepare(
             pool.candidates.push(c);
         }
     }
+    if config.question_types.contains(&SkillKind::Translation)
+        && !items.iter().any(|i| i.kind == Kind::Translation)
+    {
+        reasons.insert(
+            "missing_translation_example".into(),
+            (sources.len() + access.custom.len()) as i64,
+        );
+    }
     if items.len() > 2000 {
         return Err(invalid("可练能力超过 2000 项，请拆分词表"));
     }
@@ -196,7 +255,36 @@ pub(crate) async fn prepare(
         &items,
         input.daily_question_count.unwrap_or(20) as usize,
         true,
+        config.question_types == [SkillKind::Translation],
     );
     let preview = summarize(&items, &selected, reasons);
     Ok((pool, count, ctx, preview))
+}
+
+fn reward_key(key: &str) -> &str {
+    [":frame:", ":form:", ":example:", ":list:"]
+        .into_iter()
+        .fold(key, |s, part| s.split(part).next().unwrap())
+}
+pub(super) fn recognition(c: &Candidate, kind: Kind) -> Vec<String> {
+    if let Some(m) = &c.answer.multi_select {
+        return m
+            .options
+            .iter()
+            .filter(|o| o.correct)
+            .map(|o| {
+                let s = &o.source;
+                let mut k = format!("{}:{}:{}", s.entry_id, s.pos_id, s.sense_id);
+                if m.list_scoped {
+                    k.push_str(&format!(":list:{}", c.source_wordlist_id));
+                }
+                k
+            })
+            .collect();
+    }
+    if kind == Kind::Choice {
+        vec![c.unit_key.split('#').next().unwrap().to_owned()]
+    } else {
+        vec![]
+    }
 }

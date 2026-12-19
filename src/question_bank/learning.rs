@@ -58,6 +58,7 @@ pub fn practice_config_capable(headers: &HeaderMap) -> bool {
 pub fn is_strict(policy: Option<&str>) -> bool {
     policy == Some(STRICT_POLICY)
 }
+pub(crate) const SKILL_CHOICE: &str = "skill_choice_v1";
 pub const STRATEGY_VERSION: &str = "tiered_v1";
 pub fn strict_capable(headers: &HeaderMap) -> bool {
     headers
@@ -104,6 +105,10 @@ pub fn meaning_choice_capable(headers: &HeaderMap) -> bool {
 pub const GRADING: &str = "choice_id_v1";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChoiceSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<crate::learning_tasks::dto::LearningUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_translation: Option<String>,
     #[serde(default)]
     pub deferred: bool,
     pub question_id: Uuid,
@@ -117,7 +122,8 @@ pub struct ChoiceSnapshot {
     pub supplemental_entries: Vec<Uuid>,
 }
 impl ChoiceSnapshot {
-    // Public IDs are reissued when shuffling. Only the frozen spelling joins both lists.
+    // Old snapshots join by unique spelling. A sentence can contrast two senses
+    // of the same word, so it keeps the internal and public option IDs in sync.
     pub(crate) fn definition_for(&self, option: &LearningOption) -> Result<&str, AppError> {
         Ok(&self.candidate_for(option)?.definition)
     }
@@ -125,11 +131,14 @@ impl ChoiceSnapshot {
         &self,
         option: &LearningOption,
     ) -> Result<&crate::question_bank::dto::QuestionCandidate, AppError> {
-        let mut matches = self
-            .content
-            .options
-            .iter()
-            .filter(|o| o.candidate.spelling == option.spelling);
+        let mut matches = self.content.options.iter().filter(|o| {
+            o.candidate.spelling == option.spelling
+                && (!self
+                    .usage
+                    .as_ref()
+                    .is_some_and(|u| u.is_sentence == Some(true))
+                    || o.option_id == option.option_id)
+        });
         match (matches.next(), matches.next()) {
             (Some(row), None) => Ok(&row.candidate),
             _ => Err(AppError::internal(anyhow::anyhow!(
@@ -214,7 +223,13 @@ pub async fn capability_guard(
         .is_some_and(|v| v.split(',').any(|cap| cap.trim() == "wordlist-meanings-v1"));
     let adaptive = crate::learning_tasks::adaptive::capable(request.headers());
     let skills = crate::learning_tasks::skills::capable(request.headers());
+    let text = request
+        .headers()
+        .get("x-tsz-learning-capabilities")
+        .and_then(|s| s.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|c| c.trim() == "skill-text-v1"));
     if skills
+        && text
         && adaptive
         && structured
         && list_meanings
@@ -242,6 +257,22 @@ pub async fn capability_guard(
     let creates_cycle = path.contains("/cycles");
     let (mut request_parts, body) = request.into_parts();
     let auth = AuthUser::from_request_parts(&mut request_parts, &state).await?;
+    if skills && !text {
+        let sql = if is_run {
+            "SELECT EXISTS(SELECT FROM learning_runs r JOIN learning_tasks t ON t.id=r.task_id WHERE r.id=$1 AND r.user_id=$2 AND t.skill_text_config IS NOT NULL)"
+        } else {
+            "SELECT EXISTS(SELECT FROM learning_tasks WHERE id=$1 AND user_id=$2 AND skill_text_config IS NOT NULL)"
+        };
+        if sqlx::query_scalar::<_, bool>(sql)
+            .bind(id)
+            .bind(auth.subject)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(AppError::internal)?
+        {
+            return Err(super::conflict("请更新客户端后打开文字练习"));
+        }
+    }
     if !skills {
         let sql = if is_run {
             "SELECT EXISTS(SELECT FROM learning_runs WHERE id=$1 AND user_id=$2 AND practice_mode='skill_v1')"
@@ -365,6 +396,7 @@ pub async fn fingerprints(
     entries: &[Uuid],
     usage: crate::lexicon::published::LearningSourceUse,
     loaded: &std::collections::HashMap<Uuid, crate::lexicon::published::CurrentPublication>,
+    with_context: bool,
 ) -> Result<HashSet<String>, AppError> {
     let mut result = HashSet::new();
     // Target snapshots are already locked by source_access. Read only missing
@@ -386,12 +418,12 @@ pub async fn fingerprints(
                 .filter_map(|id| loaded.get(id).or_else(|| extra.get(id)))
                 .filter(|p| usage.accepts(p))
                 .collect();
-            result.extend(
+            let projected = if with_context {
+                source::skill_documents(allowed, "C2", profile)?
+            } else {
                 source::project_documents(allowed, "C2", profile, &HashSet::new())?
-                    .regular
-                    .into_iter()
-                    .map(|c| c.content_fingerprint),
-            );
+            };
+            result.extend(projected.regular.into_iter().map(|c| c.content_fingerprint));
         }
     }
     Ok(result)
@@ -495,6 +527,8 @@ pub async fn build_pool(
         let mut identity = [0; 16];
         identity.copy_from_slice(&digest[..16]);
         candidate.answer.choice = Some(ChoiceSnapshot {
+            usage: None,
+            usage_translation: None,
             deferred: true,
             question_id: Uuid::from_bytes(identity),
             revision: 1,
@@ -702,6 +736,21 @@ pub fn shuffle_answer(value: &mut AnswerSnapshot, previous_correct_position: Opt
             if option.option_id == old {
                 choice.correct_option_id = id.clone();
             }
+            if choice
+                .usage
+                .as_ref()
+                .is_some_and(|u| u.is_sentence == Some(true))
+                && let Some(row) = choice
+                    .content
+                    .options
+                    .iter_mut()
+                    .find(|o| o.option_id == option.option_id)
+            {
+                row.option_id = id.clone();
+                if option.option_id == old {
+                    choice.content.correct_option_id = id.clone();
+                }
+            }
             option.option_id = id;
         }
     }
@@ -715,4 +764,78 @@ pub fn grade(snapshot: &AnswerSnapshot, input: &str) -> Result<(String, bool), A
         return Err(super::invalid("所选选项不存在"));
     }
     Ok((input.to_owned(), input == choice.correct_option_id))
+}
+
+#[test]
+fn skill_bank_sentence_has_one_answer() {
+    use super::dto::{BankQuestionOption, QuestionCandidate, QuestionSource};
+    let entry = Uuid::now_v7();
+    let rows = [
+        ("bank", "银行"),
+        ("bank", "河岸"),
+        ("school", "学校"),
+        ("hotel", "宾馆"),
+    ];
+    let options: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, (word, meaning))| {
+            let id = Uuid::now_v7();
+            BankQuestionOption {
+                option_id: i.to_string(),
+                explanation: String::new(),
+                candidate: QuestionCandidate {
+                    candidate_ref: id.to_string(),
+                    source: QuestionSource {
+                        entry_id: if i < 2 { entry } else { id },
+                        pos_id: entry,
+                        publication_id: entry,
+                        sense_id: id,
+                        definition_id: id,
+                        form_id: entry,
+                    },
+                    content_fingerprint: id.to_string(),
+                    spelling: word.to_string(),
+                    part_of_speech: "noun".to_string(),
+                    level: "A1".to_string(),
+                    definition: meaning.to_string(),
+                    other_definitions: vec![],
+                    accepted_spellings: vec![word.to_string()],
+                    answer_profile: "AmE".to_string(),
+                    form_type: "base".to_string(),
+                    teaching_eligible: true,
+                },
+            }
+        })
+        .collect();
+    let mut choice: ChoiceSnapshot = serde_json::from_value(serde_json::json!({
+        "question_id": entry, "revision": 1, "options": [], "correct_option_id": "0",
+        "usage":{"text": "I saved money in a bank.", "is_sentence": true, "highlight_start": 19, "highlight_end": 23},
+        "content": {
+            "target":options[0].candidate,"options":options,"correct_option_id":"0",
+            "prompt":"银行","answer_profile":"AmE","question_level":"A1","explanation":"","concerns":[]
+        }
+    })).unwrap();
+    freeze_options(&mut choice);
+    let mut answer: AnswerSnapshot = serde_json::from_value(serde_json::json!({
+        "choice":choice,"answers":["bank"],"keys":["bank"],"normalization_version":1
+    }))
+    .unwrap();
+    for _ in 0..2 {
+        shuffle_answer(&mut answer, None);
+        answer = serde_json::from_value(serde_json::to_value(&answer).unwrap()).unwrap();
+        let choice = answer.choice.as_ref().unwrap();
+        let mut right = vec![];
+        let mut all = vec![];
+        for option in &choice.options {
+            let meaning = choice.definition_for(option).unwrap();
+            all.push(meaning);
+            if grade(&answer, &option.option_id).unwrap().1 {
+                right.push(meaning);
+            }
+        }
+        assert_eq!(right, ["银行"]);
+        all.sort();
+        assert_eq!(all, ["学校", "宾馆", "河岸", "银行"]);
+    }
 }

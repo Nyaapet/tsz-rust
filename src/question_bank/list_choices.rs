@@ -28,6 +28,7 @@ use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 mod fields;
+mod skills;
 use fields::{Fields, Topics};
 
 pub(super) const VERSION: &str = "list_meanings_v1";
@@ -39,6 +40,7 @@ pub(crate) struct Pool {
     pub(crate) prepare: bool,
     use_rank_cache: bool,
     pub(crate) queue: crate::learning_tasks::question::structured::WordlistQueue,
+    skill_scope: Option<skills::Scope>,
     overlapping: HashSet<Key>,
     selections: HashMap<Key, WordlistMeaningSelection>,
     members: HashSet<Key>,
@@ -852,12 +854,19 @@ impl Pool {
             let pubs: Vec<_> = allowed.iter().map(|p| p.publication_id).collect();
             self.equivalents
                 .extend(source::sense_equivalents(tx, &pubs).await?);
-            let rows = source::project_documents(
-                allowed,
-                &ctx.cefr_level,
-                &ctx.english_variant,
-                &HashSet::new(),
-            )?
+            let rows = if let Some(scope) = &mut self.skill_scope {
+                for p in &allowed {
+                    scope.include(p.entry_id, &p.question_content(Some(&ctx.english_variant))?);
+                }
+                source::skill_documents(allowed, &ctx.cefr_level, &ctx.english_variant)?
+            } else {
+                source::project_documents(
+                    allowed,
+                    &ctx.cefr_level,
+                    &ctx.english_variant,
+                    &HashSet::new(),
+                )?
+            }
             .regular;
             let groups = rows
                 .iter()
@@ -1361,6 +1370,8 @@ impl Pool {
                 source::validate_question(tx, &content).await?;
             }
             answer.choice = Some(ChoiceSnapshot {
+                usage: None,
+                usage_translation: None,
                 deferred: false,
                 question_id: main.source.definition_id,
                 revision: 1,
@@ -1552,7 +1563,7 @@ pub(crate) async fn refresh_run(
         "SELECT q.*, r.seed AS run_seed FROM learning_questions q
          JOIN learning_runs r ON r.id=q.run_id
          WHERE q.run_id=$1 AND NOT EXISTS (SELECT FROM learning_answers a WHERE a.question_id=q.id)
-           AND (q.answer_snapshot#>>'{multi_select,list_scoped}'='true'
+           AND ((r.practice_mode IS DISTINCT FROM 'skill_v1' AND q.answer_snapshot#>>'{multi_select,list_scoped}'='true')
              OR q.answer_snapshot#>>'{choice,strategy_version}'=$2)
          ORDER BY q.position",
     )

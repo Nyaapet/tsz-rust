@@ -70,20 +70,31 @@ pub async fn read(
         })
         .collect::<Result<Vec<_>, AppError>>()?;
     let target = &choice.content.target;
-    let published = sqlx::query_scalar::<_, serde_json::Value>(
-        "SELECT snapshot FROM lexicon_next.publications WHERE id=$1 AND entry_id=$2
+    let example = if let Some(usage) = choice.usage.filter(|u| u.is_sentence == Some(true)) {
+        choice
+            .usage_translation
+            .map(|translation| LearningChoiceExample {
+                text: usage.text,
+                translation,
+                highlight_start: usage.highlight_start,
+                highlight_end: usage.highlight_end,
+            })
+    } else {
+        let published = sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT snapshot FROM lexicon_next.publications WHERE id=$1 AND entry_id=$2
          AND jsonb_array_length(snapshot->'sentence_resources') > 0",
-    )
-    .bind(target.source.publication_id)
-    .bind(target.source.entry_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(AppError::internal)?;
-    let context = serde_json::from_value(run.settings_snapshot).map_err(AppError::internal)?;
-    let example = published
-        .map(decode_publication)
-        .transpose()?
-        .and_then(|doc| translation::choice_example(&doc, target, &context));
+        )
+        .bind(target.source.publication_id)
+        .bind(target.source.entry_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(AppError::internal)?;
+        let context = serde_json::from_value(run.settings_snapshot).map_err(AppError::internal)?;
+        published
+            .map(decode_publication)
+            .transpose()?
+            .and_then(|doc| translation::choice_example(&doc, target, &context))
+    };
     learner(&mut tx, &auth).await?;
     tx.commit().await.map_err(AppError::internal)?;
     let mut headers = HeaderMap::new();
@@ -98,7 +109,9 @@ pub async fn read(
     ))
 }
 
-fn decode_publication(mut raw: serde_json::Value) -> Result<NextPublicationSnapshot, AppError> {
+pub(super) fn decode_publication(
+    mut raw: serde_json::Value,
+) -> Result<NextPublicationSnapshot, AppError> {
     if let Some(draft) = raw.get_mut("draft") {
         crate::lexicon_next::model::strip_legacy_creation_detection(draft);
     }

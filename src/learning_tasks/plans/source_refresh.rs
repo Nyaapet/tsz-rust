@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 // Custom item identity is scoped to its wordlist; platform units use entry/POS/sense.
 // Older cycles have no suffix. One skill cycle may contain both a choice and a spelling for the same sense.
 fn skill_suffix(key: &str) -> Option<&str> {
-    key.rsplit_once('#').map(|(_, kind)| kind)
+    key.contains('#').then_some(key)
 }
 type Identity = (
     Option<Uuid>,
@@ -121,11 +121,18 @@ pub(super) async fn preview_in(
         if !crate::question_bank::learning::is_strict(m.choice_policy.as_deref()) {
             kinds.push(skills::SkillKind::Spelling);
         }
+        let saved = m.skill_text_config.clone();
+        let mut config = skills::SkillConfig {
+            text: false,
+            entry: skills::SkillEntry::Plan,
+            question_types: kinds,
+        };
+        if let Some(saved) = saved {
+            config = saved.0;
+            config.text = true;
+        }
         let request = PreviewLearningPlan {
-            skill_config: Some(skills::SkillConfig {
-                entry: skills::SkillEntry::Plan,
-                question_types: kinds,
-            }),
+            skill_config: Some(config),
             task_type: t.task_type,
             wordlist_ids: t.wordlist_ids.clone(),
             daily_question_count: t.daily_question_count,
@@ -173,10 +180,32 @@ pub(super) async fn preview_in(
         .candidates
         .into_iter()
         .filter(|candidate| {
-            by_identity.contains_key(&(
+            let Some(unit) = by_identity.get(&(
                 candidate_identity(candidate),
                 skill_suffix(&candidate.unit_key),
-            ))
+            )) else {
+                return false;
+            };
+            // An old answer can only cover the exact same set of meanings.
+            if skill && let Some(new) = &candidate.answer.multi_select {
+                let Ok(old) =
+                    serde_json::from_value::<AnswerSnapshot>(unit.question.answer_snapshot.clone())
+                else {
+                    return false;
+                };
+                let Some(old) = old.multi_select else {
+                    return false;
+                };
+                let ids = |m: &crate::learning_tasks::question::structured::MultiSelectSnapshot| {
+                    m.options
+                        .iter()
+                        .filter(|o| o.correct)
+                        .map(|o| o.source.sense_id)
+                        .collect::<HashSet<_>>()
+                };
+                return old.list_scoped == new.list_scoped && ids(&old) == ids(new);
+            }
+            true
         })
         .collect();
     let mut changed = 0;
@@ -278,12 +307,15 @@ pub(super) async fn apply(
         )];
         let keep = same_content(unit, candidate)?;
         if !keep && skill_suffix(&unit.unit_key).is_some() {
-            sqlx::query("UPDATE learning_skill_goals SET failed=false,material_history='{}',waiting_batches=0 WHERE unit_id=$1")
-                .bind(unit.question.id).execute(&mut **tx).await.map_err(AppError::internal)?;
+            sqlx::query("DELETE FROM learning_skill_recognition r USING learning_skill_goals g WHERE r.cycle_id=$1 AND g.unit_id=$2 AND r.goal_key=ANY(g.recognition_keys)").bind(c.id).bind(unit.question.id).execute(&mut **tx).await.map_err(AppError::internal)?;
+            sqlx::query("UPDATE learning_skill_goals SET failed=false,material_history='{}',waiting_batches=0,recognition_keys=CASE WHEN cardinality(recognition_keys)>0 THEN $2 ELSE recognition_keys END WHERE unit_id=$1")
+                .bind(unit.question.id).bind(skills::recognition_keys(candidate)).execute(&mut **tx).await.map_err(AppError::internal)?;
         }
 
         let mut answer = candidate.answer.clone();
-        if let Some(choice) = answer.choice.as_mut() {
+        if let Some(choice) = answer.choice.as_mut().filter(|v| {
+            v.strategy_version.as_deref() != Some(crate::question_bank::learning::SKILL_CHOICE)
+        }) {
             choice.deferred = true;
             choice.options.clear();
             choice.correct_option_id.clear();
@@ -298,7 +330,7 @@ pub(super) async fn apply(
             .bind(&candidate.form_ids).bind(serde_json::to_value(&candidate.prompt).map_err(AppError::internal)?)
             .bind(serde_json::to_value(answer).map_err(AppError::internal)?).bind(hash(candidate)?)
             .bind(keep).bind(day).execute(&mut **tx).await.map_err(AppError::internal)?;
-        if skill_suffix(&unit.unit_key) == Some("single_choice") && keep {
+        if unit.unit_key.ends_with("#single_choice") && keep {
             sqlx::query("UPDATE learning_cycle_units SET practice_next_day=$2,practice_last_day=$2::date-1 WHERE id=$1 AND practice_next_day IS NULL AND covered_answer_id IS NOT NULL")
                 .bind(unit.question.id).bind(day).execute(&mut **tx).await.map_err(AppError::internal)?;
         }

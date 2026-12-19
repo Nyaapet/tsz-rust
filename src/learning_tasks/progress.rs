@@ -226,14 +226,14 @@ async fn answer_counts(
                       CASE WHEN u.practice_success_days=2 THEN 'mastered' WHEN g.failed THEN 'weak' ELSE 'learning' END END AS skill_status,
                    a.accepted_at,
                    CASE WHEN a.grading_version=$4 AND a.normalized_answer='uncertain' THEN NULL
-                        WHEN a.grading_version=$5 AND COALESCE(q.translation_progress #>> '{first,assessment,meaning}', '') NOT IN ('correct','needs_work') THEN NULL
+                        WHEN e.answer_id IS NOT NULL THEN CASE WHEN e.graded THEN a.is_correct END WHEN a.grading_version=$5 AND COALESCE(q.translation_progress #>> '{first,assessment,meaning}', '') NOT IN ('correct','needs_work') THEN NULL
                         ELSE a.is_correct END AS correct
             FROM learning_tasks t JOIN learning_runs r ON r.task_id=t.id
             JOIN learning_questions q ON q.run_id=r.id
             LEFT JOIN learning_skill_slots s ON s.question_id=q.id
             LEFT JOIN learning_cycle_units u ON u.id=q.cycle_unit_id
             LEFT JOIN learning_skill_goals g ON g.unit_id=u.id
-            JOIN learning_answers a ON a.question_id=q.id
+            JOIN learning_answers a ON a.question_id=q.id LEFT JOIN learning_skill_evidence e ON e.answer_id=a.id
             WHERE t.user_id=$1 AND q.source_wordlist_id=$2
               AND q.source_public_generation IS NOT DISTINCT FROM $3
               AND (q.custom_item_id IS NULL OR EXISTS (

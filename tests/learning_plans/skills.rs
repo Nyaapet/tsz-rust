@@ -1,4 +1,5 @@
 use super::*;
+use crate::{account_deletion_support, wordlists_support};
 use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
@@ -26,7 +27,7 @@ async fn send(
                 .header(
                     "X-TSZ-Learning-Capabilities",
                     if modern {
-                        format!("{LEGACY},skill-practice-v1")
+                        format!("{LEGACY},skill-practice-v1,skill-text-v1")
                     } else {
                         LEGACY.into()
                     },
@@ -844,4 +845,366 @@ async fn skill_direct_preview_matches_replacement_after_reconfirmation(pool: PgP
         remaining["target_count"]
     );
     assert_eq!(detail["today_available_count"], remaining["target_count"]);
+}
+
+#[sqlx::test]
+async fn skill_custom_choice_tracks_peer_edits(pool: PgPool) {
+    let (mut s, a, list) = fixture(&pool, 1).await;
+    s.learning_skills_enabled = true;
+    let mut b = preview_body(list, None);
+    b["practice_mode"] = json!("skill_v1");
+    b["skill_config"] = json!({"entry":"wordlist","question_types":["single_choice"]});
+    for (i, (word, definition)) in [
+        ("riverbank", "河岸"),
+        ("moon", "月亮"),
+        ("torch", "火把"),
+        ("chair", "椅子"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,custom_word,position) VALUES($1,gen_random_uuid(),$2,$3)").bind(list).bind(json!({"word":word,"definition":definition})).bind(1+i as i32).execute(&pool).await.unwrap();
+        if i == 2 {
+            let p = api(&s, &a, "POST", &format!("{PLANS}/preview"), b.clone()).await;
+            assert_eq!(p["skill_preview"]["main_count"], 0);
+            // The same word in another authorized list cannot supply a fourth option.
+            let other=api(&s,&a,"POST","/api/v1/me/wordlists",json!({
+              "name":"隔离错项","idempotency_key":Uuid::now_v7(),
+              "items":[{"item_id":Uuid::now_v7(),"custom_word":{"word":"riverbank","definition":"河堤"},"private_note":""}]
+            })).await;
+            let mut mixed = b.clone();
+            mixed["wordlist_ids"] = json!([list, other["id"]]);
+            mixed["skill_config"]["entry"] = json!("plan");
+            sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,custom_word,position) VALUES($1,gen_random_uuid(),$2,5)").bind(list).bind(json!({"word":"pear","definition":"水果 pear"})).execute(&pool).await.unwrap();
+            let p = api(&s, &a, "POST", &format!("{PLANS}/preview"), mixed).await;
+            assert_eq!(p["skill_preview"]["main_count"], 0, "{p}");
+        }
+    }
+    let p = api(&s, &a, "POST", &format!("{PLANS}/preview"), b.clone()).await;
+    assert_eq!(p["skill_preview"]["main_count"], 4, "{p}");
+    let mut translation = b.clone();
+    translation["skill_config"]["question_types"] = json!(["translation"]);
+    let empty = api(&s, &a, "POST", &format!("{PLANS}/preview"), translation).await;
+    assert_eq!(empty["can_create"], false);
+    assert!(
+        empty["skill_preview"]["exclusions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["reason"] == "missing_translation_example")
+    );
+    b["preview_fingerprint"] = p["preview_fingerprint"].clone();
+    b["name"] = json!("自定义词测试");
+    b["idempotency_key"] = json!(Uuid::now_v7());
+    let plan = api(&s, &a, "POST", PLANS, b).await;
+    let id = plan["task"]["id"].as_str().unwrap();
+    let run = api(
+        &s,
+        &a,
+        "POST",
+        &format!("{PLANS}/{id}/runs"),
+        start_body(None),
+    )
+    .await;
+    let url = format!(
+        "/api/v1/me/learning-runs/{}/questions",
+        run["id"].as_str().unwrap()
+    );
+    let page = api(&s, &a, "GET", &url, Value::Null).await;
+    let q = &page["items"][0];
+    let choice = &q["meaning_choice"];
+    assert_eq!(choice["spelling"], "riverbank", "{page}");
+    let correct = choice["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["definition"] == "河岸")
+        .unwrap();
+    let r = api(
+        &s,
+        &a,
+        "POST",
+        &answer_path(&run),
+        answer_body(q, correct["option_id"].as_str().unwrap()),
+    )
+    .await;
+    assert_eq!(r["question"]["feedback"]["is_correct"], true, "{r}");
+    sqlx::query("UPDATE wordlist_items SET custom_word=jsonb_set(custom_word,'{definition}','\"长凳\"') WHERE wordlist_id=$1 AND position=4").bind(list).execute(&pool).await.unwrap();
+    let page = api(&s, &a, "GET", &url, Value::Null).await;
+    assert_eq!(page["items"][0]["content_available"], false, "{page}");
+    // Restore the changed peer, then remove a different one.
+    sqlx::query("UPDATE wordlist_items SET custom_word=$2 WHERE wordlist_id=$1 AND position=4")
+        .bind(list)
+        .bind(json!({"word":"chair","definition":"椅子"}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM wordlist_items WHERE wordlist_id=$1 AND position=3")
+        .bind(list)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let page = api(&s, &a, "GET", &url, Value::Null).await;
+    assert_eq!(page["items"][0]["content_available"], false);
+}
+
+async fn skill_form_entry(pool: &PgPool) -> Uuid {
+    let sub:String=sqlx::query_scalar("SELECT s.code FROM catalog.sub_parts_of_speech s JOIN catalog.parts_of_speech p ON p.id=s.part_of_speech_id WHERE p.code='verb' ORDER BY s.code LIMIT 1").fetch_one(pool).await.unwrap();
+    wordlists_support::next::published_entry_with_draft(pool,"center",&["使居中"],None,|d|{
+ let mut form=wordlists_support::next::form_editor("centre","center");
+ let mut past=wordlists_support::next::form_editor("centred","centered");
+ let mut binding=past["pos"][0]["forms"][0].take();
+ binding["form_type"]=json!("past_tense");
+ form["pos"][0]["pos"]=json!("verb");
+ form["pos"][0]["form_groups"][0]["members"].as_array_mut().unwrap().push(json!({"id":Uuid::now_v7(),"form_id":binding["id"]}));
+ form["pos"][0]["forms"].as_array_mut().unwrap().push(binding);
+ form["contents"].as_array_mut().unwrap().push(past["contents"][0].take());
+ d["form_editor"]=form;
+ d["senses"][0]["part_of_speech"]=json!("verb");
+ d["senses"][0]["sub_pos"]=json!(sub);
+ let grammar=Uuid::now_v7();
+ d["grammar_structures"]=json!([{"id":grammar,"part_of_speech":"verb","sub_pos":sub,"variants":[{"id":Uuid::now_v7(),"locale":"en-US","content":{"version":2,"text":"to center something","annotations":[]}},{"id":Uuid::now_v7(),"locale":"en-GB","content":{"version":2,"text":"to centre something","annotations":[]}}]}]);
+ for def in d["senses"][0]["definitions"].as_array_mut().unwrap(){def.as_object_mut().unwrap().remove("grammar_unbound");def["grammar_structure_id"]=json!(grammar);}
+ }).await
+}
+
+#[sqlx::test]
+async fn skill_inflected_and_masked_spelling(pool: PgPool) {
+    let (mut s, a, _) = fixture(&pool, 1).await;
+    s.learning_skills_enabled = true;
+    let entry = skill_form_entry(&pool).await;
+    let (_, list) = account_deletion_support::call(
+        &s,
+        &a,
+        "POST",
+        "/api/v1/me/wordlists",
+        wordlists_support::create_body(&[entry]),
+    )
+    .await;
+    for (variant, past, stem) in [("AmE", "centered", "center"), ("BrE", "centred", "centre")] {
+        sqlx::query("UPDATE student_profiles SET english_variant=$2 WHERE user_id=$1")
+            .bind(a.subject)
+            .bind(variant)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut b = preview_body(serde_json::from_value(list["id"].clone()).unwrap(), None);
+        b["practice_mode"] = json!("skill_v1");
+        b["skill_config"] = json!({"entry":"wordlist","question_types":["spelling"]});
+        let mut found = vec![];
+        for _ in 0..2 {
+            let p = api(&s, &a, "POST", &format!("{PLANS}/preview"), b.clone()).await;
+            assert_eq!(p["skill_preview"]["goal_count"], 3, "{p}");
+            b["preview_fingerprint"] = p["preview_fingerprint"].clone();
+            b["name"] = json!("词形拼写");
+            b["idempotency_key"] = json!(Uuid::now_v7());
+            let plan = api(&s, &a, "POST", PLANS, b.clone()).await;
+            let id = plan["task"]["id"].as_str().unwrap();
+            let run = api(
+                &s,
+                &a,
+                "POST",
+                &format!("{PLANS}/{id}/runs"),
+                start_body(None),
+            )
+            .await;
+            let url = format!(
+                "/api/v1/me/learning-runs/{}/questions",
+                run["id"].as_str().unwrap()
+            );
+            let page = api(&s, &a, "GET", &url, Value::Null).await;
+            for q in page["items"].as_array().unwrap() {
+                let prompt = q["prompt"]["definition"].as_str().unwrap();
+                let form = prompt.contains("过去式");
+                let blank = prompt.contains("____");
+                if form {
+                    assert!(!q.to_string().contains(past));
+                    found.push("form");
+                }
+                if blank {
+                    assert!(!q.to_string().contains(stem));
+                    found.push("frame");
+                }
+                if form || blank {
+                    assert!(q.get("form_spelling").is_none());
+                }
+                let text = if form && variant == "AmE" { past } else { stem };
+                let r = api(&s, &a, "POST", &answer_path(&run), answer_body(q, text)).await;
+                if form || blank {
+                    assert_eq!(r["question"]["form_spelling"], true);
+                }
+                assert_eq!(r["is_correct"], !form || variant == "AmE", "{r}");
+                if blank {
+                    assert_eq!(
+                        r["question"]["feedback"]["full_structure"],
+                        format!("to {stem} something")
+                    );
+                }
+            }
+            for k in ["idempotency_key", "preview_fingerprint", "name"] {
+                b.as_object_mut().unwrap().remove(k);
+            }
+        }
+        found.sort_unstable();
+        assert_eq!(found, ["form", "frame"]);
+    }
+}
+
+#[sqlx::test]
+async fn skill_custom_uses_three_distinct_materials(pool: PgPool) {
+    let pool = controlled_clock(&pool).await;
+    let (mut state, auth, list) = fixture(&pool, 1).await;
+    state.learning_skills_enabled = true;
+    let words = [
+        ("riverbank", "河岸"),
+        ("moon", "月亮"),
+        ("torch", "火把"),
+        ("chair", "椅子"),
+        ("house", "房子"),
+        ("bread", "面包"),
+    ];
+    for (i, (word, definition)) in words.iter().enumerate() {
+        sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,custom_word,position) VALUES($1,gen_random_uuid(),$2,$3)").bind(list).bind(json!({"word":word,"definition":definition})).bind(1+i as i32).execute(&pool).await.unwrap();
+    }
+    let mut b = preview_body(list, Some(10));
+    b["practice_mode"] = json!("skill_v1");
+    b["skill_config"] = json!({"entry":"plan","question_types":["single_choice"]});
+    let p = api(
+        &state,
+        &auth,
+        "POST",
+        &format!("{PLANS}/preview"),
+        b.clone(),
+    )
+    .await;
+    b["preview_fingerprint"] = p["preview_fingerprint"].clone();
+    b["idempotency_key"] = json!(Uuid::now_v7());
+    b["name"] = json!("多日辨义");
+    let plan = api(&state, &auth, "POST", PLANS, b).await;
+    let url = format!("{PLANS}/{}/runs", plan["task"]["id"].as_str().unwrap());
+    for day in 1..=3 {
+        let run = api(&state, &auth, "POST", &url, start_body(None)).await;
+        let page = api(
+            &state,
+            &auth,
+            "GET",
+            &format!(
+                "/api/v1/me/learning-runs/{}/questions",
+                run["id"].as_str().unwrap()
+            ),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(page["items"].as_array().unwrap().len(), 6);
+        for q in page["items"].as_array().unwrap() {
+            let choice = &q["meaning_choice"];
+            let (_, zh) = words
+                .iter()
+                .find(|(w, _)| choice["spelling"] == *w)
+                .unwrap();
+            let correct = choice["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["definition"] == *zh)
+                .unwrap();
+            api(
+                &state,
+                &auth,
+                "POST",
+                &answer_path(&run),
+                answer_body(q, correct["option_id"].as_str().unwrap()),
+            )
+            .await;
+        }
+        let rows:i64=sqlx::query_scalar("SELECT count(*) FROM learning_skill_recognition WHERE cardinality(history)=$1 AND days=$2").bind(day).bind(if day==3 {2_i16} else {1_i16}).fetch_one(&pool).await.unwrap();
+        assert_eq!(rows, 6);
+        sqlx::query("UPDATE plan_clock.instant SET at=at+interval '1 day'")
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+}
+
+#[sqlx::test]
+async fn skill_pending_translation_is_not_a_reward_or_weak_answer(pool: PgPool) {
+    let pool = controlled_clock(&pool).await;
+    sqlx::query("UPDATE plan_clock.instant SET at=statement_timestamp()-interval '1 day'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../ops/enable-learning-rewards.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE plan_clock.instant SET at=statement_timestamp()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (mut s, a, _) = fixture(&pool, 1).await;
+    s.learning_skills_enabled = true;
+    let entry = crate::translation::skill_translation_entry(&pool, &s).await;
+    let (_, list) = account_deletion_support::call(
+        &s,
+        &a,
+        "POST",
+        "/api/v1/me/wordlists",
+        wordlists_support::create_body(&[entry]),
+    )
+    .await;
+    let list: Uuid = serde_json::from_value(list["id"].clone()).unwrap();
+    let mut b = preview_body(list, Some(1));
+    b["practice_mode"] = json!("skill_v1");
+    b["skill_config"] = json!({"entry":"plan","question_types":["translation"]});
+    let p = api(&s, &a, "POST", &format!("{PLANS}/preview"), b.clone()).await;
+    assert_eq!(p["skill_preview"]["main_count"], 1);
+    b["name"] = json!("翻译首答待确认");
+    b["preview_fingerprint"] = p["preview_fingerprint"].clone();
+    b["idempotency_key"] = json!(Uuid::now_v7());
+    let plan = api(&s, &a, "POST", PLANS, b).await;
+    let task = plan["task"]["id"].as_str().unwrap();
+    let run = api(
+        &s,
+        &a,
+        "POST",
+        &format!("{PLANS}/{task}/runs"),
+        start_body(None),
+    )
+    .await;
+    let path = format!(
+        "/api/v1/me/learning-runs/{}/questions",
+        run["id"].as_str().unwrap()
+    );
+    let qs = api(&s, &a, "GET", &path, Value::Null).await;
+    let route = format!(
+        "{path}/{}/translation",
+        qs["items"][0]["id"].as_str().unwrap()
+    );
+    let pending=api(&s,&a,"POST",&route,json!({"idempotency_key":Uuid::now_v7(),"action":"submit","answer":"Place the artwork in the middle."})).await;
+    assert_eq!(pending["question"]["translation"]["stage"], "review");
+    let done = api(
+        &s,
+        &a,
+        "POST",
+        &route,
+        json!({"idempotency_key":Uuid::now_v7(),"action":"reveal"}),
+    )
+    .await;
+    assert_eq!(done["run"]["state"], "completed");
+    assert_eq!(done["run"]["skill_progress"]["ungraded_count"], 1);
+    let award = api(
+        &s,
+        &a,
+        "GET",
+        "/api/v1/me/coins/learning-rewards",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(award["qualifying_units"], 0, "{award}");
+    let mut weak = preview_body(list, None);
+    weak["practice_mode"] = json!("skill_v1");
+    weak["skill_config"] = json!({"entry":"wordlist","question_types":["translation","spelling"]});
+    weak["weak_from_run_id"] = run["id"].clone();
+    let preview = api(&s, &a, "POST", &format!("{PLANS}/preview"), weak).await;
+    assert_eq!(preview["skill_preview"]["main_count"], 0, "{preview}");
 }

@@ -42,6 +42,10 @@ pub fn router() -> Router<AppState> {
             post(super::skills::remedies::submit),
         )
         .route(
+            "/api/v1/me/learning-runs/{id}/remedies/{remedy_id}/translation",
+            post(super::translation::steps::remedy::submit).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
             "/api/v1/me/learning-runs/{id}/questions/{question_id}/choice-explanation",
             get(super::choice_explanation::read),
         )

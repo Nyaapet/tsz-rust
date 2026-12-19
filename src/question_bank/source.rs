@@ -138,6 +138,26 @@ pub(crate) fn project_documents(
     profile: &str,
     structured_entries: &HashSet<Uuid>,
 ) -> Result<CandidateRows, AppError> {
+    project_candidates_for_use(allowed, level, profile, structured_entries, false)
+}
+
+/// Keep context-bound definitions private to the skill generator. They are never
+/// ordinary bank answers, exported entries or general purpose distractors.
+pub(crate) fn skill_documents(
+    allowed: Vec<&published::CurrentPublication>,
+    level: &str,
+    profile: &str,
+) -> Result<CandidateRows, AppError> {
+    project_candidates_for_use(allowed, level, profile, &HashSet::new(), true)
+}
+
+fn project_candidates_for_use(
+    allowed: Vec<&published::CurrentPublication>,
+    level: &str,
+    profile: &str,
+    structured_entries: &HashSet<Uuid>,
+    skill: bool,
+) -> Result<CandidateRows, AppError> {
     let dialect = if profile == "BrE" {
         Dialect::Uk
     } else {
@@ -154,7 +174,9 @@ pub(crate) fn project_documents(
                 continue;
             };
             for sense in &meanings.senses {
-                if sense.depends_on_context && !project_structured {
+                if (sense.depends_on_context && !project_structured && !skill)
+                    || (skill && rank(&sense.level) > rank(level))
+                {
                     continue;
                 }
                 let forms: Vec<_> = pos
@@ -192,12 +214,12 @@ pub(crate) fn project_documents(
                         continue;
                     }
                     let structured = project_structured && grammar_structure_id.is_some();
-                    if sense.depends_on_context && !structured {
+                    if sense.depends_on_context && !structured && !skill {
                         continue;
                     }
                     for form in &forms {
-                        let regular =
-                            !sense.depends_on_context && form.form_type.as_str() == "base";
+                        let regular = (!sense.depends_on_context || skill)
+                            && form.form_type.as_str() == "base";
                         if !regular && !structured {
                             continue;
                         }

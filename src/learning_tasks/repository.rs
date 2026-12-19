@@ -373,6 +373,7 @@ async fn add_choice_sources(
 ) -> Result<(), AppError> {
     let mut ids = Vec::new();
     let mut multi_ids = Vec::new();
+    let mut with_context = false;
     let policy = if access.practice_run.is_some() {
         super::question::structured::curated::Policy::load(tx).await?
     } else {
@@ -397,6 +398,10 @@ async fn add_choice_sources(
         if let Some(value) = q.answer_snapshot.get("choice").filter(|v| !v.is_null()) {
             let choice: crate::question_bank::learning::ChoiceSnapshot =
                 serde_json::from_value(value.clone()).map_err(AppError::internal)?;
+            with_context |= choice
+                .usage
+                .as_ref()
+                .is_some_and(|u| u.is_sentence == Some(true));
             ids.push(choice.content.target.source.entry_id);
             if !choice.deferred {
                 ids.extend(
@@ -421,8 +426,14 @@ async fn add_choice_sources(
     ids.sort();
     ids.dedup();
     if !ids.is_empty() {
-        access.choice_fingerprints =
-            crate::question_bank::learning::fingerprints(tx, &ids, usage, &access.entries).await?;
+        access.choice_fingerprints = crate::question_bank::learning::fingerprints(
+            tx,
+            &ids,
+            usage,
+            &access.entries,
+            with_context,
+        )
+        .await?;
     }
     if matches!(usage, LearningSourceUse::ExistingQuestion) && !access.denied_multiselect.is_empty()
     {
@@ -620,6 +631,11 @@ impl SourceAccess {
             else {
                 return false;
             };
+            if !snapshot.custom_options.is_empty()
+                && !super::skills::custom::available(&snapshot, self, q)
+            {
+                return false;
+            }
             let Some(word) = snapshot.custom_word else {
                 return false;
             };
@@ -740,12 +756,28 @@ pub fn question_view(
     let visible = access.available(q) && (a.is_some() || super::question::valid_question(q));
     let snapshot: AnswerSnapshot =
         serde_json::from_value(q.answer_snapshot.clone()).map_err(AppError::internal)?;
-    let meaning_choice = if visible
+    let meaning_choice = if visible && !snapshot.custom_options.is_empty() {
+        Some(LearningMeaningChoice {
+            custom: Some(true),
+            usage: None,
+            spelling: snapshot.answers[0].clone(),
+            options: snapshot
+                .custom_options
+                .iter()
+                .map(|o| LearningMeaningOption {
+                    pos_label: None,
+                    option_id: o.option_id.clone(),
+                    definition: o.word.definition.clone(),
+                })
+                .collect(),
+        })
+    } else if visible
         && matches!(
             question_type,
             crate::question_bank::learning::CHOICE_EN_TO_ZH
                 | crate::question_bank::learning::MULTI_SELECT
-        ) {
+        )
+    {
         snapshot
             .choice
             .as_ref()
@@ -762,7 +794,8 @@ pub fn question_view(
                     })
                     .collect::<Result<_, AppError>>()?;
                 Ok::<_, AppError>(LearningMeaningChoice {
-                    usage: None,
+                    custom: None,
+                    usage: choice.usage.clone(),
                     spelling: choice.content.target.spelling.clone(),
                     options,
                 })
@@ -821,6 +854,7 @@ pub fn question_view(
     let feedback = a
         .filter(|_| visible && !pending)
         .map(|a| LearningAnswerFeedback {
+            full_structure: snapshot.full_structure.clone(),
             follow_along_outcome: (a.grading_version == super::follow_along::GRADING_VERSION)
                 .then_some(match a.submitted_answer.as_str() {
                     "confirmed" => LearningFollowAlongOutcome::Confirmed,
@@ -845,6 +879,8 @@ pub fn question_view(
                     .filter(|o| o.correct)
                     .map(|o| o.definition.clone())
                     .collect()
+            } else if !snapshot.custom_options.is_empty() {
+                vec![snapshot.custom_word.as_ref().unwrap().definition.clone()]
             } else if meaning_choice.is_some() {
                 snapshot
                     .choice
@@ -857,7 +893,14 @@ pub fn question_view(
             correct_option_id: snapshot
                 .choice
                 .as_ref()
-                .map(|choice| choice.correct_option_id.clone()),
+                .map(|choice| choice.correct_option_id.clone())
+                .or_else(|| {
+                    snapshot
+                        .custom_options
+                        .iter()
+                        .find(|o| Some(o.item_id) == q.custom_item_id)
+                        .map(|o| o.option_id.clone())
+                }),
             explanation: snapshot
                 .choice
                 .as_ref()
@@ -865,7 +908,7 @@ pub fn question_view(
         });
     let spoken = snapshot.follow_along.is_some();
     let form_spelling = (visible
-        && snapshot.form_spelling
+        && (snapshot.form_spelling || (a.is_some() && snapshot.post_answer_form))
         && !spoken
         && snapshot.choice.is_none()
         && multi_select.is_none())
@@ -968,9 +1011,13 @@ pub async fn run_view(
             progress.count(&mut translations);
         }
     }
+    let skill_progress = super::skills::progress(tx, row).await?;
+    if let Some(independent) = skill_progress.as_ref().and_then(|s| s.independent_use) {
+        translations.independent_count = independent;
+    }
     let translation_summary = (translations.question_count > 0).then_some(translations);
     Ok(LearningRun {
-        skill_progress: super::skills::progress(tx, row).await?,
+        skill_progress,
         adaptive: super::adaptive::progress(tx, row).await?,
         translation_summary,
         practice_mode: row.practice_mode.clone(),

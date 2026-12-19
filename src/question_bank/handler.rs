@@ -42,6 +42,15 @@ pub async fn capabilities(
                 "resume_wordlist_v1".into(),
                 "choice_explanation_v1".into(),
             ];
+            if state.learning_skills_enabled
+                && crate::learning_tasks::skills::capable(&headers)
+                && headers
+                    .get("x-tsz-learning-capabilities")
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|s| s.split(',').any(|k| k.trim() == "skill-text-v1"))
+            {
+                features.push("skill_text_v1".into());
+            }
             if handwriting_supported {
                 features.push("spelling_handwriting_v1".into());
             }

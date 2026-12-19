@@ -171,7 +171,7 @@ pub async fn answer(
         crate::learning_tasks::follow_along::GRADING_VERSION
     } else if snapshot.multi_select.is_some() {
         mastery::SET_GRADING
-    } else if snapshot.choice.is_some() {
+    } else if snapshot.choice.is_some() || !snapshot.custom_options.is_empty() {
         crate::question_bank::learning::GRADING
     } else {
         GRADING_VERSION
@@ -236,7 +236,9 @@ pub async fn answer(
                 (value.clone(), value, correct)
             }
             (SubmitLearningAnswer::Text { answer, .. }, None) => {
-                let (normalized, correct) = if snapshot.choice.is_some() {
+                let (normalized, correct) = if !snapshot.custom_options.is_empty() {
+                    super::super::skills::custom::grade(&snapshot, q, answer)?
+                } else if snapshot.choice.is_some() {
                     crate::question_bank::learning::grade(&snapshot, answer)?
                 } else {
                     grade_spelling(&snapshot, answer)?
