@@ -93,8 +93,7 @@ impl CycleView {
             && access.lists.len() == t.wordlist_ids.len()
             && !super::stale_targets(rows, &access).is_empty()
         {
-            let catalogue = super::preview_cache::catalogue_version(tx).await?;
-            Some(super::check_in::board_version(catalogue, t, &access, rows))
+            Some(super::check_in::board_version(tx, t, &access, rows).await?)
         } else {
             None
         };

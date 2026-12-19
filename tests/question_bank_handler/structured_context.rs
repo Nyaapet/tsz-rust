@@ -906,9 +906,18 @@ async fn background_multiselect_review_is_scoped_and_fail_closed(pool: PgPool) {
     let stale = structured_request(&f, "POST", endpoint, input.clone()).await;
     assert_eq!(stale["eligible_count"], 0, "{stale}");
     assert_eq!(stale["reasons"][0], PREPARING, "{stale}");
+    let board = "/api/v1/me/study-tasks";
+    let before_review = structured_request(&f, "GET", board, Value::Null).await;
+    assert_eq!(
+        before_review["items"][0]["blocked"], true,
+        "{before_review}"
+    );
     assert!(run_multiselect_review_once(&pool, &agent).await.unwrap());
     let refreshed = structured_request(&f, "POST", &cycle_endpoint, cycle_input).await;
     assert_eq!(refreshed["preview"]["eligible_count"], 2, "{refreshed}");
+
+    let after_review = structured_request(&f, "GET", board, Value::Null).await;
+    assert_eq!(after_review["items"][0]["blocked"], false, "{after_review}");
 
     if mock_requests {
         let publication = "SELECT current_publication_id,wordlist_archive_generation

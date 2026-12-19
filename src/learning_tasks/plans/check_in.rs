@@ -21,12 +21,12 @@ pub(super) fn board_groups(candidates: &HashMap<Uuid, Candidate>) -> HashMap<Uui
 
 // A new distractor can turn an empty result into a usable one. Invalidate
 // both positive and negative results on any catalogue or source revision.
-pub(super) fn board_version(
-    catalogue: String,
+pub(super) async fn board_version(
+    tx: &mut Tx<'_>,
     task: &LearningTask,
     access: &SourceAccess,
     rows: &[Unit],
-) -> serde_json::Value {
+) -> Result<serde_json::Value, AppError> {
     let lists: Vec<_> = task
         .wordlist_ids
         .iter()
@@ -34,7 +34,32 @@ pub(super) fn board_version(
         .collect();
     let mut targets: Vec<_> = stale_targets(rows, access).into_values().collect();
     targets.sort_unstable();
-    serde_json::json!([1, catalogue, task.revision, lists, targets])
+    // The single-choice catalogue counter does not cover asynchronous
+    // multi-select reviews or the formal evidence and spelling labels.
+    // Scope review material to this cycle and store only its digest.
+    let publications: Vec<_> = rows
+        .iter()
+        .filter_map(|u| u.question.publication_id)
+        .collect();
+    let inputs: String = sqlx::query_scalar(
+        "SELECT encode(sha256(convert_to(jsonb_build_array(
+            (SELECT coalesce(sum(revision),0) FROM learning_source.choice_preview_catalogue_version),
+            (SELECT revision FROM dictionary.multiselect_evidence_release),
+            (SELECT jsonb_build_array(c.input_sha256,c.source_version,c.parser_version)
+               FROM dictionary.content_imports c JOIN dictionary.datasets d ON d.id=c.dataset_id
+              WHERE d.status='active'),
+            (SELECT jsonb_agg(jsonb_build_array(code,name_zh) ORDER BY code) FROM catalog.sub_parts_of_speech),
+            (SELECT jsonb_agg(jsonb_build_array(cache_key,result,pending) ORDER BY cache_key)
+               FROM learning_source.multiselect_review_jobs WHERE publication_id=ANY($1))
+        )::text, 'UTF8')), 'hex')",
+    ).bind(publications).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
+    Ok(serde_json::json!([
+        2,
+        inputs,
+        task.revision,
+        lists,
+        targets
+    ]))
 }
 
 pub(super) async fn cache_groups(
@@ -143,6 +168,7 @@ async fn project(tx: &mut Tx<'_>, affected: Vec<Affected>, backfill: bool) -> Re
         let rows = units(tx, cycle.id).await?;
         let questions: Vec<_> = rows.iter().map(|u| &u.question).collect();
         let access = projection_sources(tx, user_id, &task.wordlist_ids, &questions).await?;
+        let version = board_version(tx, &task, &access, &rows).await?;
         let replacements = replacement_options(
             tx,
             &task,
@@ -157,7 +183,8 @@ async fn project(tx: &mut Tx<'_>, affected: Vec<Affected>, backfill: bool) -> Re
             && access.lists.len() == task.wordlist_ids.len()
             && catalogue == preview_cache::catalogue_version(tx).await?
         {
-            let version = board_version(catalogue, &task, &access, &rows);
+            // Use the pre-computation stamp so later review results cannot
+            // be attributed to a calculation which did not observe them.
             cache_groups(tx, cycle.id, &version, &board_groups(&replacements)).await?;
         }
         let mut groups = serde_json::Map::new();
