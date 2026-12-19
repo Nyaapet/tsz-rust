@@ -272,6 +272,8 @@ pub struct SourceAccess {
     pub choice_fingerprints: std::collections::HashSet<String>,
     pub lists: HashMap<Uuid, (i64, Option<i64>)>,
     pub(crate) entries: HashMap<Uuid, CurrentPublication>,
+    // A board can check publication identity without deserializing document bodies.
+    board_entries: HashMap<Uuid, (Uuid, i64, bool)>,
     pub members: HashMap<(Uuid, Uuid), Uuid>,
     pub ordered: Vec<(Uuid, Uuid)>,
     /// Per source, the public generations whose deletion grace is still open.
@@ -310,6 +312,7 @@ pub async fn sources_for_questions(
         &refs,
         LearningSourceUse::ExistingQuestion,
         Some(run.started_at),
+        None,
     )
     .await?;
     Ok(access)
@@ -353,6 +356,7 @@ async fn with_unit_choices(
         questions,
         LearningSourceUse::NewQuestion,
         None,
+        None,
     )
     .await?;
     Ok(access)
@@ -371,6 +375,7 @@ async fn add_choice_sources(
     questions: &[&QuestionRow],
     usage: LearningSourceUse,
     started_at: Option<DateTime<Utc>>,
+    cache: Option<&BoardFingerprints>,
 ) -> Result<(), AppError> {
     let mut ids = Vec::new();
     let mut multi_ids = Vec::new();
@@ -444,14 +449,18 @@ async fn add_choice_sources(
     ids.sort();
     ids.dedup();
     if !ids.is_empty() {
-        access.choice_fingerprints = crate::question_bank::learning::fingerprints(
-            tx,
-            &ids,
-            usage,
-            &access.entries,
-            with_context,
-        )
-        .await?;
+        access.choice_fingerprints = if let Some(cache) = cache {
+            cache.resolve(tx, &ids, usage, with_context).await?
+        } else {
+            crate::question_bank::learning::fingerprints(
+                tx,
+                &ids,
+                usage,
+                &access.entries,
+                with_context,
+            )
+            .await?
+        };
     }
     if matches!(usage, LearningSourceUse::ExistingQuestion) && !access.denied_multiselect.is_empty()
     {
@@ -508,11 +517,61 @@ enum SourceScope<'a> {
     Memberships(Option<&'a [Uuid]>),
 }
 
-/// A board only needs membership and generation for plain cycle questions.
-/// Never share run-specific deletion grace or a candidate pool across cycles.
+// Public catalogue projections only. The counter covers publications, review
+// generations and eligibility. Lock before checking it, including on hits.
+#[derive(Default)]
+pub(super) struct BoardFingerprints(std::sync::Mutex<std::collections::VecDeque<FingerprintBatch>>);
+struct FingerprintBatch {
+    version: String,
+    entries: Vec<Uuid>,
+    existing: bool,
+    context: bool,
+    values: std::collections::HashSet<String>,
+}
+
+impl BoardFingerprints {
+    async fn resolve(
+        &self,
+        tx: &mut Tx<'_>,
+        ids: &[Uuid],
+        usage: LearningSourceUse,
+        context: bool,
+    ) -> Result<std::collections::HashSet<String>, AppError> {
+        use super::plans::preview_cache::catalogue_version;
+        published::lock_learning_entries(tx, ids).await?;
+        let version = catalogue_version(tx).await?;
+        let existing = matches!(usage, LearningSourceUse::ExistingQuestion);
+        if let Some(hit) = self.0.lock().unwrap().iter().find(|batch| {
+            batch.version == version
+                && batch.entries == ids
+                && batch.existing == existing
+                && batch.context == context
+        }) {
+            return Ok(hit.values.clone());
+        }
+        let values =
+            crate::question_bank::learning::fingerprints(tx, ids, usage, &HashMap::new(), context)
+                .await?;
+        if ids.len() <= 512 && values.len() <= 4096 && catalogue_version(tx).await? == version {
+            let mut cache = self.0.lock().unwrap();
+            cache.truncate(63);
+            cache.push_front(FingerprintBatch {
+                version,
+                entries: ids.to_vec(),
+                existing,
+                context,
+                values: values.clone(),
+            });
+        }
+        Ok(values)
+    }
+}
+
+/// Shared membership and publication identities for a locked batch. Question
+/// options are checked per cycle. Run-specific deletion grace uses separate access.
 pub(super) struct BoardSources {
     access: SourceAccess,
-    generations: HashMap<Uuid, i64>,
+    pub(super) fingerprints: std::sync::Arc<BoardFingerprints>,
 }
 
 impl BoardSources {
@@ -521,6 +580,7 @@ impl BoardSources {
         auth: &AuthUser,
         lists: &[Uuid],
         cycles: &[Uuid],
+        fingerprints: std::sync::Arc<BoardFingerprints>,
     ) -> Result<Option<Self>, AppError> {
         let entries: Vec<Uuid> = sqlx::query_scalar(
             "SELECT DISTINCT entry_id FROM learning_cycle_units
@@ -533,7 +593,7 @@ impl BoardSources {
         if entries.is_empty() || entries.len() > 1000 {
             return Ok(None);
         }
-        let access = source_access(
+        let mut access = source_access(
             tx,
             auth.subject,
             lists,
@@ -541,36 +601,76 @@ impl BoardSources {
             None,
         )
         .await?;
-        let rows: Vec<(Uuid, i64)> = sqlx::query_as(
-            "SELECT entry_id,wordlist_archive_generation FROM private_practice.current_publications
-             WHERE entry_id=ANY($1) AND is_next AND teaching_eligible",
-        )
-        .bind(&entries)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(AppError::internal)?;
+        if access.practice_run.is_some() {
+            return Ok(None);
+        }
+        access.load_board_entries(tx, &entries, true).await?;
         Ok(Some(Self {
             access,
-            generations: rows.into_iter().collect(),
+            fingerprints,
         }))
     }
 
-    pub(super) fn supports(q: &QuestionRow) -> bool {
-        q.custom_item_id.is_none()
-            && ["choice", "multi_select", "dictation"].iter().all(|key| {
-                q.answer_snapshot
-                    .get(key)
-                    .is_none_or(serde_json::Value::is_null)
-            })
+    pub(super) async fn cycle(
+        &mut self,
+        tx: &mut Tx<'_>,
+        questions: &[&QuestionRow],
+    ) -> Result<&SourceAccess, AppError> {
+        let access = &mut self.access;
+        access.multi_publications.clear();
+        access.denied_multiselect.clear();
+        access.choice_fingerprints.clear();
+        access.dictation.clear();
+        add_choice_sources(
+            tx,
+            access,
+            questions,
+            LearningSourceUse::NewQuestion,
+            None,
+            Some(&self.fingerprints),
+        )
+        .await?;
+        Ok(access)
     }
+}
 
-    pub(super) fn can_practice(&self, q: &QuestionRow) -> bool {
-        self.access.has_membership(q)
-            && q.entry_id
-                .and_then(|id| self.generations.get(&id))
-                .is_some_and(|g| Some(*g) == q.entry_archive_generation)
-            && super::question::valid_question(q)
+pub(super) async fn board_run_sources(
+    tx: &mut Tx<'_>,
+    auth: &AuthUser,
+    lists: &[Uuid],
+    run: &RunRow,
+    questions: &[QuestionRow],
+    cache: &BoardFingerprints,
+) -> Result<SourceAccess, AppError> {
+    let mut entries: Vec<_> = questions.iter().filter_map(|q| q.entry_id).collect();
+    entries.sort_unstable();
+    entries.dedup();
+    if entries.len() > 1000 {
+        return Err(invalid("来源超过 1000 个词条，请拆分任务"));
     }
+    let mut access = source_access(
+        tx,
+        auth.subject,
+        lists,
+        SourceScope::Memberships(Some(&entries)),
+        Some(run),
+    )
+    .await?;
+    if access.practice_run.is_some() {
+        return sources_for_questions(tx, auth, lists, run, questions).await;
+    }
+    access.load_board_entries(tx, &entries, false).await?;
+    let refs: Vec<_> = questions.iter().collect();
+    add_choice_sources(
+        tx,
+        &mut access,
+        &refs,
+        LearningSourceUse::ExistingQuestion,
+        Some(run.started_at),
+        Some(cache),
+    )
+    .await?;
+    Ok(access)
 }
 
 /// Progress reads the whole list, loading publication snapshots in bounded batches.
@@ -702,12 +802,45 @@ async fn source_access(
         choice_fingerprints: Default::default(),
         lists,
         entries,
+        board_entries: Default::default(),
         members: members.iter().map(|(l, e, m)| ((*l, *e), *m)).collect(),
         ordered: members.into_iter().map(|(l, e, _)| (l, e)).collect(),
         grace,
     })
 }
 impl SourceAccess {
+    async fn load_board_entries(
+        &mut self,
+        tx: &mut Tx<'_>,
+        ids: &[Uuid],
+        new_only: bool,
+    ) -> Result<(), AppError> {
+        let rows: Vec<(Uuid, Uuid, i64, bool)> = sqlx::query_as(
+            "SELECT entry_id,publication_id,wordlist_archive_generation,is_next AND teaching_eligible
+             FROM learning_source.current_publications WHERE entry_id=ANY($1)
+               AND (NOT $2 OR (is_next AND teaching_eligible))",
+        ).bind(ids).bind(new_only).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
+        self.board_entries = rows
+            .into_iter()
+            .map(|(id, publication, generation, eligible)| {
+                (id, (publication, generation, eligible))
+            })
+            .collect();
+        Ok(())
+    }
+
+    pub(super) fn publication_identity(&self, entry: &Uuid) -> Option<(Uuid, i64, bool)> {
+        self.board_entries.get(entry).copied().or_else(|| {
+            self.entries.get(entry).map(|p| {
+                (
+                    p.publication_id,
+                    p.archive_generation,
+                    p.is_next && p.teaching_eligible,
+                )
+            })
+        })
+    }
+
     pub(crate) fn new_learning_publication(&self, entry: &Uuid) -> Option<&CurrentPublication> {
         self.entries
             .get(entry)
@@ -802,12 +935,12 @@ impl SourceAccess {
         }
         let entry_available = q
             .entry_id
-            .and_then(|id| self.entries.get(&id))
-            .is_some_and(|p| {
-                Some(p.archive_generation) == q.entry_archive_generation
+            .and_then(|id| self.publication_identity(&id))
+            .is_some_and(|(_, generation, eligible)| {
+                Some(generation) == q.entry_archive_generation
                     && ((q.answer_snapshot.get("translation").is_none()
                         && q.answer_snapshot.get("dictation").is_none())
-                        || (p.is_next && p.teaching_eligible))
+                        || eligible)
             });
         if let Some(generations) = self.grace.get(&q.source_wordlist_id) {
             // The wordlist and its membership may already be gone. Frozen question

@@ -33,10 +33,15 @@ async fn run_sources(
     auth: &AuthUser,
     lists: &[Uuid],
     run: &RunRow,
+    cache: Option<&BoardFingerprints>,
 ) -> Result<RunSources, AppError> {
     let start = Instant::now();
     let questions = questions(tx, run.id).await?;
-    let access = sources_for_questions(tx, auth, lists, run, &questions).await?;
+    let access = if let Some(cache) = cache {
+        board_run_sources(tx, auth, lists, run, &questions, cache).await?
+    } else {
+        sources_for_questions(tx, auth, lists, run, &questions).await?
+    };
     if start.elapsed().as_millis() >= 100 {
         tracing::info!(
             event = "plan_run_sources",
@@ -56,9 +61,9 @@ pub(super) async fn summarize(
     current: Option<&RunRow>,
 ) -> Result<LearningCycle, AppError> {
     let plan_meta = meta(tx, t.id).await?;
-    let view = CycleView::load(tx, auth, t, c, rows, &plan_meta, false).await?;
+    let view = CycleView::load(tx, auth, t, c, rows, &plan_meta, CycleRead::Full).await?;
     let current = if let Some(r) = current.filter(|r| r.state == LearningRunState::Active) {
-        Some((r, run_sources(tx, auth, &t.wordlist_ids, r).await?))
+        Some((r, run_sources(tx, auth, &t.wordlist_ids, r, None).await?))
     } else {
         None
     };
@@ -72,6 +77,11 @@ struct CycleView {
     replacements: HashMap<Uuid, Option<Uuid>>,
 }
 
+enum CycleRead<'a> {
+    Full,
+    Board(Option<&'a mut BoardSources>),
+}
+
 impl CycleView {
     async fn load(
         tx: &mut Tx<'_>,
@@ -80,20 +90,30 @@ impl CycleView {
         c: &CycleRow,
         rows: &[Unit],
         plan_meta: &PlanMeta,
-        board: bool,
+        read: CycleRead<'_>,
     ) -> Result<Self, AppError> {
         let start = Instant::now();
         let refs: Vec<_> = rows.iter().map(|u| &u.question).collect();
-        let access = sources_for_units(tx, auth, &t.wordlist_ids, &refs).await?;
+        let is_board = matches!(read, CycleRead::Board(_));
+        let full;
+        let compact = matches!(read, CycleRead::Board(Some(_)));
+        let access = if let CycleRead::Board(Some(sources)) = read {
+            sources.cycle(tx, &refs).await?
+        } else {
+            full = sources_for_units(tx, auth, &t.wordlist_ids, &refs).await?;
+            &full
+        };
         let sources_ms = start.elapsed().as_millis() as u64;
         let replacement_start = Instant::now();
-        let version = if board
-            && t.question_type.as_deref() == Some(crate::question_bank::learning::MULTI_SELECT)
+        let multi =
+            t.question_type.as_deref() == Some(crate::question_bank::learning::MULTI_SELECT);
+        let stale = multi && !super::stale_targets(rows, access).is_empty();
+        let version = if is_board
+            && stale
             && access.practice_run.is_none()
             && access.lists.len() == t.wordlist_ids.len()
-            && !super::stale_targets(rows, &access).is_empty()
         {
-            Some(super::check_in::board_version(tx, t, &access, rows).await?)
+            Some(super::check_in::board_version(tx, t, access, rows).await?)
         } else {
             None
         };
@@ -104,7 +124,25 @@ impl CycleView {
         } else {
             None
         };
-        let replacements = if let Some(groups) = cached {
+        let refreshed;
+        let (access, version) = if compact && stale && cached.is_none() {
+            // Only candidate regeneration needs the full documents. Recompute
+            // the stamp from the same access used to build replacements.
+            refreshed = sources_for_units(tx, auth, &t.wordlist_ids, &refs).await?;
+            let stamp = if refreshed.lists.len() == t.wordlist_ids.len()
+                && refreshed.practice_run.is_none()
+            {
+                Some(super::check_in::board_version(tx, t, &refreshed, rows).await?)
+            } else {
+                None
+            };
+            (&refreshed, stamp)
+        } else {
+            (access, version)
+        };
+        let replacements = if !stale {
+            HashMap::new()
+        } else if let Some(groups) = cached {
             groups.0
         } else {
             let candidates = super::replacement_options(
@@ -113,7 +151,7 @@ impl CycleView {
                 c,
                 plan_meta,
                 rows,
-                &access,
+                access,
                 super::ReplacementUse::Availability,
             )
             .await?;
@@ -215,6 +253,9 @@ impl CycleView {
 }
 
 mod batch;
+mod board;
+pub(crate) use board::BoardReads;
+use std::sync::Arc;
 
 pub async fn detail(pool: &PgPool, auth: &AuthUser, id: Uuid) -> Result<LearningPlan, AppError> {
     let lists = task_lists(pool, auth, id).await?;
@@ -229,40 +270,43 @@ async fn plan_view(
     auth: &AuthUser,
     plan: batch::PlanRow,
     at: chrono::DateTime<chrono::Utc>,
-    cycle_row: Option<(batch::TaskCycle, Option<&BoardSources>)>,
+    mut cycle_row: Option<(batch::TaskCycle, Option<&mut BoardSources>)>,
     rr: Option<RunRow>,
     progress: Option<mastery::CycleProgress>,
 ) -> Result<LearningPlan, AppError> {
     let batch::PlanRow { task: t, meta: m } = plan;
     let (day, _, next_day_at) = business_window(at);
-    let c = cycle_row.as_ref().map(|(row, _)| &row.cycle);
-    let cycle_data = if let Some((row, sources)) = &cycle_row {
+    let board = cycle_row.as_ref().is_some_and(|(row, _)| row.board);
+    let cache = cycle_row
+        .as_ref()
+        .and_then(|(_, sources)| sources.as_ref().map(|s| s.fingerprints.clone()));
+    let cycle_data = if let Some((row, sources)) = &mut cycle_row {
         let c = &row.cycle;
         let rows = units(tx, c.id).await?;
-        let view = if let Some(sources) = sources
-            && rows.iter().all(|u| BoardSources::supports(&u.question))
-        {
-            CycleView {
-                mastery: progress.is_some(),
-                available: rows
-                    .iter()
-                    .filter(|u| sources.can_practice(&u.question))
-                    .map(|u| u.question.id)
-                    .collect(),
-                replacements: HashMap::new(),
-            }
-        } else {
-            CycleView::load(tx, auth, &t, c, &rows, &m, row.board).await?
-        };
+        let view = CycleView::load(
+            tx,
+            auth,
+            &t,
+            c,
+            &rows,
+            &m,
+            if board {
+                CycleRead::Board(sources.take())
+            } else {
+                CycleRead::Full
+            },
+        )
+        .await?;
         Some((c, rows, view))
     } else {
         None
     };
     let run_data = if let Some(r) = &rr {
-        Some(run_sources(tx, auth, &t.wordlist_ids, r).await?)
+        Some(run_sources(tx, auth, &t.wordlist_ids, r, cache.as_deref()).await?)
     } else {
         None
     };
+    let c = cycle_data.as_ref().map(|(c, _, _)| *c);
     let current = rr.as_ref().zip(run_data.as_ref());
     let current_run = if let Some((r, data)) = current {
         Some(run_view(tx, r, &data.questions, &data.access).await?)
@@ -599,7 +643,7 @@ async fn page_rows(
     p: u32,
     s: u32,
     filter: &PlanFilter,
-    view: batch::View,
+    view: batch::View<'_>,
 ) -> Result<Vec<(Uuid, Vec<Uuid>)>, AppError> {
     // The home page can resume wordlist practice, but it must not take up a personal task slot.
     sqlx::query_as(
@@ -618,7 +662,7 @@ async fn page_rows(
     .bind(filter.include_configured)
     .bind(filter.include_follow_along)
     .bind(filter.include_translation)
-    .bind(view == batch::View::Featured)
+    .bind(matches!(view, batch::View::Featured))
     .bind(i64::from(s))
     .bind(i64::from(p - 1) * i64::from(s))
     .bind(filter.include_adaptive)
@@ -631,12 +675,15 @@ async fn page_rows(
 // Reuse capability filtering and ordered private-practice grant boundaries.
 // Board summaries omit source cards and do not stop at the first ready item.
 pub(super) async fn board_plans(
-    pool: &PgPool,
+    app: &crate::state::AppState,
     auth: &AuthUser,
     filter: PlanFilter,
     history: bool,
     activity: &[super::study::Activity],
-) -> Result<Vec<LearningPlan>, AppError> {
+    day: chrono::NaiveDate,
+    requested: Instant,
+) -> Result<Vec<Arc<LearningPlan>>, AppError> {
+    let pool = &app.pool;
     let mut tx = begin_plan_read(pool, auth, &[]).await?;
     let state = if history {
         LearningTaskState::Archived
@@ -653,25 +700,57 @@ pub(super) async fn board_plans(
         if activity.iter().any(|m| m.direct) {
             batch::View::Featured
         } else {
-            batch::View::Board
+            batch::View::Board(&app.board_reads.fingerprints)
         },
     )
     .await?;
     tx.commit().await.map_err(AppError::internal)?;
     let mut visible: HashMap<_, _> = rows.into_iter().collect();
     let mut groups = HashMap::<Vec<Uuid>, Vec<Uuid>>::new();
-    let mut items = Vec::new();
-    let mut resumed = false;
+    let mut direct = Vec::new();
     for m in activity {
         let Some(lists) = visible.remove(&m.id) else {
             continue;
         };
-        if !m.direct {
+        if m.direct {
+            direct.push((lists, m.id));
+        } else {
             groups.entry(lists).or_default().push(m.id);
-        } else if !resumed {
-            // Direct practice is excluded from upcoming and its total. A
-            // revoked grant or invalidated question must let the next run win.
-            match batch::load(pool, auth, &lists, &[m.id], batch::View::Board).await {
+        }
+    }
+    let ordinary = async {
+        let mut items = Vec::new();
+        for (lists, ids) in groups {
+            for chunk in ids.chunks(50) {
+                let key = board::BatchKey {
+                    student: auth.subject,
+                    security_version: auth.security_version,
+                    day,
+                    history,
+                    lists: lists.clone(),
+                    tasks: chunk.to_vec(),
+                };
+                match app.board_reads.load(pool, auth, key, requested).await {
+                    Ok(plans) => items.extend(plans.into_iter().filter(|p| p.task.state == state)),
+                    Err(err) if err.status_code() == axum::http::StatusCode::NOT_FOUND => continue,
+                    Err(err) => return Err(err),
+                }
+            }
+        }
+        Ok(items)
+    };
+    let resume = async {
+        // Only the first eligible direct run can win the resume slot.
+        for (lists, id) in direct {
+            match batch::load(
+                pool,
+                auth,
+                &lists,
+                &[id],
+                batch::View::Board(&app.board_reads.fingerprints),
+            )
+            .await
+            {
                 Ok(plans) => {
                     if let Some(plan) = plans.into_iter().find(|p| {
                         p.task.state == state
@@ -680,24 +759,17 @@ pub(super) async fn board_plans(
                                 .as_ref()
                                 .is_some_and(|r| r.state == LearningRunState::Active)
                     }) {
-                        items.push(plan);
-                        resumed = true;
+                        return Ok(Some(Arc::new(plan)));
                     }
                 }
                 Err(e) if e.status_code() == axum::http::StatusCode::NOT_FOUND => continue,
                 Err(e) => return Err(e),
             }
         }
-    }
-    for (lists, ids) in groups {
-        for chunk in ids.chunks(50) {
-            match batch::load(pool, auth, &lists, chunk, batch::View::Board).await {
-                Ok(plans) => items.extend(plans.into_iter().filter(|p| p.task.state == state)),
-                Err(err) if err.status_code() == axum::http::StatusCode::NOT_FOUND => continue,
-                Err(err) => return Err(err),
-            }
-        }
-    }
+        Ok(None)
+    };
+    let (mut items, resumed) = tokio::try_join!(ordinary, resume)?;
+    items.extend(resumed);
     Ok(items)
 }
 
