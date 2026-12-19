@@ -424,3 +424,94 @@ async fn dictation_batch_pauses_on_draft_drift_without_spending(pool: PgPool) {
     assert_eq!(paused["spent_characters"], 0);
     assert_eq!(paused["published"], 0);
 }
+
+async fn preflight_one(state: &AppState, actor: Uuid, item: &Value) -> (String, Value) {
+    let (status, draft) = full_call(
+        state,
+        actor,
+        "POST",
+        BATCHES,
+        json!({"request_id":Uuid::now_v7(),"items":[item]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let path = format!("{BATCHES}/{}", draft["id"].as_str().unwrap());
+    assert_eq!(
+        full_call(
+            state,
+            actor,
+            "POST",
+            &format!("{path}/preflight"),
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    for _ in 0..2 {
+        tsz_rust::dictation_batches::run_once(state).await.unwrap();
+    }
+    let (_, batch) = full_call(state, actor, "GET", &path, Value::Null).await;
+    (path, batch)
+}
+
+#[sqlx::test]
+async fn dictation_batch_blocks_unusable_answers_before_approval(pool: PgPool) {
+    let actor = publisher(&pool).await;
+    sqlx::query("UPDATE admins SET role='super_admin' WHERE id=$1")
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (state, mut rows) = setup(&pool, actor, false).await;
+    for answer in ["cent", "Meet"] {
+        rows[0]["answer"] = json!(answer);
+        let (_, batch) = preflight_one(&state, actor, &rows[0]).await;
+        assert_eq!(batch["state"], "blocked", "{answer}");
+        assert!(batch["manifest_hash"].is_null());
+        assert_eq!(batch["spent_characters"], 0);
+    }
+}
+
+#[sqlx::test]
+async fn dictation_batch_blocks_republishing_an_enabled_previous_accent(pool: PgPool) {
+    let actor = publisher(&pool).await;
+    sqlx::query("UPDATE admins SET role='super_admin' WHERE id=$1")
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (state, mut rows) = setup(&pool, actor, true).await;
+    let (path, ready) = preflight_one(&state, actor, &rows[0]).await;
+    assert_eq!(ready["state"], "ready", "{ready}");
+    let approval =
+        json!({"manifest_hash":ready["manifest_hash"],"max_characters":ready["quoted_characters"]});
+    assert_eq!(
+        full_call(&state, actor, "POST", &format!("{path}/approve"), approval)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    for _ in 0..2 {
+        tsz_rust::dictation_batches::run_once(&state).await.unwrap();
+    }
+    let (_, review) = full_call(&state, actor, "GET", &path, Value::Null).await;
+    let clip = &review["items"][0];
+    let verdict = json!({"items":[{"item_id":clip["id"],"sha256":clip["sha256"],"accepted":true}]});
+    assert_eq!(
+        full_call(&state, actor, "POST", &format!("{path}/review"), verdict)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    for _ in 0..3 {
+        tsz_rust::dictation_batches::run_once(&state).await.unwrap();
+    }
+    let (_, done) = full_call(&state, actor, "GET", &path, Value::Null).await;
+    assert_eq!(done["state"], "completed", "{done}");
+    rows[1]["publication_id"] = done["items"][0]["publication_id"].clone();
+    let (_, second) = preflight_one(&state, actor, &rows[1]).await;
+    assert_eq!(second["state"], "blocked");
+    assert_eq!(second["spent_characters"], 0);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM learning_dictation_materials m JOIN learning_source.next_entries e ON e.current_publication_id=m.publication_id WHERE m.enabled").fetch_one(&pool).await.unwrap(),1);
+}

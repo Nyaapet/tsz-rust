@@ -158,6 +158,16 @@ impl Batch {
         .await
         .map_err(AppError::internal)?
         .ok_or_else(|| conflict("当前发布或词条修订已变化"))?;
+        // Import locks the same entry before registering materials. A new publication
+        // would strand these existing materials on a no-longer-current snapshot.
+        let registered:bool=sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM learning_dictation_materials WHERE publication_id=$1 AND enabled)"
+        ).bind(self.publication).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
+        if registered {
+            return Err(conflict(
+                "当前发布已有启用的听写材料，请先核对旧材料的迁移范围",
+            ));
+        }
         let base = NextPublicationBase {
             poll_only: true,
             base_revision: revision,

@@ -1,7 +1,9 @@
 //! Resolve the exact published variant and the same inherited voice used by generation.
 use super::*;
 use crate::{
-    lexicon::dto::{RichTextV2, VoiceProfileV3, VoiceSettingV3},
+    learning_tasks::skills::dictation::supports_answer,
+    lexicon::dto::{Dialect, RichTextV2, VoiceProfileV3, VoiceSettingV3},
+    lexicon_next::assessment_document::StudentDocument,
     speech::{self, generated_source::GeneratedSpeechSource},
 };
 use serde::{Deserialize, Serialize};
@@ -48,10 +50,11 @@ pub(super) fn quote(request: &speech::SynthesisRequest) -> Result<(String, i32)>
 }
 
 pub(super) async fn resolve(tx: &mut Tx<'_>, c: &DictationCandidate) -> Result<Pin> {
-    let row: Option<(i64, Uuid, Value)> = sqlx::query_as(
-        "SELECT s.revision,(v->>'id')::uuid,v->'content'
+    let row: Option<(i64, Uuid, Value, sqlx::types::Json<StudentDocument>)> = sqlx::query_as(
+        "SELECT s.revision,(v->>'id')::uuid,v->'content',doc.snapshot
          FROM learning_source.next_entries n
          JOIN lexicon_next.publications p ON p.id=n.current_publication_id
+         JOIN learning_source.reviewed_publications doc ON doc.id=p.id AND doc.entry_id=n.id
          JOIN lexicon_next.entries e ON e.id=n.id AND p.revision=e.revision AND
              p.lifecycle_revision=e.lifecycle_revision
          JOIN lexicon_next.sentences s ON s.id=$4
@@ -75,8 +78,25 @@ pub(super) async fn resolve(tx: &mut Tx<'_>, c: &DictationCandidate) -> Result<P
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::internal)?;
-    let (revision, variant_id, content) =
+    let (revision, variant_id, content, sqlx::types::Json(document)) =
         row.ok_or_else(|| conflict("发布、词义、例句、口音或已有录音不符合清单"))?;
+    let (profile_name, dialect) = match c.accent {
+        DictationAccent::Uk => ("BrE", Dialect::Uk),
+        DictationAccent::Us => ("AmE", Dialect::Us),
+    };
+    if document.id != c.entry_id
+        || !supports_answer(
+            &document.for_questions(Some(profile_name)),
+            c.sense_id,
+            dialect,
+            &c.sentence,
+            &c.answer,
+        )
+    {
+        return Err(conflict(
+            "答案必须是当前词义和口音的可用词形，并能在例句中唯一挖空",
+        ));
+    }
     let text = RichTextV2 {
         version: 2,
         text: c.sentence.clone(),
