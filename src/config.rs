@@ -112,6 +112,8 @@ pub struct Config {
     /// Opt in exactly one existing batch on the test-resources deployment.
     #[serde(default)]
     pub dictation_auto_review_batch: Option<uuid::Uuid>,
+    #[serde(skip)]
+    pub dictation_bulk_approval: Option<crate::dictation_batches::model::DictationBulkScope>,
     /// 邀请奖励默认关闭；金额缺省时不发放。
     #[serde(default)]
     pub invitation_reward_enabled: bool,
@@ -278,7 +280,17 @@ impl Config {
             crate::test_resources::TestResourcesConfig::from_pairs(&pairs, &object_storage)
                 .map_err(envy::Error::Custom)?;
         let interface_languages = crate::i18n::InterfaceLanguages::from_pairs(&pairs)?;
+        let bulk_approval = pairs.iter().find(|(key, _)| key == "DICTATION_BULK_APPROVAL")
+            .map(|(_, value)| {
+                use crate::dictation_batches::model::DictationBulkScope;
+                DictationBulkScope::from_config(value)
+                    .filter(|_| test_resources.is_some() && azure_speech.is_some())
+                    .ok_or_else(|| envy::Error::Custom(
+                        "DICTATION_BULK_APPROVAL requires test resources, Azure speech and a valid batch scope".into(),
+                    ))
+            }).transpose()?;
         let mut cfg: Self = envy::from_iter(pairs)?;
+        cfg.dictation_bulk_approval = bulk_approval;
         cfg.interface_languages = interface_languages;
         cfg.object_storage = object_storage;
         cfg.test_resources = test_resources;

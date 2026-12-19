@@ -44,7 +44,7 @@ fn validate(input: &CreateDictationBatch) -> Result<()> {
     Ok(())
 }
 
-async fn operator(tx: &mut Tx<'_>, auth: &AdminAuth) -> Result<(i64, i64)> {
+pub(super) async fn operator(tx: &mut Tx<'_>, auth: &AdminAuth) -> Result<(i64, i64)> {
     let versions = authority(tx, auth.subject).await?;
     if versions.0 != auth.security_version {
         return Err(AppError::unauthorized(
@@ -163,6 +163,43 @@ pub(super) async fn expire(tx: &mut Tx<'_>, id: Uuid) -> Result<bool> {
     Ok(changed)
 }
 
+pub(super) async fn grant(
+    tx: &mut Tx<'_>,
+    id: Uuid,
+    actor: Uuid,
+    versions: (i64, i64),
+    hash: &str,
+    limit: i64,
+) -> Result<Uuid> {
+    let grant = Uuid::now_v7();
+    let updated = sqlx::query(
+        "WITH grant_row AS (
+         INSERT INTO dictation_batch_authorizations(
+             id,batch_id,actor_id,security_version,permission_version,
+             manifest_hash,max_characters,expires_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,transaction_timestamp()+interval '24 hours')
+         RETURNING expires_at)
+         UPDATE dictation_batches SET
+             authorization_id=$1,expires_at=grant_row.expires_at,max_characters=$7
+         FROM grant_row
+         WHERE id=$2 AND spent_characters<=$7",
+    )
+    .bind(grant)
+    .bind(id)
+    .bind(actor)
+    .bind(versions.0)
+    .bind(versions.1)
+    .bind(hash)
+    .bind(limit)
+    .execute(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
+    if updated.rows_affected() != 1 {
+        return Err(conflict("预算不能低于已使用额度"));
+    }
+    Ok(grant)
+}
+
 pub(super) async fn command(
     state: &AppState,
     auth: &AdminAuth,
@@ -211,32 +248,26 @@ pub(super) async fn command(
             {
                 return Err(conflict("审批摘要或预算不符，请刷新批次"));
             }
-            let grant = Uuid::now_v7();
-            let updated = sqlx::query(
-                "WITH grant_row AS (
-                 INSERT INTO dictation_batch_authorizations(
-                     id,batch_id,actor_id,security_version,permission_version,
-                     manifest_hash,max_characters,expires_at)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,clock_timestamp()+interval '24 hours')
-                 RETURNING expires_at)
-                 UPDATE dictation_batches SET
-                     authorization_id=$1,expires_at=grant_row.expires_at,max_characters=$7
-                 FROM grant_row
-                 WHERE id=$2 AND spent_characters<=$7",
+            let bulk_limit: Option<i64> = sqlx::query_scalar(
+                "SELECT (detail->>'max_characters')::bigint FROM dictation_batch_events
+                 WHERE batch_id=$1 AND kind='bulk_approved' ORDER BY id LIMIT 1",
             )
-            .bind(grant)
             .bind(id)
-            .bind(auth.subject)
-            .bind(security)
-            .bind(version)
-            .bind(&input.manifest_hash)
-            .bind(input.max_characters)
-            .execute(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await
             .map_err(AppError::internal)?;
-            if updated.rows_affected() != 1 {
-                return Err(conflict("预算不能低于已使用额度"));
+            if bulk_limit.is_some_and(|limit| input.max_characters > limit) {
+                return Err(conflict("不能超过本次批量审批分配的字符上限"));
             }
+            let grant = grant(
+                &mut tx,
+                id,
+                auth.subject,
+                (security, version),
+                &input.manifest_hash,
+                input.max_characters,
+            )
+            .await?;
             (
                 resume.unwrap_or(Generating),
                 "approved",

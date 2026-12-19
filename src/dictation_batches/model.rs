@@ -125,3 +125,52 @@ pub struct DictationBatch {
     #[sqlx(skip)]
     pub items: Vec<DictationBatchItem>,
 }
+
+#[derive(Clone, Debug)]
+pub struct DictationBulkScope {
+    pub(super) batch_ids: Vec<Uuid>,
+    pub(super) max_characters: i64,
+}
+
+impl DictationBulkScope {
+    pub fn new(mut batch_ids: Vec<Uuid>, max_characters: i64) -> Option<Self> {
+        batch_ids.sort_unstable();
+        ((2..=16).contains(&batch_ids.len())
+            && batch_ids.iter().all(|id| !id.is_nil())
+            && batch_ids.windows(2).all(|pair| pair[0] != pair[1])
+            && (1..=100_000_000).contains(&max_characters))
+        .then_some(Self {
+            batch_ids,
+            max_characters,
+        })
+    }
+
+    pub(crate) fn from_config(value: &str) -> Option<Self> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Scope {
+            batch_ids: Vec<Uuid>,
+            max_characters: i64,
+        }
+        let scope: Scope = serde_json::from_str(value).ok()?;
+        Self::new(scope.batch_ids, scope.max_characters)
+    }
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct DictationBulkBatch {
+    pub id: Uuid,
+    pub total: i64,
+    pub quoted_characters: i64,
+    pub max_characters: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct DictationBulkPlan {
+    pub manifest_hash: String,
+    pub approved: bool,
+    pub total: i64,
+    pub quoted_characters: i64,
+    pub max_characters: i64,
+    pub batches: Vec<DictationBulkBatch>,
+}

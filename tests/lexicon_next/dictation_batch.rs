@@ -698,3 +698,130 @@ async fn dictation_auto_review_reuses_assets_and_registers_by_entry(pool: PgPool
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     server.abort();
 }
+
+#[sqlx::test]
+async fn dictation_bulk_approval_is_atomic_scoped_and_replay_safe(pool: PgPool) {
+    let actor = publisher(&pool).await;
+    sqlx::query("UPDATE admins SET role='super_admin' WHERE id=$1")
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (mut state, rows) = setup(&pool, actor, false).await;
+    let endpoint = "/api/v1/admin/dictation-bulk-approval";
+    assert_eq!(
+        full_call(&state, actor, "GET", endpoint, Value::Null)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let mut ids = Vec::new();
+    for row in rows {
+        let (status, b) = full_call(
+            &state,
+            actor,
+            "POST",
+            BATCHES,
+            json!({"request_id":Uuid::now_v7(),"items":[row]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{b}");
+        let id = Uuid::parse_str(b["id"].as_str().unwrap()).unwrap();
+        ids.push(id);
+        let url = format!("{BATCHES}/{id}/preflight");
+        assert_eq!(
+            full_call(&state, actor, "POST", &url, Value::Null).await.0,
+            StatusCode::OK
+        );
+    }
+    for _ in 0..4 {
+        tsz_rust::dictation_batches::run_once(&state).await.unwrap();
+    }
+    let max: i64 = sqlx::query_scalar(
+        "SELECT sum((quoted_characters * 11 + 9) / 10)::bigint FROM dictation_batches WHERE id=ANY($1)",
+    ).bind(&ids).fetch_one(&pool).await.unwrap();
+    state.dictation_bulk_approval = Some(
+        tsz_rust::dictation_batches::model::DictationBulkScope::new(ids.clone(), max).unwrap(),
+    );
+    let (status, plan) = full_call(&state, actor, "GET", endpoint, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{plan}");
+    assert_eq!(plan["approved"], false);
+    assert_eq!(plan["max_characters"], max);
+    let reviewer = publisher(&pool).await;
+    sqlx::query("UPDATE admins SET role='super_admin' WHERE id=$1")
+        .bind(reviewer)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        full_call(&state, reviewer, "GET", endpoint, Value::Null)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let request = json!({"manifest_hash":plan["manifest_hash"],"max_characters":max});
+    let (bad, _) = full_call(
+        &state,
+        actor,
+        "POST",
+        endpoint,
+        json!({"manifest_hash":plan["manifest_hash"],"max_characters":max+1}),
+    )
+    .await;
+    assert_eq!(bad, StatusCode::CONFLICT);
+    sqlx::query("UPDATE dictation_batches SET state='draft' WHERE id=$1")
+        .bind(ids[1])
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        full_call(&state, actor, "POST", endpoint, request.clone())
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM dictation_batch_authorizations")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    sqlx::query("UPDATE dictation_batches SET state='ready' WHERE id=$1")
+        .bind(ids[1])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (one, two) = tokio::join!(
+        full_call(&state, actor, "POST", endpoint, request.clone()),
+        full_call(&state, actor, "POST", endpoint, request.clone()),
+    );
+    assert_eq!(one.0, StatusCode::OK, "{}", one.1);
+    assert_eq!(two.0, StatusCode::OK, "{}", two.1);
+    assert_eq!(one.1, two.1);
+    assert_eq!(one.1["approved"], true);
+    assert_eq!(sqlx::query_as::<_, (i64,i64)>(
+        "SELECT count(*),sum(max_characters)::bigint FROM dictation_batch_authorizations WHERE batch_id=ANY($1)"
+    ).bind(&ids).fetch_one(&pool).await.unwrap(),(2,max));
+    assert_eq!(sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM dictation_batch_events WHERE kind='bulk_approved' AND batch_id=ANY($1)"
+    ).bind(&ids).fetch_one(&pool).await.unwrap(),2);
+    assert_eq!(sqlx::query_scalar::<_,i64>(
+        "SELECT count(*) FROM dictation_batches WHERE id=ANY($1) AND state='generating' AND spent_characters=0"
+    ).bind(&ids).fetch_one(&pool).await.unwrap(),2);
+
+    // The configured cohort schedules on the bulk receipt, even though the
+    // original single-batch flag is off. An unavailable recognizer leaves the
+    // audio in place for a human instead of sending a second synthesis request.
+    for _ in 0..6 {
+        assert!(tsz_rust::dictation_batches::run_once(&state).await.unwrap());
+    }
+    assert!(!tsz_rust::dictation_batches::run_once(&state).await.unwrap());
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT
+           (SELECT count(*) FROM dictation_batch_items WHERE batch_id=ANY($1) AND asset_id IS NOT NULL),
+           (SELECT count(*) FROM dictation_batch_events WHERE batch_id=ANY($1) AND kind='reserved'),
+           (SELECT count(*) FROM dictation_batch_events WHERE batch_id=ANY($1) AND kind='auto_review_result')",
+    ).bind(&ids).fetch_one(&pool).await.unwrap();
+    assert_eq!(counts, (2, 2, 2));
+}
