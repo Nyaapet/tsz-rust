@@ -126,7 +126,7 @@ pub(super) async fn generate(
     Ok((asset, hash))
 }
 
-pub(super) async fn read(state: &AppState, actor: Uuid, item: Uuid, asset: Uuid) -> Result<String> {
+async fn bytes(state: &AppState, actor: Uuid, item: Uuid, asset: Uuid) -> Result<Vec<u8>> {
     let (key,size):(String,i64) = sqlx::query_as(
         "SELECT a.object_key,a.size_bytes
          FROM lexicon.audio_assets a
@@ -151,13 +151,40 @@ pub(super) async fn read(state: &AppState, actor: Uuid, item: Uuid, asset: Uuid)
     if data.len() != size as usize {
         return Err(unavailable());
     }
-    tokio::task::spawn_blocking(move || inspect(data))
-        .await
-        .map_err(AppError::internal)?
+    Ok(data)
 }
 
-fn inspect(data: Vec<u8>) -> Result<String> {
-    let hash = digest(&data);
+pub(super) async fn read(state: &AppState, actor: Uuid, item: Uuid, asset: Uuid) -> Result<String> {
+    let data = bytes(state, actor, item, asset).await?;
+    tokio::task::spawn_blocking(move || {
+        let hash = digest(&data);
+        inspect(data, false)?;
+        Ok(hash)
+    })
+    .await
+    .map_err(AppError::internal)?
+}
+
+pub(super) async fn review_wav(
+    state: &AppState,
+    actor: Uuid,
+    item: Uuid,
+    asset: Uuid,
+    expected: &str,
+) -> Result<Option<axum::body::Bytes>> {
+    let data = bytes(state, actor, item, asset).await?;
+    let expected = expected.to_owned();
+    tokio::task::spawn_blocking(move || {
+        if digest(&data) != expected {
+            return Err(conflict("音频与验收记录不符"));
+        }
+        inspect(data, true)
+    })
+    .await
+    .map_err(AppError::internal)?
+}
+
+fn inspect(data: Vec<u8>, make_wav: bool) -> Result<Option<axum::body::Bytes>> {
     let stream = MediaSourceStream::new(Box::new(Cursor::new(data)), Default::default());
     let bad = || conflict("音频解码失败、时长异常或静音");
     let mut reader = symphonia::default::get_probe()
@@ -175,6 +202,8 @@ fn inspect(data: Vec<u8>) -> Result<String> {
         .make(&track.codec_params, &Default::default())
         .map_err(|_| bad())?;
     let (mut duration, mut active) = (0.0, 0.0);
+    let mut raw = make_wav.then(Vec::<i16>::new);
+    let mut input_rate = None;
     loop {
         let packet = match reader.next_packet() {
             Ok(p) => p,
@@ -196,6 +225,13 @@ fn inspect(data: Vec<u8>) -> Result<String> {
         pcm.copy_interleaved_ref(decoded);
         let rate = f64::from(spec.rate);
         duration += pcm.samples().len() as f64 / rate;
+        if let Some(buffer) = &mut raw {
+            if duration > 6.0 || *input_rate.get_or_insert(spec.rate) != spec.rate {
+                raw = None;
+            } else {
+                buffer.extend_from_slice(pcm.samples());
+            }
+        }
         active += pcm
             .samples()
             .iter()
@@ -209,5 +245,36 @@ fn inspect(data: Vec<u8>) -> Result<String> {
     if duration < 0.25 || active < 0.1 {
         return Err(bad());
     }
-    Ok(hash)
+    Ok(raw
+        .zip(input_rate)
+        .map(|(samples, rate)| pcm_wav(&samples, rate)))
+}
+
+fn pcm_wav(samples: &[i16], source_rate: u32) -> axum::body::Bytes {
+    const TARGET_RATE: usize = 16_000;
+    let count = (samples.len() * TARGET_RATE / source_rate as usize).min(6 * TARGET_RATE);
+    let bytes = (count * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + bytes as usize);
+    wav.extend(b"RIFF");
+    wav.extend((36 + bytes).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16_u32.to_le_bytes());
+    wav.extend(1_u16.to_le_bytes());
+    wav.extend(1_u16.to_le_bytes());
+    wav.extend((TARGET_RATE as u32).to_le_bytes());
+    wav.extend((2 * TARGET_RATE as u32).to_le_bytes());
+    wav.extend(2_u16.to_le_bytes());
+    wav.extend(16_u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(bytes.to_le_bytes());
+    for index in 0..count {
+        let source = index * source_rate as usize;
+        let sample = source / TARGET_RATE;
+        let fraction = (source % TARGET_RATE) as i32;
+        let a = i32::from(samples[sample]);
+        let b = samples.get(sample + 1).map_or(a, |value| i32::from(*value));
+        let value = (a + (b - a) * fraction / TARGET_RATE as i32) as i16;
+        wav.extend(value.to_le_bytes());
+    }
+    wav.into()
 }

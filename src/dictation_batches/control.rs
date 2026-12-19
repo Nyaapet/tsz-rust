@@ -271,9 +271,10 @@ pub(super) async fn command(
                 return Err(invalid());
             }
             let changed = sqlx::query(
-                "UPDATE dictation_batch_items i SET accepted=r.accepted
+                "UPDATE dictation_batch_items i SET accepted=r.accepted,error=CASE
+                     WHEN r.accepted THEN NULL ELSE i.error END
                  FROM jsonb_to_recordset($2) r(item_id uuid,sha256 text,accepted boolean)
-                 WHERE i.batch_id=$1 AND i.id=r.item_id AND i.sha256=r.sha256 AND i.asset_id IS NOT NULL",
+                 WHERE i.batch_id=$1 AND i.id=r.item_id AND i.sha256=r.sha256 AND i.asset_id IS NOT NULL AND i.publication_id IS NULL",
             )
             .bind(id)
             .bind(sqlx::types::Json(&input.items))

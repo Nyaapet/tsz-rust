@@ -154,6 +154,45 @@ impl FollowAlongSpeech {
         Ok(decide(word, &plain, &scored))
     }
 
+    /// Transcribe without supplying the expected sentence to the provider.
+    pub(crate) async fn dictation_matches(
+        &self,
+        wav: Bytes,
+        sentence: &str,
+        locale: &str,
+    ) -> Result<bool, AppError> {
+        validate_wav(&wav)?;
+        if !matches!(locale, "en-US" | "en-GB") {
+            return Err(AppError::bad_request(
+                ErrorCode::UnsupportedLanguage,
+                "听写验音支持美式英语和英式英语",
+            ));
+        }
+        let mut endpoint = self.endpoint.clone();
+        endpoint
+            .query_pairs_mut()
+            .append_pair("language", locale)
+            .append_pair("format", "detailed");
+        let result = self.request(endpoint, wav, None).await?;
+        Ok(dictation_transcript_matches(sentence, &result))
+    }
+
+    #[doc(hidden)]
+    pub fn dictation_fixture(address: std::net::SocketAddr) -> Self {
+        assert!(address.ip().is_loopback());
+        let mut recognizer = Self::new(
+            "eastasia",
+            "fixture",
+            Duration::from_secs(2),
+            Duration::from_secs(3),
+            MAX_AZURE_RESPONSE_BYTES,
+        )
+        .expect("fixture config");
+        recognizer.endpoint =
+            Url::parse(&format!("http://{address}/speech")).expect("fixture endpoint");
+        recognizer
+    }
+
     async fn request(
         &self,
         endpoint: Url,
@@ -295,6 +334,52 @@ impl AzureResult {
         .find(|value| !value.trim().is_empty())?;
         Some(normalize_word(transcript))
     }
+}
+
+pub(crate) fn dictation_supported_text(text: &str) -> bool {
+    key_v1(text).chars().all(|c| {
+        c.is_alphanumeric()
+            || c.is_whitespace()
+            || matches!(
+                c,
+                '.' | ','
+                    | '?'
+                    | '!'
+                    | ':'
+                    | ';'
+                    | '\''
+                    | '-'
+                    | '"'
+                    | '“'
+                    | '”'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+            )
+    })
+}
+
+fn dictation_tokens(text: &str) -> Vec<String> {
+    key_v1(text)
+        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '-'))
+        .map(|token| token.trim_matches(['\'', '-']))
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn dictation_transcript_matches(sentence: &str, result: &AzureResult) -> bool {
+    let expected = dictation_tokens(sentence);
+    result.recognition_status == RecognitionStatus::Success
+        && dictation_supported_text(sentence)
+        && !expected.is_empty()
+        && result.nbest.first().is_some_and(|best| {
+            best.confidence.is_some_and(|n| (0.85..=1.0).contains(&n))
+                && best.lexical.as_deref().is_some_and(|text| {
+                    dictation_supported_text(text) && dictation_tokens(text) == expected
+                })
+        })
 }
 
 fn normalize_word(value: &str) -> String {
@@ -762,6 +847,43 @@ mod tests {
                 .unwrap_err();
             assert_eq!(error.status_code(), StatusCode::SERVICE_UNAVAILABLE);
             server.abort();
+        }
+    }
+}
+
+#[cfg(test)]
+mod dictation_policy_tests {
+    use super::*;
+
+    fn result(transcript: &str, confidence: f64) -> AzureResult {
+        serde_json::from_value(serde_json::json!({
+            "RecognitionStatus": "Success",
+            "NBest": [{"Lexical": transcript, "Confidence": confidence}]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn dictation_requires_high_confidence_and_the_entire_exact_sentence() {
+        assert!(dictation_transcript_matches(
+            "We’re at the centre!",
+            &result("we're at the centre", 0.90)
+        ));
+        assert!(!dictation_transcript_matches(
+            "Use C++ today.",
+            &result("use c today", 0.99)
+        ));
+        for (text, confidence) in [
+            ("we're at the center", 0.99),
+            ("we're at centre", 0.99),
+            ("we're now at the centre", 0.99),
+            ("we're at the centre", 0.84),
+            ("were at the centre", 0.99),
+        ] {
+            assert!(!dictation_transcript_matches(
+                "We’re at the centre!",
+                &result(text, confidence)
+            ));
         }
     }
 }

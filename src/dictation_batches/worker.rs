@@ -5,7 +5,21 @@ use crate::{
     lexicon_next::batch_publication::{self, Binding},
 };
 use DictationBatchState::*;
+use sqlx::Acquire;
 use std::time::Duration;
+
+macro_rules! next_review_entry {
+    () => {
+        "SELECT i.entry_id FROM dictation_batch_items i
+         WHERE i.batch_id=$1
+         GROUP BY i.entry_id
+         HAVING bool_and(i.publication_id IS NULL AND i.asset_id IS NOT NULL AND i.sha256 IS NOT NULL)
+           AND bool_and(i.accepted IS DISTINCT FROM false)
+           AND (bool_and(i.accepted IS TRUE AND i.error IS NULL)
+                OR bool_or(i.accepted IS NULL AND i.error IS NULL))
+         ORDER BY min(i.position) LIMIT 1"
+    };
+}
 
 #[derive(Clone, Copy, sqlx::FromRow)]
 pub(super) struct Job {
@@ -24,6 +38,7 @@ pub(super) struct Item {
     asset_id: Option<Uuid>,
     sha256: Option<String>,
     accepted: Option<bool>,
+    error: Option<String>,
 }
 impl Item {
     async fn verified(&self, tx: &mut Tx<'_>) -> Result<plan::Pin> {
@@ -38,15 +53,17 @@ impl Item {
 impl Job {
     async fn claim(state: &AppState) -> Result<Option<Self>> {
         let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
-        let selected:Option<Uuid> = sqlx::query_scalar(
-            "SELECT id
-             FROM dictation_batches
-             WHERE (state IN ('checking','generating','publishing','importing') AND (lease_until IS NULL OR
-                 lease_until<=clock_timestamp()))
-             OR (state IN ('generating','review','publishing','importing','paused') AND
-                 expires_at<=clock_timestamp())
-             ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1",
-        )
+        let selected: Option<Uuid> = sqlx::query_scalar(concat!(
+            "SELECT b.id FROM dictation_batches b
+             WHERE ((b.state IN ('checking','generating','publishing','importing')
+                    OR (b.state='review' AND b.id=$1 AND EXISTS (",
+            next_review_entry!(),
+            "))) AND (b.lease_until IS NULL OR b.lease_until<=clock_timestamp()))
+             OR (b.state IN ('generating','review','publishing','importing','paused') AND
+                 b.expires_at<=clock_timestamp())
+             ORDER BY b.created_at FOR UPDATE SKIP LOCKED LIMIT 1",
+        ))
+        .bind(state.dictation_auto_review_batch)
         .fetch_optional(&mut *tx)
         .await
         .map_err(AppError::internal)?;
@@ -133,7 +150,8 @@ impl Job {
         if updated.rows_affected() == 0 {
             return Ok(());
         }
-        if let Some(entry) = entry {
+        // Do not hide accepted entries from the Review queue on a transient failure.
+        if let Some(entry) = entry.filter(|_| self.state != Review) {
             sqlx::query(
                 "UPDATE dictation_batch_items SET error=$3 WHERE batch_id=$1 AND entry_id=$2",
             )
@@ -154,6 +172,213 @@ impl Job {
         tx.commit().await.map_err(AppError::internal)
     }
 
+    async fn publish_entry(
+        &self,
+        state: &AppState,
+        tx: &mut Tx<'_>,
+        entry: Uuid,
+        old: Uuid,
+        items: &[Item],
+    ) -> Result<Uuid> {
+        let mut bindings = Vec::new();
+        for item in items {
+            let pin = item.verified(tx).await?;
+            let asset = item.asset_id.ok_or_else(invalid)?;
+            if item.accepted != Some(true)
+                || item.sha256.as_ref()
+                    != Some(&audio::read(state, self.actor_id, item.id, asset).await?)
+            {
+                return Err(conflict("音频与验收记录不符"));
+            }
+            bindings.push(Binding {
+                sentence_id: item.candidate.sentence_id,
+                revision: pin.revision,
+                variant_id: pin.variant_id,
+                locale: item.candidate.accent.locale().into(),
+                text: item.candidate.sentence.clone(),
+                voice: pin.voice,
+                asset_id: asset,
+            });
+        }
+        let publication =
+            batch_publication::apply(tx, state, self.actor_id, entry, old, items[0].id, &bindings)
+                .await?;
+        sqlx::query(
+            "UPDATE dictation_batch_items SET publication_id=$3
+             WHERE batch_id=$1 AND entry_id=$2",
+        )
+        .bind(self.id)
+        .bind(entry)
+        .bind(publication)
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+        event(
+            tx,
+            self.id,
+            "published",
+            json!({"entry":entry,"previous":old,"publication":publication}),
+        )
+        .await?;
+        Ok(publication)
+    }
+
+    async fn save_machine_review(
+        &self,
+        tx: &mut Tx<'_>,
+        item: &Item,
+        reason: Option<&str>,
+    ) -> Result<()> {
+        sqlx::query(
+            "UPDATE dictation_batch_items SET accepted=$3,error=$4
+             WHERE batch_id=$1 AND id=$2 AND accepted IS NULL AND publication_id IS NULL",
+        )
+        .bind(self.id)
+        .bind(item.id)
+        .bind(reason.is_none().then_some(true))
+        .bind(reason)
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+        event(tx, self.id, "auto_review_result", json!({
+            "item": item.id, "asset": item.asset_id, "sha256": item.sha256,
+            "policy": "azure_dictation_transcript_v1", "passed": reason.is_none(), "reason": reason,
+        })).await
+    }
+
+    async fn automatic_review(
+        &self,
+        state: &AppState,
+        mut tx: Tx<'_>,
+        entry: Uuid,
+        old: Uuid,
+        items: &[Item],
+    ) -> Result<()> {
+        if state.dictation_auto_review_batch != Some(self.id) {
+            return Err(conflict("测试服自动验收未授权此批次"));
+        }
+        if items
+            .iter()
+            .all(|item| item.accepted == Some(true) && item.error.is_none())
+        {
+            let mut word = tx.begin().await.map_err(AppError::internal)?;
+            let published = async {
+                let publication = self
+                    .publish_entry(state, &mut word, entry, old, items)
+                    .await?;
+                register::import_entry(&mut word, self.id, entry, publication).await
+            }
+            .await;
+            if let Err(err) = published {
+                word.rollback().await.map_err(AppError::internal)?;
+                if err.status_code().is_server_error() {
+                    return Err(err);
+                }
+                let reason = err.to_string().chars().take(200).collect::<String>();
+                // A publication conflict requires a new, explicit human decision.
+                // The original decisions remain in the audit events.
+                sqlx::query(
+                    "UPDATE dictation_batch_items SET accepted=NULL,error=$3
+                     WHERE batch_id=$1 AND entry_id=$2 AND publication_id IS NULL",
+                )
+                .bind(self.id)
+                .bind(entry)
+                .bind(&reason)
+                .execute(&mut *tx)
+                .await
+                .map_err(AppError::internal)?;
+                event(
+                    &mut tx,
+                    self.id,
+                    "auto_publication_needs_review",
+                    json!({
+                        "entry": entry, "reason": reason,
+                    }),
+                )
+                .await?;
+                return self.finish(tx, Review).await;
+            }
+            word.commit().await.map_err(AppError::internal)?;
+            let pending: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT FROM dictation_batch_items
+                  WHERE batch_id=$1 AND publication_id IS NULL)",
+            )
+            .bind(self.id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(AppError::internal)?;
+            return self
+                .finish(tx, if pending { Review } else { Importing })
+                .await;
+        }
+        let item = items
+            .iter()
+            .find(|item| item.accepted.is_none() && item.error.is_none())
+            .ok_or_else(invalid)?;
+        let started: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM dictation_batch_events
+             WHERE batch_id=$1 AND kind='auto_review_started' AND detail->>'item'=$2)",
+        )
+        .bind(self.id)
+        .bind(item.id.to_string())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(AppError::internal)?;
+        let asset = item.asset_id.ok_or_else(invalid)?;
+        let hash = item.sha256.as_deref().ok_or_else(invalid)?;
+        let speech = state.follow_along_speech.as_ref();
+        let reason = if started {
+            "自动识别已有请求记录，请人工核对"
+        } else if speech.is_none() {
+            "自动识别服务未配置，请人工核对"
+        } else if !crate::speech::follow_along::dictation_supported_text(&item.candidate.sentence) {
+            "正文含自动识别不支持的符号，请人工核对"
+        } else if let Err(err) = item.verified(&mut tx).await {
+            if err.status_code().is_server_error() {
+                return Err(err);
+            }
+            "例句或声音配置已变化，请人工核对"
+        } else {
+            match audio::review_wav(state, self.actor_id, item.id, asset, hash).await {
+                Ok(Some(wav)) => {
+                    event(
+                        &mut tx,
+                        self.id,
+                        "auto_review_started",
+                        json!({
+                            "item": item.id, "asset": asset, "sha256": hash,
+                            "audio_ms": (wav.len().saturating_sub(44) * 1000) / 32_000,
+                        }),
+                    )
+                    .await?;
+                    tx.commit().await.map_err(AppError::internal)?;
+                    let outcome = speech
+                        .ok_or_else(invalid)?
+                        .dictation_matches(
+                            wav,
+                            &item.candidate.sentence,
+                            item.candidate.accent.locale(),
+                        )
+                        .await;
+                    tx = state.pool.begin().await.map_err(AppError::internal)?;
+                    self.lock(&mut tx).await?;
+                    let reason = match outcome {
+                        Ok(true) => None,
+                        Ok(false) => Some("自动转写与正文不一致或置信度不足，请人工核对"),
+                        Err(_) => Some("自动识别结果未确认，请人工核对"),
+                    };
+                    self.save_machine_review(&mut tx, item, reason).await?;
+                    return self.finish(tx, Review).await;
+                }
+                Ok(None) => "录音超出自动识别时长或格式范围，请人工核对",
+                Err(_) => "录音归属、解码或摘要核对失败，请人工核对",
+            }
+        };
+        self.save_machine_review(&mut tx, item, Some(reason))
+            .await?;
+        self.finish(tx, Review).await
+    }
+
     async fn step(self, state: &AppState, current: &mut Option<Uuid>) -> Result<()> {
         let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
         let security = self.lock(&mut tx).await?;
@@ -169,21 +394,29 @@ impl Job {
             super::register::import(&mut tx, self.id).await?;
             return self.finish(tx, Completed).await;
         }
-        let entry: Option<Uuid> = sqlx::query_scalar(
-            "SELECT entry_id
-             FROM dictation_batch_items
-             WHERE batch_id=$1 AND CASE $2::text
-                WHEN 'checking' THEN pin IS NULL AND error IS NULL
-                WHEN 'generating' THEN asset_id IS NULL
-                WHEN 'publishing' THEN publication_id IS NULL
-                ELSE false END
-             ORDER BY position LIMIT 1",
-        )
-        .bind(self.id)
-        .bind(self.state)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(AppError::internal)?;
+        let entry: Option<Uuid> = if self.state == Review {
+            sqlx::query_scalar(next_review_entry!())
+                .bind(self.id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(AppError::internal)?
+        } else {
+            sqlx::query_scalar(
+                "SELECT entry_id
+                 FROM dictation_batch_items
+                 WHERE batch_id=$1 AND CASE $2::text
+                    WHEN 'checking' THEN pin IS NULL AND error IS NULL
+                    WHEN 'generating' THEN asset_id IS NULL
+                    WHEN 'publishing' THEN publication_id IS NULL
+                    ELSE false END
+                 ORDER BY position LIMIT 1",
+            )
+            .bind(self.id)
+            .bind(self.state)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(AppError::internal)?
+        };
         *current = entry;
         let Some(entry) = entry else {
             let next = match self.state {
@@ -220,7 +453,7 @@ impl Job {
                         Ready
                     }
                 }
-                Generating => Review,
+                Generating | Review => Review,
                 Publishing => Importing,
                 _ => return Err(invalid()),
             };
@@ -302,54 +535,10 @@ impl Job {
                 .await?;
             }
             Publishing => {
-                let mut bindings = Vec::new();
-                for item in &items {
-                    let pin = item.verified(&mut tx).await?;
-                    let asset = item.asset_id.ok_or_else(invalid)?;
-                    if item.accepted != Some(true)
-                        || item.sha256.as_ref()
-                            != Some(&audio::read(state, self.actor_id, item.id, asset).await?)
-                    {
-                        return Err(conflict("音频与验收记录不符"));
-                    }
-                    bindings.push(Binding {
-                        sentence_id: item.candidate.sentence_id,
-                        revision: pin.revision,
-                        variant_id: pin.variant_id,
-                        locale: item.candidate.accent.locale().into(),
-                        text: item.candidate.sentence.clone(),
-                        voice: pin.voice,
-                        asset_id: asset,
-                    });
-                }
-                let publication = batch_publication::apply(
-                    &mut tx,
-                    state,
-                    self.actor_id,
-                    entry,
-                    old,
-                    items[0].id,
-                    &bindings,
-                )
-                .await?;
-                sqlx::query(
-                    "UPDATE dictation_batch_items SET publication_id=$3
-                     WHERE batch_id=$1 AND entry_id=$2",
-                )
-                .bind(self.id)
-                .bind(entry)
-                .bind(publication)
-                .execute(&mut *tx)
-                .await
-                .map_err(AppError::internal)?;
-                event(
-                    &mut tx,
-                    self.id,
-                    "published",
-                    json!({"entry":entry,"previous":old,"publication":publication}),
-                )
-                .await?;
+                self.publish_entry(state, &mut tx, entry, old, &items)
+                    .await?;
             }
+            Review => return self.automatic_review(state, tx, entry, old, &items).await,
             _ => return Err(invalid()),
         }
         sqlx::query(
