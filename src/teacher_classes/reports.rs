@@ -227,13 +227,18 @@ fn metrics(
         blocked,
     }
 }
-async fn task_rows(tx: &mut Tx<'_>, task: Uuid, class: Option<Uuid>) -> Result<Vec<Row>> {
+async fn task_rows(
+    tx: &mut Tx<'_>,
+    task: Uuid,
+    class: Option<Uuid>,
+    closed_at: Option<DateTime<Utc>>,
+) -> Result<Vec<Row>> {
     sqlx::query_as::<_,Row>(sqlx::AssertSqlSafe(format!("SELECT DISTINCT ON(r.student_id) {FIELDS}
-       FROM class_recipients r JOIN class_members m ON m.id=r.member_id AND m.status='approved'
+       FROM class_recipients r JOIN class_members m ON m.id=r.member_id AND (m.status='approved' OR m.removed_at >= $3)
        JOIN users u ON u.id=m.student_id LEFT JOIN student_profiles s ON s.user_id=m.student_id
        JOIN class_coverage v ON v.work_id=r.work_id WHERE r.task_id=$1 AND ($2::uuid IS NULL OR r.class_id=$2)
        ORDER BY r.student_id,m.joined_at,m.id")))
-       .bind(task).bind(class).fetch_all(&mut **tx).await.map_err(AppError::internal)
+       .bind(task).bind(class).bind(closed_at).fetch_all(&mut **tx).await.map_err(AppError::internal)
 }
 pub(super) async fn summary(
     tx: &mut Tx<'_>,
@@ -241,7 +246,7 @@ pub(super) async fn summary(
     class: Option<Uuid>,
 ) -> Result<(ClassTask, Vec<ClassMember>)> {
     let day = today(tx).await?;
-    summary_for_day(tx, id, class, day).await
+    summary_for_day(tx, id, class, day, None).await
 }
 
 async fn summary_for_day(
@@ -249,6 +254,7 @@ async fn summary_for_day(
     id: Uuid,
     class: Option<Uuid>,
     day: NaiveDate,
+    closed_at: Option<DateTime<Utc>>,
 ) -> Result<(ClassTask, Vec<ClassMember>)> {
     let task: Task = sqlx::query_as("SELECT * FROM class_tasks WHERE id=$1")
         .bind(id)
@@ -258,13 +264,13 @@ async fn summary_for_day(
         .ok_or_else(missing)?;
     let classes=sqlx::query_as::<_,ClassTarget>("SELECT c.id,c.name,count(m.id) member_count FROM class_targets t
         JOIN teacher_classes c ON c.id=t.class_id LEFT JOIN class_recipients r ON r.class_id=c.id AND r.task_id=t.task_id
-        LEFT JOIN class_members m ON m.id=r.member_id AND m.status='approved'
+        LEFT JOIN class_members m ON m.id=r.member_id AND (m.status='approved' OR m.removed_at >= $2)
         WHERE t.task_id=$1 GROUP BY c.id ORDER BY c.name,c.id")
-        .bind(id).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
+        .bind(id).bind(closed_at).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
     if class.is_some_and(|c| !classes.iter().any(|t| t.id == c)) {
         return Err(missing());
     }
-    let mut rows = task_rows(tx, id, class).await?;
+    let mut rows = task_rows(tx, id, class, closed_at).await?;
     let exclusions: std::collections::BTreeMap<String, i64> = if task.kind == "fixed" {
         Default::default()
     } else {
@@ -299,7 +305,7 @@ async fn summary_for_day(
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::internal)?;
-    let mut report = if let Some(saved) = saved {
+    let mut report = if let Some(saved) = saved.filter(|_| closed_at.is_none()) {
         saved.0
     } else {
         let (items,lists,blocked):(i64,i64,bool)=sqlx::query_as("SELECT
@@ -314,6 +320,11 @@ async fn summary_for_day(
     };
     if let Some(details) = details {
         assignment::project(&mut report, details, &rows);
+    }
+    // Historical membership is used only to settle aggregate scores. Never
+    // return former members to a caller of the live detail endpoint.
+    if closed_at.is_some() {
+        return Ok((report, vec![]));
     }
     Ok((report, rows.into_iter().map(Row::member).collect()))
 }
@@ -387,29 +398,46 @@ pub(super) async fn before_membership_change(
     }
     Ok(())
 }
-pub(super) async fn finish(tx: &mut Tx<'_>, task: Uuid, work: Uuid) -> Result<()> {
+pub(super) async fn finish(tx: &mut Tx<'_>, task: &Task, work: Uuid) -> Result<()> {
     let classes: Vec<Uuid> =
         sqlx::query_scalar("SELECT class_id FROM class_recipients WHERE work_id=$1")
             .bind(work)
             .fetch_all(&mut **tx)
             .await
             .map_err(AppError::internal)?;
-    // A review accepted before closure may finish later. Only refresh the
-    // scopes to which that accepted answer belongs.
-    sqlx::query(
-        "DELETE FROM class_task_reports r USING class_tasks t WHERE r.task_id=$1
-        AND t.id=r.task_id AND t.ended_at IS NOT NULL AND r.revision=t.revision
-        AND (r.scope_id=$1 OR r.scope_id=ANY($2))",
-    )
-    .bind(task)
-    .bind(&classes)
-    .execute(&mut **tx)
-    .await
-    .map_err(AppError::internal)?;
-    for class in classes {
-        freeze(tx, task, Some(class), false).await?
+    let day = today(tx).await?;
+    let deadline = task
+        .end_date
+        .filter(|_| task.assignment_version == 2 && task.expired(day))
+        .map(|d| {
+            d.and_hms_opt(20, 0, 0)
+                .expect("20:00 UTC is next learning day")
+                .and_utc()
+        });
+    // A translation admitted before closure can settle after other students
+    // have left. Refresh only the scopes of this work using the closure roster.
+    for class in classes.into_iter().map(Some).chain([None]) {
+        if let Some(cutoff) = task.ended_at.or(deadline) {
+            let report = summary_for_day(tx, task.id, class, day, Some(cutoff))
+                .await?
+                .0;
+            sqlx::query(
+                "INSERT INTO class_task_reports(task_id,scope_id,revision,summary)
+                VALUES ($1,$2,$3,$4) ON CONFLICT(task_id,scope_id,revision)
+                DO UPDATE SET summary=excluded.summary",
+            )
+            .bind(task.id)
+            .bind(class.unwrap_or(task.id))
+            .bind(task.revision)
+            .bind(sqlx::types::Json(report))
+            .execute(&mut **tx)
+            .await
+            .map_err(AppError::internal)?;
+        } else {
+            freeze(tx, task.id, class, false).await?;
+        }
     }
-    freeze(tx, task, None, false).await
+    Ok(())
 }
 
 pub(super) async fn tasks(
@@ -474,7 +502,11 @@ pub(super) async fn tasks(
     let total = ids.len() as i64;
     let mut items = Vec::new();
     for id in ids.into_iter().skip(offset as usize).take(limit as usize) {
-        items.push(summary_for_day(&mut tx, id, query.class_id, day).await?.0);
+        items.push(
+            summary_for_day(&mut tx, id, query.class_id, day, None)
+                .await?
+                .0,
+        );
     }
     Ok(ClassTasks { items, total })
 }

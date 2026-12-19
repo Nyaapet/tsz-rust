@@ -74,18 +74,29 @@ impl Reservations<'_> {
             if old == Some(kind) {
                 continue;
             }
+            // Reserve the entry while moving the previous owner. Otherwise a
+            // nested move could claim a second sense of this same pronunciation.
+            let claiming = word.filter(|_| kind == Kind::FollowAlong);
+            if let Some(w) = claiming {
+                self.spoken.insert(w, i);
+            }
             if let Some(old) = old
                 && !self.reserve(old, Some(i), visited)
             {
+                if let Some(w) = claiming {
+                    if Some(w) == released {
+                        self.spoken
+                            .insert(w, moving.expect("a released pronunciation has an owner"));
+                    } else {
+                        self.spoken.remove(&w);
+                    }
+                }
                 continue;
             }
-            if let Some(w) = released {
-                self.spoken.remove(&w);
-            }
-            if kind == Kind::FollowAlong
-                && let Some(w) = word
+            if let Some(w) = released
+                && released != claiming
             {
-                self.spoken.insert(w, i);
+                self.spoken.remove(&w);
             }
             self.owners[i] = Some(kind);
             return true;
@@ -393,5 +404,25 @@ mod tests {
             &BTreeMap::from([(Translation, 1), (FollowAlong, 2)]),
         );
         assert_eq!(selected, [Some(Translation), Some(FollowAlong), None]);
+    }
+
+    #[test]
+    fn pronunciation_reservation_cannot_be_taken_by_a_nested_reassignment() {
+        let a = Some(Uuid::now_v7());
+        let b = Some(Uuid::now_v7());
+        let words = [a, b, b];
+        let picked = allocate(
+            &vec![vec![Spelling, FollowAlong]; 3],
+            &words,
+            &[Spelling, FollowAlong],
+            &BTreeMap::from([(Spelling, 1), (FollowAlong, 2)]),
+        );
+        let spoken: BTreeSet<_> = picked
+            .iter()
+            .zip(words)
+            .filter_map(|(k, w)| (*k == Some(FollowAlong)).then_some(w))
+            .collect();
+        assert_eq!(spoken, BTreeSet::from([a, b]));
+        assert_eq!(picked.iter().filter(|k| **k == Some(Spelling)).count(), 1);
     }
 }

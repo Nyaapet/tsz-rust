@@ -204,6 +204,63 @@ fn groups(
         .collect()
 }
 
+// Authorize the exact revision that will be assigned, including for lists
+// reached through a class whose fixed work still uses a previous snapshot.
+async fn source_labels(tx: &mut Tx<'_>, scope: &Scope) -> Result<Vec<AssignmentSource>> {
+    let ids: Vec<_> = scope.grants.iter().map(|g| g.wordlist_id).collect();
+    let labels=sqlx::query_as::<_,(Uuid,String,String)>(
+        "SELECT w.id,w.name,COALESCE(u.display_name,a.display_name,'')
+         FROM wordlists w LEFT JOIN users u ON u.id=w.owner_user_id LEFT JOIN admins a ON a.id=w.owner_admin_id
+         WHERE w.id=ANY($1)")
+        .bind(ids).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
+    scope
+        .grants
+        .iter()
+        .map(|g| {
+            let (id, name, author_name) = labels
+                .iter()
+                .find(|(id, _, _)| *id == g.wordlist_id)
+                .ok_or_else(changed)?;
+            Ok(AssignmentSource {
+                id: *id,
+                name: name.clone(),
+                author_name: author_name.clone(),
+                item_count: g.item_count,
+                custom_count: g.custom_count,
+                is_private: g.public_generation.is_none(),
+            })
+        })
+        .collect()
+}
+
+// A first-time learner may have no profile row to lock. Settings writers lock
+// the user first. Lock only after projection, without waiting under class locks,
+// then read again in a fresh statement before committing recipient snapshots.
+async fn verify_recipients(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    d: &AssignmentDraft,
+    people: &[Recipient],
+) -> Result<()> {
+    let ids: Vec<_> = people.iter().map(|p| p.student_id).collect();
+    sqlx::query("SELECT id FROM users WHERE id=ANY($1) ORDER BY id FOR SHARE NOWAIT")
+        .bind(ids)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|err| {
+            if err.as_database_error().and_then(|db| db.code()).as_deref() == Some("55P03") {
+                changed()
+            } else {
+                AppError::internal(err)
+            }
+        })?;
+    let (_, latest) = targets(tx, owner, d, true).await?;
+    if latest != people {
+        return Err(changed());
+    }
+    Ok(())
+}
+
 async fn build(
     state: &AppState,
     tx: &mut Tx<'_>,
@@ -213,6 +270,9 @@ async fn build(
     write: bool,
 ) -> Result<Assignment> {
     let caps = capabilities(state, tx).await?;
+    if write && d.kind == "daily" && d.start_date.is_some_and(|d| d < caps.business_day) {
+        return Err(changed());
+    }
     validate(d, mode, &caps)?;
     let (mut classes, people) = targets(tx, owner, d, write).await?;
     let learners: BTreeMap<_, _> = people.iter().map(|p| (p.student_id, p)).collect();
@@ -222,6 +282,7 @@ async fn build(
     }
     let (scope, supply) =
         assignment_pool::prepare(tx, owner, d, &profiles.keys().cloned().collect()).await?;
+    let sources = source_labels(tx, &scope).await?;
     let sizes = counts(&scope);
     let groups = groups(d, &scope, &profiles, &supply)?;
     for class in &mut classes {
@@ -300,8 +361,16 @@ async fn build(
         .map(|c| c.id)
         .collect();
     let business_day = caps.business_day;
-    let preview_revision =
-        fingerprint(&(owner, d, &caps, &people, &classes, &scope.digest, &supply))?;
+    let preview_revision = fingerprint(&(
+        owner,
+        d,
+        &caps,
+        &people,
+        &classes,
+        &scope.digest,
+        &supply,
+        &sources,
+    ))?;
     let can_publish = blocking_reasons.is_empty() && mode == PreviewMode::Confirm;
     let fingerprint = if can_publish {
         Some(fingerprint(&("publish-v2", &preview_revision))?)
@@ -309,6 +378,7 @@ async fn build(
         None
     };
     let view = TaskPreviewV2 {
+        sources,
         fingerprint,
         preview_revision,
         business_day,
@@ -440,6 +510,7 @@ pub(in crate::teacher_classes) async fn publish(
     {
         return Err(invalid("请确认实际接收者和各班私密词表授权"));
     }
+    verify_recipients(&mut tx, owner, d, &people).await?;
     let id = Uuid::now_v7();
     let target_type = match d.target_type {
         AssignmentTarget::Classes => "classes",

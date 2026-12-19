@@ -813,7 +813,17 @@ pub struct AssignmentExclusion {
     pub count: i64,
 }
 #[derive(Serialize, ToSchema)]
+pub struct AssignmentSource {
+    pub id: Uuid,
+    pub name: String,
+    pub author_name: String,
+    pub item_count: i64,
+    pub custom_count: i64,
+    pub is_private: bool,
+}
+#[derive(Serialize, ToSchema)]
 pub struct TaskPreviewV2 {
+    pub sources: Vec<AssignmentSource>,
     #[schema(required = true)]
     pub fingerprint: Option<String>,
     pub preview_revision: String,

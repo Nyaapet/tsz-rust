@@ -748,3 +748,36 @@ async fn class_dictation_check_ins_follow_material_and_asset_availability(pool: 
         assert_eq!(schedule().await.unwrap(), (expected, expected, 1), "{sql}");
     }
 }
+
+#[sqlx::test]
+async fn assignment_replaced_distractor_is_permanent_for_both_choice_types(pool: PgPool) {
+    let Assignment { task, work, .. } = assigned(&pool).await;
+    let entry = crate::wordlists_support::next::entry(&pool, "pear").await;
+    let publication:Uuid=sqlx::query_scalar("SELECT id FROM lexicon_next.publications WHERE entry_id=$1 ORDER BY lifecycle_revision DESC LIMIT 1")
+        .bind(entry).fetch_one(&pool).await.unwrap();
+    let source = json!({"entry_id":entry,"publication_id":publication});
+    let choices = [
+        json!({"multi_select":{"options":[{"source":source}]}}),
+        json!({"choice":{"content":{"options":[{"candidate":{"source":source}}]}}}),
+    ];
+    for replaced in [false, true] {
+        if replaced {
+            crate::wordlists_support::next::republish(&pool, entry, |draft| {
+                draft["senses"][0]["definitions"][0]["text"] = json!("修订后的干扰词");
+            })
+            .await;
+        }
+        for snapshot in &choices {
+            sqlx::query("UPDATE class_goals SET exercise=jsonb_set(exercise,'{answer}',$2) WHERE task_id=$1")
+                .bind(task).bind(snapshot).execute(&pool).await.unwrap();
+            let partial: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM class_partial_works WHERE work_id=$1)",
+            )
+            .bind(work)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(partial, replaced, "{snapshot}");
+        }
+    }
+}

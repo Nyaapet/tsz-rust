@@ -78,6 +78,18 @@ CREATE VIEW class_invalid_goals AS
           AND (s.public_generation IS NULL OR s.public_generation=l.learning_public_generation))
       OR EXISTS(SELECT FROM learning_source.entries e WHERE e.id=g.entry_id
             AND e.wordlist_archive_generation<>g.archive_generation)
+      -- A newer Next publication permanently supersedes the frozen option.
+      -- A temporarily unavailable current publication only pauses practice.
+      OR EXISTS (
+          SELECT FROM (
+            SELECT opt FROM jsonb_path_query(g.exercise, '$.answer.choice.content.options[*].candidate.source') opt
+            WHERE (g.exercise#>>'{answer,choice,deferred}') IS DISTINCT FROM 'true'
+            UNION ALL SELECT opt FROM jsonb_path_query(g.exercise, '$.answer.multi_select.options[*].source') opt
+          ) options
+          JOIN lexicon_next.publications original ON original.id=(opt->>'publication_id')::uuid
+            AND original.entry_id=(opt->>'entry_id')::uuid
+          JOIN lexicon_next.publications newer ON newer.entry_id=original.entry_id
+            AND newer.lifecycle_revision>original.lifecycle_revision)
       OR (COALESCE(g.exercise#>>'{answer,dictation,asset_id}',g.exercise#>>'{answer,follow_along,asset_id}') IS NOT NULL
           AND NOT EXISTS(SELECT FROM lexicon.audio_assets a WHERE a.id=COALESCE(
               g.exercise#>>'{answer,dictation,asset_id}',g.exercise#>>'{answer,follow_along,asset_id}')::uuid

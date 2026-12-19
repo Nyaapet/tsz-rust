@@ -186,7 +186,9 @@ async fn assignment_private_grants_must_match_the_confirmed_scope(pool: PgPool) 
     assert_eq!((a.0, b.0), (201, 201), "{a:?} {b:?}");
     assert_eq!(a.1["id"], b.1["id"]);
     payload["name"] = json!("另一份任务");
-    assert_eq!(post(&state, &teacher, "", &payload).await.0, 409);
+    let (status, conflict) = post(&state, &teacher, "", &payload).await;
+    assert_eq!(status, 409);
+    assert_eq!(conflict["code"], "idempotency_conflict");
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM class_works")
             .fetch_one(&pool)
@@ -223,4 +225,114 @@ async fn assignment_legacy_partial_does_not_create_empty_work(pool: PgPool) {
             .unwrap(),
         1
     );
+}
+
+#[sqlx::test]
+async fn assignment_rechecks_settings_after_waiting_for_content(pool: PgPool) {
+    let (owner, learner, class, list) = class_task_fixture(pool.clone()).await;
+    let state = AppState::for_test(pool.clone());
+    let token = state.token_manager.generate(owner, "student").unwrap();
+    let data = draft(class, list);
+    let (_, preview) = post(&state, &token, "/preview", &data).await;
+    let input = confirm(data, &preview);
+    let mut editing = pool.begin().await.unwrap();
+    let pid: i32 =
+        sqlx::query_scalar("SELECT pg_backend_pid() FROM wordlists WHERE id=$1 FOR UPDATE")
+            .bind(list)
+            .fetch_one(&mut *editing)
+            .await
+            .unwrap();
+    let writer = tokio::spawn(async move { post(&state, &token, "", &input).await });
+    tokio::time::timeout(std::time::Duration::from_secs(5),async{
+        loop {
+            if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))")
+                .bind(pid).fetch_one(&pool).await.unwrap(){break;}
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE NOWAIT")
+        .bind(learner)
+        .execute(&mut *editing)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE student_profiles SET english_variant='AmE' WHERE user_id=$1")
+        .bind(learner)
+        .execute(&mut *editing)
+        .await
+        .unwrap();
+    editing.commit().await.unwrap();
+    let (status, body) = writer.await.unwrap();
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["code"], "revision_conflict");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM class_tasks")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[sqlx::test]
+async fn assignment_uses_current_wordlist_metadata(pool: PgPool) {
+    let (owner, _, class, list) = class_task_fixture(pool.clone()).await;
+    let state = AppState::for_test(pool.clone());
+    let token = state.token_manager.generate(owner, "student").unwrap();
+    let data = draft(class, list);
+    let (_, old) = post(&state, &token, "/preview", &data).await;
+    sqlx::query("UPDATE wordlists SET name='更新词表',state='draft' WHERE id=$1")
+        .bind(list)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, now) = post(&state, &token, "/preview", &data).await;
+    assert_ne!(old["preview_revision"], now["preview_revision"]);
+    assert_eq!(
+        now["sources"],
+        json!([{"id":list,"name":"更新词表","author_name":"学生","is_private":true,"item_count":1,"custom_count":1}])
+    );
+}
+
+#[sqlx::test]
+async fn assignment_rollover_after_confirmation_is_a_stale_preview(pool: PgPool) {
+    let (owner, _, class, list) = class_task_fixture(pool.clone()).await;
+    sqlx::raw_sql("CREATE SCHEMA assignment_time; CREATE TABLE assignment_time.instant(at timestamptz NOT NULL);
+        INSERT INTO assignment_time.instant VALUES('2026-10-17T19:59:59Z');
+        CREATE FUNCTION assignment_time.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE AS 'SELECT at FROM assignment_time.instant';")
+        .execute(&pool).await.unwrap();
+    let clock = sqlx::postgres::PgPoolOptions::new()
+        .after_connect(|c, _| {
+            Box::pin(async move {
+                sqlx::query("SET search_path TO assignment_time,public,pg_catalog")
+                    .execute(c)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    let state = AppState::for_test(clock);
+    let token = state.token_manager.generate(owner, "student").unwrap();
+    let mut data = draft(class, list);
+    data["kind"] = json!("daily");
+    data["daily_count"] = json!(1);
+    data["start_date"] = json!("2026-10-17");
+    data["end_date"] = json!("2026-10-17");
+    let (_, p) = post(&state, &token, "/preview", &data).await;
+    let original = confirm(data.clone(), &p);
+    let (status, created) = post(&state, &token, "", &original).await;
+    assert_eq!(status, 201, "{created}");
+    sqlx::query("UPDATE assignment_time.instant SET at='2026-10-17T20:00:01Z'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        post(&state, &token, "", &original).await.1["id"],
+        created["id"]
+    );
+    assert_eq!(post(&state, &token, "/preview", &data).await.0, 422);
+    let (status, body) = post(&state, &token, "", &confirm(data, &p)).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["code"], "revision_conflict");
 }

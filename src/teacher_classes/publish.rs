@@ -20,7 +20,7 @@ pub(super) fn fingerprint(value: &impl Serialize) -> Result<String> {
     Ok(URL_SAFE_NO_PAD.encode(hash_json(value)?))
 }
 
-#[derive(Serialize, sqlx::FromRow)]
+#[derive(Serialize, sqlx::FromRow, PartialEq)]
 struct Recipient {
     member_id: Uuid,
     student_id: Uuid,
@@ -58,7 +58,11 @@ pub(super) async fn receipt(
     .map_err(AppError::internal)?
     {
         if hash != prior {
-            return Err(changed());
+            return Err(AppError::conflict(
+                crate::error::ErrorCode::IdempotencyConflict,
+                None,
+                "幂等键已用于其他请求",
+            ));
         }
         return Ok(Some(task));
     }

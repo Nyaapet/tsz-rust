@@ -1130,12 +1130,13 @@ pub(super) async fn save_answer(
     }
     if finished
         || task.ended_at.is_some()
+        || (reviewed && task.expired(today(tx).await?))
         || (task.assignment_version == 2
             && work.invalid_count.unwrap_or_default() > 0
             && work.progress.answered + 1 + work.invalid_count.unwrap_or_default()
                 == work.progress.total)
     {
-        reports::finish(tx, task.id, id).await?;
+        reports::finish(tx, task, id).await?;
     }
     repository::learner(tx, auth).await?;
     if !reviewed

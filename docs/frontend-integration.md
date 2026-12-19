@@ -269,8 +269,8 @@ POST 的游标随查询与草稿范围绑定，切换范围后从首页重新查
 新版创建与回读规则见 Web 仓 `docs/features/teacher-classes/assignment-design.md` 和 `docs/features/practice-by-skill/plan.md` 阶段 8。迁移 `20261220110001` 至 `20261220110004` 分别覆盖接收范围、教师报告、独立补练和听写打卡。先升级支持双版本的 Rust，再升级 Web。旧任务保留原规则，有新版数据时不得回退到不认识它的版本。
 
 - 教师以 `x-tsz-class-task-types: v2` 获取 `GET /teacher/task-question-types`，仅当声明 `assignment_version: 2` 才开启新版。学生使用 `X-TSZ-Learning-Capabilities` 中的 `class-task-v2` 及既有练习配置能力发现 `class_task_v2`。新版使用同一班级版本头读取列表、详情、学情、每日概览、题面、音频和补练。未协商时不返回无法解析的新作业。
-- `POST /teacher/tasks/preview` 接受 `mode=estimate` 或 `confirm`。整班用 `class_ids`，指定学生用 `member_ids`，未用的数组传空。每日题量 1–999，正式确认需要成对日期。长期的日期和每日题量都传 null。题型上限 6，`minimum_counts` 按每人整轮预检。分组以等级和口音为准。用 `POST /teacher/tasks/preview/members` 加原输入和版本分页查看接收与排除名单。
-- 正式确认成功才有可发布指纹。`POST /teacher/tasks` 去掉 mode，提交同一份草稿、指纹、幂等键和 `confirm_partial`、`confirmed_private_class_ids`。重放必须使用原键原请求。名单、来源或学习日变化需重新预览。未收到定向作业的同班成员不可见简介。教师用 `POST /teacher/tasks/{id}/end` 加报告版本与幂等键提前结束，保留已交成绩。
+- `POST /teacher/tasks/preview` 接受 `mode=estimate` 或 `confirm`。整班用 `class_ids`，指定学生用 `member_ids`，未用的数组传空。每日题量 1–999，正式确认需要成对日期。长期的日期和每日题量都传 null。题型上限 6，`minimum_counts` 按每人整轮预检。分组以等级和口音为准。确认页用该次预览的 `sources` 展示词表名称、作者、词数、私密状态和自定义词数。用 `POST /teacher/tasks/preview/members` 加原输入和版本分页查看接收与排除名单。
+- 正式确认成功才有可发布指纹。`POST /teacher/tasks` 去掉 mode，提交同一份草稿、指纹、幂等键和 `confirm_partial`、`confirmed_private_class_ids`。重放必须使用原键原请求。名单、来源或学习日变化时，`revision_conflict` 要求重新预览。收到 `idempotency_conflict` 时先核查已发布任务，禁止自动换键重发。未收到定向作业的同班成员不可见简介。教师用 `POST /teacher/tasks/{id}/end` 加报告版本与幂等键提前结束，保留已交成绩。
 - `/me/class-tasks/{work_id}` 下的 `questions/{question_id}/dictation/audio` 按本次执行和当前题授权。`remedies/next` 与 `remedies/{remedy_id}/answers`、翻译、取音及跟读子资源使用独立补练身份。展示批次最多 20 题，不影响老师设置的每日上限。长期任务完成后允许再补练 7 个完整学习日，每日任务以截止日为准，当前授权失效即停止。补练与改写不改首答。
 
 所有路径同样以 `/api/v1` 为前缀，具体字段见本仓 OpenAPI。教师端只读写本人班级，学生侧使用绑定手机号的学生身份。成员 ID 标识一次申请及其获批后的在班期间。教师不能查询学生个人任务。

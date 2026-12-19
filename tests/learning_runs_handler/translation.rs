@@ -1560,6 +1560,36 @@ async fn settlement_race(pool: &PgPool, boundary: Boundary) {
         sqlx::query("UPDATE class_tasks SET kind='daily',daily_count=1,start_date='2026-10-17',end_date='2026-10-17'::date+$2::int WHERE id=$1::uuid")
             .bind(&task).bind(i32::from(matches!(boundary,Boundary::NextDay|Boundary::Rewrite))).execute(&pool).await.unwrap();
     }
+    // A second student finishes before the class is closed, then leaves
+    // while the first student's translation is still awaiting a decision.
+    let departed = if matches!(boundary, Boundary::TeacherEnds | Boundary::Deadline) {
+        let (_, peer) = crate::account_deletion_support::setup_bound(&pool).await;
+        let member = Uuid::now_v7();
+        let peer_work = Uuid::now_v7();
+        let class: Uuid =
+            sqlx::query_scalar("SELECT class_id FROM class_targets WHERE task_id=$1::uuid")
+                .bind(&task)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        sqlx::query("INSERT INTO class_members(id,class_id,student_id,status,joined_at) VALUES($1,$2,$3,'approved',clock_timestamp())")
+            .bind(member).bind(class).bind(peer.subject).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO class_works(id,task_id,student_id,profile,completed_day) SELECT $1,task_id,$2,profile,'2026-10-17' FROM class_works WHERE task_id=$3::uuid")
+            .bind(peer_work).bind(peer.subject).bind(&task).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO class_recipients(task_id,class_id,student_id,work_id,member_id) VALUES($1::uuid,$2,$3,$4,$5)")
+            .bind(&task).bind(class).bind(peer.subject).bind(peer_work).bind(member).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE class_tasks SET assigned_count=2 WHERE id=$1::uuid")
+            .bind(&task)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO class_answers(id,work_id,goal_id,unit_key,request_key,request_hash,business_day,correct,question_type)
+            SELECT gen_random_uuid(),$1,id,unit_key,gen_random_uuid(),'peer','2026-10-17',true,'translation' FROM class_goals WHERE task_id=$2::uuid")
+            .bind(peer_work).bind(&task).execute(&pool).await.unwrap();
+        Some((class, member))
+    } else {
+        None
+    };
     let (_, turn) = versioned(
         &state,
         &auth,
@@ -1605,6 +1635,18 @@ async fn settlement_race(pool: &PgPool, boundary: Boundary) {
                     sqlx::query("UPDATE class_sources SET grant_generation=grant_generation+1 WHERE task_id=$1::uuid").bind(&task).execute(&pool).await.unwrap();
                 }
             }
+        }
+        if let Some((class, member)) = departed {
+            let (status, removed) = versioned(
+                &state,
+                &auth,
+                "DELETE",
+                &format!("/api/v1/teacher/classes/{class}/members/{member}"),
+                Value::Null,
+                "v2",
+            )
+            .await;
+            assert_eq!(status, 204, "{removed}");
         }
         release.notify_one();
     };
@@ -1684,9 +1726,31 @@ async fn settlement_race(pool: &PgPool, boundary: Boundary) {
             409
         );
     }
+    if let Some((class, _)) = departed {
+        for suffix in [String::new(), format!("?class_id={class}")] {
+            let (status, detail) = versioned(
+                &state,
+                &auth,
+                "GET",
+                &format!("/api/v1/teacher/tasks/{task}{suffix}"),
+                Value::Null,
+                "v2",
+            )
+            .await;
+            assert_eq!(status, 200, "{detail}");
+            assert_eq!(detail["members"].as_array().unwrap().len(), 1);
+            let frozen = &detail["task"];
+            assert_eq!(frozen["participating"], 2, "{suffix} {frozen}");
+            assert_eq!(frozen["completed"], 2, "{suffix} {frozen}");
+            assert_eq!(frozen["report"]["active"], 1);
+            assert_eq!(frozen["accuracy"], 50.0);
+            assert_eq!(frozen["report"]["by_type"][0]["answered"], 2);
+            assert_eq!(frozen["report"]["by_type"][0]["correct"], 1);
+        }
+    }
     let facts: Vec<(String, bool, bool)> =
-        sqlx::query_as("SELECT business_day::text,graded,correct FROM class_answers")
-            .fetch_all(&pool)
+        sqlx::query_as("SELECT business_day::text,graded,correct FROM class_answers WHERE work_id IN (SELECT id FROM class_works WHERE student_id=$1)")
+            .bind(auth.subject).fetch_all(&pool)
             .await
             .unwrap();
     assert_eq!(
@@ -1706,11 +1770,13 @@ async fn settlement_race(pool: &PgPool, boundary: Boundary) {
     .await;
     assert_eq!(status, 200, "{detail}");
     assert_eq!(
-        detail["task"]["report"]["by_type"][0]["answered"], 1,
+        detail["task"]["report"]["by_type"][0]["answered"],
+        if departed.is_some() { 2 } else { 1 },
         "{detail}"
     );
     assert_eq!(
-        detail["task"]["report"]["by_type"][0]["correct"], 0,
+        detail["task"]["report"]["by_type"][0]["correct"],
+        if departed.is_some() { 1 } else { 0 },
         "{detail}"
     );
 }
