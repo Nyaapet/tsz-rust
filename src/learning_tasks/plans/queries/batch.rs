@@ -11,10 +11,11 @@ pub(super) struct PlanRow {
 }
 
 #[derive(sqlx::FromRow)]
-struct TaskCycle {
+pub(super) struct TaskCycle {
+    pub groups: Option<sqlx::types::Json<HashMap<Uuid, Uuid>>>,
     task_id: Uuid,
     #[sqlx(flatten)]
-    cycle: CycleRow,
+    pub cycle: CycleRow,
 }
 
 #[derive(PartialEq, Eq)]
@@ -63,27 +64,27 @@ pub(super) async fn load(
         .map(|plan| plan.task.id)
         .collect();
     let cycles: Vec<TaskCycle> = sqlx::query_as(
-        "SELECT c.* FROM unnest($1::uuid[]) AS t(id)
+        "SELECT c.*, (SELECT groups_by_unit FROM check_in_replacements x
+                        WHERE $2 AND x.task_id=t.id AND x.cycle_id=c.id) AS groups
+         FROM unnest($1::uuid[]) AS t(id)
          CROSS JOIN LATERAL (
             SELECT * FROM learning_cycles WHERE task_id=t.id
             ORDER BY cycle_number DESC LIMIT 1 FOR SHARE
          ) c",
     )
     .bind(&cycle_tasks)
+    .bind(view == View::Board)
     .fetch_all(&mut *tx)
     .await
     .map_err(AppError::internal)?;
     if cycles.len() != cycle_tasks.len() {
         return Err(AppError::internal(sqlx::Error::RowNotFound));
     }
-    let mut cycles: HashMap<_, _> = cycles
-        .into_iter()
-        .map(|row| (row.task_id, row.cycle))
-        .collect();
+    let mut cycles: HashMap<_, _> = cycles.into_iter().map(|row| (row.task_id, row)).collect();
     let task_ids: Vec<_> = plans.iter().map(|p| p.task.id).collect();
     let cycle_ids: Vec<_> = task_ids
         .iter()
-        .map(|id| cycles.get(id).map(|c| c.id))
+        .map(|id| cycles.get(id).map(|c| c.cycle.id))
         .collect();
     let runs: Vec<RunRow> = sqlx::query_as(
         "SELECT r.* FROM unnest($1::uuid[], $2::uuid[]) AS t(id,cycle_id)
@@ -110,20 +111,35 @@ pub(super) async fn load(
                 mastery::MODE | crate::learning_tasks::skills::MODE
             )
         })
-        .map(|p| cycles[&p.task.id].id)
+        .map(|p| cycles[&p.task.id].cycle.id)
         .collect();
     let mut progress: HashMap<_, _> = mastery::progress(&mut tx, &mastery_cycles, day)
         .await?
         .into_iter()
         .map(|row| (row.cycle_id, row))
         .collect();
+    let board_sources = if view == View::Board && !cycle_tasks.is_empty() {
+        let ids: Vec<_> = cycles.values().map(|c| c.cycle.id).collect();
+        BoardSources::load(&mut tx, auth, lists, &ids).await?
+    } else {
+        None
+    };
     let metadata_ms = start.elapsed().as_millis() as u64 - begin_ms;
     let mut items = Vec::with_capacity(plans.len());
     for plan in plans {
         let id = plan.task.id;
         let cycle = cycles.remove(&id);
-        let mastery = cycle.as_ref().and_then(|c| progress.remove(&c.id));
-        let item = plan_view(&mut tx, auth, plan, at, cycle, runs.remove(&id), mastery).await?;
+        let mastery = cycle.as_ref().and_then(|c| progress.remove(&c.cycle.id));
+        let item = plan_view(
+            &mut tx,
+            auth,
+            plan,
+            at,
+            cycle.map(|row| (row, board_sources.as_ref())),
+            runs.remove(&id),
+            mastery,
+        )
+        .await?;
         let selected = view == View::Featured && item.can_start;
         if view != View::Featured || items.is_empty() || selected {
             items.push(item);

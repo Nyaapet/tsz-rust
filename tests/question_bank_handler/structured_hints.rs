@@ -463,12 +463,19 @@ async fn check_in_counts_single_choice_replacements(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
+    let board = "/api/v1/me/study-tasks";
+    let live = structured_request(&f, "GET", board, Value::Null).await;
+    assert_eq!(live["items"][0]["total"], 5, "{live}");
     sqlx::query("SELECT check_in_personal($1,check_in_day(now()))")
         .bind(tid)
         .execute(&pool)
         .await
         .unwrap();
     tsz_rust::check_ins::backfill(&pool).await.unwrap();
+    let projected = structured_request(&f, "GET", board, Value::Null).await;
+    assert_eq!(projected, live);
+    let overview = structured_request(&f, "GET", "/api/v1/me/study-overview", Value::Null).await;
+    assert_eq!(overview["featured"], live["items"][0]);
     let (_, m) = call(&f, "GET", "/api/v1/me/check-ins", Value::Null).await;
     let run = structured_request(
         &f,

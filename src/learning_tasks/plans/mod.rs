@@ -99,24 +99,11 @@ enum ReplacementUse {
     Materialize,
 }
 
-/// A withdrawn distractor invalidates the issued exercise. A later batch may
-/// use a new exercise over the exact same, still-authorized learning target.
-async fn replacement_options(
-    tx: &mut Tx<'_>,
-    task: &LearningTask,
-    cycle: &CycleRow,
-    plan: &PlanMeta,
+fn stale_targets(
     rows: &[Unit],
     access: &SourceAccess,
-    purpose: ReplacementUse,
-) -> Result<std::collections::HashMap<Uuid, Candidate>, AppError> {
-    use crate::question_bank::learning::MULTI_SELECT;
-    let mut result = std::collections::HashMap::new();
-    if task.question_type.as_deref() != Some(MULTI_SELECT) {
-        return Ok(result);
-    }
-    let stale: std::collections::HashMap<_, _> = rows
-        .iter()
+) -> std::collections::HashMap<LearningTarget, Uuid> {
+    rows.iter()
         .map(|u| &u.question)
         .filter(|q| {
             q.answer_snapshot
@@ -143,7 +130,26 @@ async fn replacement_options(
                 q.id,
             ))
         })
-        .collect();
+        .collect()
+}
+
+/// A withdrawn distractor invalidates the issued exercise. A later batch may
+/// use a new exercise over the exact same, still-authorized learning target.
+async fn replacement_options(
+    tx: &mut Tx<'_>,
+    task: &LearningTask,
+    cycle: &CycleRow,
+    plan: &PlanMeta,
+    rows: &[Unit],
+    access: &SourceAccess,
+    purpose: ReplacementUse,
+) -> Result<std::collections::HashMap<Uuid, Candidate>, AppError> {
+    use crate::question_bank::learning::MULTI_SELECT;
+    let mut result = std::collections::HashMap::new();
+    if task.question_type.as_deref() != Some(MULTI_SELECT) {
+        return Ok(result);
+    }
+    let stale = stale_targets(rows, access);
     if stale.is_empty() {
         return Ok(result);
     }

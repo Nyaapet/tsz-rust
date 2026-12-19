@@ -56,7 +56,7 @@ pub(super) async fn summarize(
     current: Option<&RunRow>,
 ) -> Result<LearningCycle, AppError> {
     let plan_meta = meta(tx, t.id).await?;
-    let view = CycleView::load(tx, auth, t, c, rows, &plan_meta).await?;
+    let view = CycleView::load(tx, auth, t, c, rows, &plan_meta, None).await?;
     let current = if let Some(r) = current.filter(|r| r.state == LearningRunState::Active) {
         Some((r, run_sources(tx, auth, &t.wordlist_ids, r).await?))
     } else {
@@ -68,8 +68,8 @@ pub(super) async fn summarize(
 
 struct CycleView {
     mastery: bool,
-    access: SourceAccess,
-    replacements: HashMap<Uuid, Candidate>,
+    available: HashSet<Uuid>,
+    replacements: HashMap<Uuid, Option<Uuid>>,
 }
 
 impl CycleView {
@@ -80,22 +80,40 @@ impl CycleView {
         c: &CycleRow,
         rows: &[Unit],
         plan_meta: &PlanMeta,
+        projected: Option<&HashMap<Uuid, Uuid>>,
     ) -> Result<Self, AppError> {
         let start = Instant::now();
         let refs: Vec<_> = rows.iter().map(|u| &u.question).collect();
         let access = sources_for_units(tx, auth, &t.wordlist_ids, &refs).await?;
         let sources_ms = start.elapsed().as_millis() as u64;
         let replacement_start = Instant::now();
-        let replacements = super::replacement_options(
-            tx,
-            t,
-            c,
-            plan_meta,
-            rows,
-            &access,
-            super::ReplacementUse::Availability,
-        )
-        .await?;
+        // Only the board consumes the check-in projection. Keep the same
+        // current target, membership and grant checks as fresh generation.
+        // An empty projection is a result; a missing one needs live resolution.
+        let replacements: HashMap<_, _> =
+            if let Some(groups) = projected.filter(|_| access.practice_run.is_none()) {
+                super::stale_targets(rows, &access)
+                    .into_values()
+                    .filter_map(|id| {
+                        let group = *groups.get(&id)?;
+                        Some((id, (group != id).then_some(group)))
+                    })
+                    .collect()
+            } else {
+                super::replacement_options(
+                    tx,
+                    t,
+                    c,
+                    plan_meta,
+                    rows,
+                    &access,
+                    super::ReplacementUse::Availability,
+                )
+                .await?
+                .into_iter()
+                .map(|(id, candidate)| (id, candidate.answer.multi_select.map(|m| m.structure_id)))
+                .collect()
+            };
         if start.elapsed().as_millis() >= 100 {
             tracing::info!(
                 event = "plan_cycle_sources",
@@ -110,7 +128,11 @@ impl CycleView {
                 plan_meta.generation_policy.as_str(),
                 mastery::MODE | crate::learning_tasks::skills::MODE
             ),
-            access,
+            available: refs
+                .into_iter()
+                .filter(|q| access.can_practice(q))
+                .map(|q| q.id)
+                .collect(),
             replacements,
         })
     }
@@ -146,8 +168,7 @@ impl CycleView {
             }
             let id = u.question.id;
             let replacement = self.replacements.get(&id);
-            let available_for_new_run =
-                replacement.is_some() || self.access.can_practice(&u.question);
+            let available_for_new_run = replacement.is_some() || self.available.contains(&id);
             let can_practice = available_for_new_run
                 || grace.is_some_and(|(_, run)| {
                     run.questions
@@ -157,11 +178,7 @@ impl CycleView {
             available += i64::from(!complete && can_practice);
             if let Some(pending) = &mut coverage {
                 let structure = match replacement {
-                    Some(candidate) => candidate
-                        .answer
-                        .multi_select
-                        .as_ref()
-                        .map(|m| m.structure_id),
+                    Some(group) => *group,
                     None => snapshot_structure(&u.question.answer_snapshot),
                 };
                 pending.push(PendingCoverageUnit {
@@ -203,15 +220,31 @@ async fn plan_view(
     auth: &AuthUser,
     plan: batch::PlanRow,
     at: chrono::DateTime<chrono::Utc>,
-    c: Option<CycleRow>,
+    cycle_row: Option<(batch::TaskCycle, Option<&BoardSources>)>,
     rr: Option<RunRow>,
     progress: Option<mastery::CycleProgress>,
 ) -> Result<LearningPlan, AppError> {
     let batch::PlanRow { task: t, meta: m } = plan;
     let (day, _, next_day_at) = business_window(at);
-    let cycle_data = if let Some(c) = &c {
+    let c = cycle_row.as_ref().map(|(row, _)| &row.cycle);
+    let cycle_data = if let Some((row, sources)) = &cycle_row {
+        let c = &row.cycle;
         let rows = units(tx, c.id).await?;
-        let view = CycleView::load(tx, auth, &t, c, &rows, &m).await?;
+        let view = if let Some(sources) = sources
+            && rows.iter().all(|u| BoardSources::supports(&u.question))
+        {
+            CycleView {
+                mastery: progress.is_some(),
+                available: rows
+                    .iter()
+                    .filter(|u| sources.can_practice(&u.question))
+                    .map(|u| u.question.id)
+                    .collect(),
+                replacements: HashMap::new(),
+            }
+        } else {
+            CycleView::load(tx, auth, &t, c, &rows, &m, row.groups.as_deref()).await?
+        };
         Some((c, rows, view))
     } else {
         None
@@ -249,7 +282,7 @@ async fn plan_view(
     let mut risk = false;
     let mut reasons = vec![];
     let (can_start, status) = if let Some(progress) = &progress {
-        let c = c.as_ref().expect("mastery cycle");
+        let c = c.expect("mastery cycle");
         let ids: HashSet<_> = progress.eligible.iter().copied().collect();
         let available = coverage
             .iter()
@@ -593,7 +626,7 @@ pub(super) async fn board_plans(
     auth: &AuthUser,
     filter: PlanFilter,
     history: bool,
-    include_direct: bool,
+    activity: &[super::study::Activity],
 ) -> Result<Vec<LearningPlan>, AppError> {
     let mut tx = begin_plan_read(pool, auth, &[]).await?;
     let state = if history {
@@ -608,7 +641,7 @@ pub(super) async fn board_plans(
         1,
         u32::MAX,
         &filter,
-        if include_direct {
+        if activity.iter().any(|m| m.direct) {
             batch::View::Featured
         } else {
             batch::View::Board
@@ -616,11 +649,37 @@ pub(super) async fn board_plans(
     )
     .await?;
     tx.commit().await.map_err(AppError::internal)?;
+    let mut visible: HashMap<_, _> = rows.into_iter().collect();
     let mut groups = HashMap::<Vec<Uuid>, Vec<Uuid>>::new();
-    for (id, lists) in rows {
-        groups.entry(lists).or_default().push(id);
-    }
     let mut items = Vec::new();
+    let mut resumed = false;
+    for m in activity {
+        let Some(lists) = visible.remove(&m.id) else {
+            continue;
+        };
+        if !m.direct {
+            groups.entry(lists).or_default().push(m.id);
+        } else if !resumed {
+            // Direct practice is excluded from upcoming and its total. A
+            // revoked grant or invalidated question must let the next run win.
+            match batch::load(pool, auth, &lists, &[m.id], batch::View::Board).await {
+                Ok(plans) => {
+                    if let Some(plan) = plans.into_iter().find(|p| {
+                        p.task.state == state
+                            && p.can_start
+                            && p.current_run
+                                .as_ref()
+                                .is_some_and(|r| r.state == LearningRunState::Active)
+                    }) {
+                        items.push(plan);
+                        resumed = true;
+                    }
+                }
+                Err(e) if e.status_code() == axum::http::StatusCode::NOT_FOUND => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
     for (lists, ids) in groups {
         for chunk in ids.chunks(50) {
             match batch::load(pool, auth, &lists, chunk, batch::View::Board).await {
