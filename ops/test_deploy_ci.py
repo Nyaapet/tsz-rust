@@ -277,6 +277,22 @@ class DeploymentTests(unittest.TestCase):
                 self.assertEqual(host.actions.count("install"), 1)
                 self.assertFalse((root / "deployment/state/active").exists())
 
+    def test_frontend_busy_during_second_baseline_read(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, host, repo = plan_fixture(root)
+            sha = plan["source"]["git_sha"]
+            baseline = host.baseline()
+            old = baseline["deployment_manifest"]["source"]["git_sha"]
+            host.verify_existing = Mock(return_value={"verified": True, "git_sha": old})
+            host.baseline = Mock(side_effect=[baseline, DeploymentError("frontend_deployment_busy"), baseline])
+            repo.candidate = Mock(return_value={"status": "current", "candidate_sha": sha})
+            with patch.object(ci, "inputs_changed", return_value=True), patch.object(ci, "prepare_bundle", return_value=root), \
+                 patch.object(ci, "migration_evidence"), patch.object(ci.time, "sleep"):
+                result = ci.deploy(repo, host, sha, 17, 2, root / "deployment")
+            self.assertEqual(result["status"], "accepted")
+            self.assertEqual(host.actions.count("install"), 1)
+
     def test_ci_rechecks_source_after_frontend_wins_acquire_race(self):
         for advanced in (False, True):
             with self.subTest(advanced=advanced), tempfile.TemporaryDirectory() as directory:
@@ -481,17 +497,17 @@ class DeploymentTests(unittest.TestCase):
         uploaded = dict(previous, completed=["backup", "upload"], pending=None, operation_busy=False)
         host.inspect.side_effect = [
             dict(previous, completed=["backup"], pending="upload", operation_busy=True, age_seconds=500),
-            dict(uploaded, age_seconds=895),
+            dict(uploaded, age_seconds=840),
             dict(uploaded, age_seconds=905, safe_abort=True),
         ]
         clock = [0]
         def abort():
-            if clock[0] < 905:
+            if clock[0] < 1860:
                 raise DeploymentError("stale_recovery_not_safe")
             return {"aborted": True, "owner": "old"}
         host.abort_stale.side_effect = abort
         with patch.object(ci, "validate_deployment"), patch.object(ci.time, "monotonic", lambda: clock[0]), \
-             patch.object(ci.time, "sleep", side_effect=lambda _: clock.__setitem__(0, clock[0] + (900 if not clock[0] else 10))):
+             patch.object(ci.time, "sleep", side_effect=lambda _: clock.__setitem__(0, 1800 if not clock[0] else 1865)):
             self.assertEqual(ci.wait_for_baseline(host), baseline)
         host.abort_stale.assert_called_once_with()
 

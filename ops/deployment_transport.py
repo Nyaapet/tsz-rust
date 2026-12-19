@@ -258,8 +258,8 @@ class SshHost:
         from deploy_test import atomic_json
         from release_artifact_manifest import verify_manifest
         folder = Path(directory)
-        folder.mkdir(mode=0o700, parents=True, exist_ok=False)
         value = self.request("baseline_artifact_manifest", {"baseline": baseline, "deployment_id": str(uuid.uuid4())})
+        folder.mkdir(mode=0o700, parents=True, exist_ok=False)
         atomic_json(folder / "tsz-rust.manifest.json", value["manifest"])
         manifest = baseline["deployment_manifest"]
         binary = slot_for_manifest(manifest).binary

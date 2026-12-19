@@ -22,7 +22,8 @@ from cutover_rehearsal_stage import failure_reason as rehearsal_failure_reason
 from deploy_test import Controller, DeploymentError, atomic_json, build_plan, measured_phase
 from deployment_host import STALE_TRANSACTION_SECONDS
 from deployment_manifest import validate_manifest as validate_deployment
-from deployment_transport import GithubGate, REPOSITORY, SshHost
+from deployment_transport import (GithubGate, REMOTE_PULL_KILL_GRACE_SECONDS, REMOTE_PULL_TIMEOUT_SECONDS,
+                                  REPOSITORY, SshHost)
 from migration_compatibility import migration_interval, rehearse
 from release_artifact_manifest import ArtifactManifestError, verify_manifest
 from release_artifact_smoke import verify_artifact_record
@@ -211,6 +212,19 @@ def prepare_bundle(repo, candidate, directory):
     return bundle
 
 
+def wait_for_frontend_read(read):
+    deadline = time.monotonic() + 300
+    while True:
+        try:
+            return read()
+        except DeploymentError as error:
+            remaining = deadline - time.monotonic()
+            if str(error) != "frontend_deployment_busy" or remaining <= 0:
+                raise
+            print(json.dumps({"status": "waiting", "reason": str(error)}), file=sys.stderr, flush=True)
+            time.sleep(min(10, remaining))
+
+
 def download_baseline(repo, host, directory, baseline):
     previous = directory / "baseline-artifact"
     ci = baseline["deployment_manifest"]["ci"]
@@ -221,7 +235,7 @@ def download_baseline(repo, host, directory, baseline):
         metadata = {"expired": True}
     deployed = metadata.get("expired") is not False
     if deployed:
-        host.download_baseline(baseline, previous)
+        wait_for_frontend_read(lambda: host.download_baseline(baseline, previous))
     else:
         repo.download(metadata, previous, {"tsz-rust", "tsz-rust.sha256", "tsz-rust.manifest.json"})
         atomic_json(previous / "artifact.json", metadata)
@@ -335,7 +349,8 @@ def wait_for_baseline(host, *, seconds=15 * 60, still_current=None):
     next_check = 0
     # An interrupted transfer can finish after this job starts waiting. Its
     # completion resets the host's idle clock, not this job's queue clock.
-    upload_deadline = deadline + STALE_TRANSACTION_SECONDS
+    pull_budget = REMOTE_PULL_TIMEOUT_SECONDS + REMOTE_PULL_KILL_GRACE_SECONDS
+    upload_deadline = deadline + max(0, pull_budget - seconds) + STALE_TRANSACTION_SECONDS + 10
     while True:
         try:
             baseline = host.baseline()
@@ -442,7 +457,7 @@ def deploy(repo, host, sha, run_id, attempt, directory, *, public_transfer=False
         options["overlap_from"] = overlap
         options["overlap_evidence"] = json.loads((bundle / "overlap-receipt.json").read_text())
     try:
-        plan = build_plan(bundle, repo, host, **options)
+        plan = wait_for_frontend_read(lambda: build_plan(bundle, repo, host, **options))
     except DeploymentError as error:
         if str(error) != "main_advanced":
             raise
