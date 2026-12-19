@@ -153,6 +153,46 @@ async fn skill_list_does_not_turn_other_senses_into_wrong(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn skill_multiselect_accepts_equivalent_structure_bindings(pool: PgPool) {
+    let mut f = fixture(&pool).await;
+    f.state.learning_skills_enabled = true;
+    let list = super::super::structured_cricket_list(&pool, &f).await;
+    let entry: Uuid =
+        sqlx::query_scalar("SELECT entry_id FROM wordlist_items WHERE wordlist_id=$1")
+            .bind(serde_json::from_value::<Uuid>(list.clone()).unwrap())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    wordlists_support::next::republish(&pool, entry, |draft| {
+        let mut other = draft["grammar_structures"][0].clone();
+        other["id"] = json!(Uuid::now_v7());
+        other["variants"][0]["id"] = json!(Uuid::now_v7());
+        for definition in draft["senses"][1]["definitions"].as_array_mut().unwrap() {
+            definition["grammar_structure_id"] = other["id"].clone();
+        }
+        draft["grammar_structures"]
+            .as_array_mut()
+            .unwrap()
+            .push(other);
+    })
+    .await;
+
+    let run = start(&f, list, "multi_select").await;
+    let q = question(&f, &run).await;
+    let selected: Vec<_> = q["multi_select"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| matches!(o["definition"].as_str(), Some("板球" | "蟋蟀")))
+        .map(|o| &o["option_id"])
+        .collect();
+    assert_eq!(selected.len(), 2);
+    let receipt = api(&f, "POST", &learning_tasks_support::answer_path(&run),
+        json!({"idempotency_key":Uuid::now_v7(),"question_id":q["id"],"selected_option_ids":selected})).await;
+    assert_eq!(receipt["is_correct"], true);
+}
+
+#[sqlx::test]
 async fn skill_four_true_senses_do_not_truncate(pool: PgPool) {
     let mut f = fixture(&pool).await;
     f.state.learning_skills_enabled = true;

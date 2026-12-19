@@ -301,6 +301,7 @@ impl FrameEvidence<'_> {
             .collect();
         let neutral = structured::neutral_context(&before, &after);
         let mut supporting = HashSet::new();
+        let mut equivalent_structures = HashSet::new();
         // Duplicate grammar records with the same visible text support the
         // same answers. An unbound or filtered definition cannot narrow a
         // neutral frame that shows only the word and grammatical placeholders.
@@ -326,6 +327,9 @@ impl FrameEvidence<'_> {
                 {
                     supporting.insert(s.id);
                 }
+            }
+            if m.pos_id == source.pos_id {
+                equivalent_structures = same;
             }
         }
         if neutral {
@@ -361,7 +365,8 @@ impl FrameEvidence<'_> {
                 r.source.sense_id == s.id
                     && r.spelling == target.spelling
                     && s.definitions.iter().map(binding).any(|(definition, g)| {
-                        definition == r.source.definition_id && g == Some(id)
+                        definition == r.source.definition_id
+                            && g.is_some_and(|id| equivalent_structures.contains(&id))
                     })
             })?;
             positive.push(row.clone());
