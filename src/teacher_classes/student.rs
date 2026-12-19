@@ -21,11 +21,18 @@ async fn snapshot<'a>(state: &'a AppState, auth: &AuthUser) -> Result<Tx<'a>> {
     Ok(tx)
 }
 
-async fn joined(tx: &mut Tx<'_>, user: Uuid, class: Option<Uuid>) -> Result<Vec<StudentClass>> {
+async fn joined(
+    tx: &mut Tx<'_>,
+    user: Uuid,
+    class: Option<Uuid>,
+    v2: bool,
+) -> Result<Vec<StudentClass>> {
     sqlx::query_as(
         "WITH roster AS (
             SELECT m.id membership_id,m.joined_at,c.id,c.name,c.code,c.campus_name,
-                   c.member_count,c.wordlist_count,c.task_count,u.display_name,
+                   c.member_count,c.wordlist_count,u.display_name,
+                   (SELECT count(*) FROM class_member_tasks a WHERE a.member_id=m.id
+                     AND ($3 OR a.assignment_version=1)) task_count,
                    (p.verified IS TRUE AND u.status='active' AND NOT EXISTS (
                        SELECT FROM account_deletion_requests d WHERE d.user_id=u.id
                        AND d.status='pending' AND d.effective_at<=clock_timestamp())) active
@@ -44,14 +51,19 @@ async fn joined(tx: &mut Tx<'_>, user: Uuid, class: Option<Uuid>) -> Result<Vec<
     )
     .bind(user)
     .bind(class)
+    .bind(v2)
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::internal)
 }
 
-pub(super) async fn joined_classes(state: &AppState, auth: &AuthUser) -> Result<StudentClasses> {
+pub(super) async fn joined_classes(
+    state: &AppState,
+    auth: &AuthUser,
+    v2: bool,
+) -> Result<StudentClasses> {
     let mut tx = snapshot(state, auth).await?;
-    let items = joined(&mut tx, auth.subject, None).await?;
+    let items = joined(&mut tx, auth.subject, None, v2).await?;
     Ok(StudentClasses {
         total: items.len() as i64,
         items,
@@ -62,9 +74,10 @@ pub(super) async fn student_class(
     state: &AppState,
     auth: &AuthUser,
     id: Uuid,
+    v2: bool,
 ) -> Result<StudentClass> {
     let mut tx = snapshot(state, auth).await?;
-    joined(&mut tx, auth.subject, Some(id))
+    joined(&mut tx, auth.subject, Some(id), v2)
         .await?
         .pop()
         .ok_or_else(missing)
@@ -76,7 +89,7 @@ async fn active<'a>(
     id: Uuid,
 ) -> Result<(Tx<'a>, StudentClass)> {
     let mut tx = snapshot(state, auth).await?;
-    let class = joined(&mut tx, auth.subject, Some(id))
+    let class = joined(&mut tx, auth.subject, Some(id), false)
         .await?
         .pop()
         .filter(|c| c.active)
@@ -98,24 +111,27 @@ async fn assignments(
     class: &StudentClass,
     task: Option<Uuid>,
     q: &str,
+    v2: bool,
 ) -> Result<Vec<StudentClassTask>> {
-    // Targeting gives access to the synopsis. Only this exact recipient grants work.
+    // Check membership before negotiating the version, including on a direct link.
     let rows: Vec<Assignment> = sqlx::query_as(
-        "SELECT t.*,r.work_id FROM class_targets x
-         JOIN teacher_classes c ON c.id=x.class_id
-         JOIN class_tasks t ON t.id=x.task_id AND t.teacher_id=c.teacher_id
-         LEFT JOIN class_recipients r ON r.task_id=t.id AND r.class_id=x.class_id AND r.member_id=$2
-         WHERE x.class_id=$1 AND ($3::uuid IS NULL OR t.id=$3)
+        "SELECT t.*,a.work_id FROM class_member_tasks a
+         JOIN class_tasks t ON t.id=a.task_id
+         WHERE a.class_id=$1 AND a.member_id=$2 AND ($3::uuid IS NULL OR t.id=$3)
            AND strpos(lower(t.name),lower($4))>0
-           AND EXISTS(SELECT FROM class_sources s WHERE s.task_id=t.id)",
+           AND ($5 OR a.assignment_version=1 OR $3 IS NOT NULL)",
     )
     .bind(class.id)
     .bind(class.membership_id)
     .bind(task)
     .bind(q)
+    .bind(v2)
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::internal)?;
+    if !v2 && rows.iter().any(|r| r.task.assignment_version == 2) {
+        return Err(upgrade());
+    }
     let ids: Vec<_> = rows.iter().filter_map(|r| r.work_id).collect();
     let mut works = HashMap::new();
     if !ids.is_empty() {
@@ -154,7 +170,7 @@ fn task_order(a: &StudentClassTask, b: &StudentClassTask) -> Ordering {
             Some("scheduled") => 2,
             Some("paused" | "empty") => 3,
             Some("completed") => 4,
-            Some("expired") => 5,
+            Some("expired" | "ended" | "partial") => 5,
             _ => 6,
         }
     }
@@ -162,8 +178,10 @@ fn task_order(a: &StudentClassTask, b: &StudentClassTask) -> Ordering {
         let w = task.work.as_ref()?;
         let (done, total) = if task.kind == "daily"
             && w.today_total > 0
-            && !matches!(w.status.as_str(), "scheduled" | "completed" | "expired")
-        {
+            && !matches!(
+                w.status.as_str(),
+                "scheduled" | "completed" | "expired" | "ended" | "partial"
+            ) {
             (w.today_answered, w.today_total)
         } else {
             (w.progress.covered, w.progress.total)
@@ -185,10 +203,11 @@ pub(super) async fn student_class_tasks(
     auth: &AuthUser,
     id: Uuid,
     query: ClassSearch,
+    v2: bool,
 ) -> Result<StudentClassTasks> {
     let (mut tx, class) = active(state, auth, id).await?;
     let (q, limit, offset) = query.params()?;
-    let mut items = assignments(&mut tx, auth.subject, &class, None, q).await?;
+    let mut items = assignments(&mut tx, auth.subject, &class, None, q, v2).await?;
     items.sort_unstable_by(task_order);
     Ok(StudentClassTasks {
         total: items.len() as i64,
@@ -205,9 +224,10 @@ pub(super) async fn student_class_task(
     auth: &AuthUser,
     id: Uuid,
     task: Uuid,
+    v2: bool,
 ) -> Result<StudentClassTask> {
     let (mut tx, class) = active(state, auth, id).await?;
-    assignments(&mut tx, auth.subject, &class, Some(task), "")
+    assignments(&mut tx, auth.subject, &class, Some(task), "", v2)
         .await?
         .pop()
         .ok_or_else(missing)
@@ -374,6 +394,13 @@ mod tests {
             end_date: None,
             daily_count: Some(5),
             work: Some(ClassWork {
+                assignment_version: None,
+                invalid_count: None,
+                shortfall: None,
+                batch_answered: None,
+                batch_total: None,
+                remedy_days_left: None,
+                can_remedy: None,
                 id: Uuid::now_v7(),
                 name: String::new(),
                 kind: "daily".into(),

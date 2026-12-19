@@ -183,6 +183,48 @@ pub fn build_wordlist_candidates(
     build_with_policy(sources, context, true, false)
 }
 
+/// Reading has its own oral prompt. A meaning can be pronounced even when
+/// its written clue is too ambiguous for an independent spelling question.
+pub(crate) fn class_reading_candidates(
+    sources: &[LearningSource],
+    context: &LearningContext,
+    selections: &structured::MeaningSelections,
+) -> Result<Vec<Candidate>, AppError> {
+    let mut pool = build_with_policy(sources, context, false, true)?;
+    let by_entry: std::collections::HashMap<_, _> =
+        sources.iter().map(|s| (s.entry_id, s)).collect();
+    pool.candidates.retain_mut(|c| {
+        let Some(id) = c.entry_id else { return false };
+        let Some(selected) = selections.get(&(c.source_wordlist_id, id)) else {
+            return true;
+        };
+        if Some(selected.publication_id) != c.publication_id {
+            return false;
+        }
+        let Some(sense) = by_entry[&id]
+            .content
+            .meanings
+            .pos
+            .iter()
+            .find(|pos| Some(pos.pos_id) == c.pos_id)
+            .and_then(|pos| pos.senses.iter().find(|sense| Some(sense.id) == c.sense_id))
+        else {
+            return false;
+        };
+        let Some((definition, text)) = structured::definitions(sense, &context.cefr_level)
+            .into_iter()
+            .filter_map(definition_text)
+            .find(|(key, _)| selected.definition_ids.contains(key))
+        else {
+            return false;
+        };
+        c.definition_id = Some(definition);
+        c.prompt.definition = text.to_owned();
+        true
+    });
+    Ok(pool.candidates)
+}
+
 pub(super) fn definition_text(definition: &WordDefinitionV3) -> Option<(Uuid, &str)> {
     let (id, text) = match definition {
         WordDefinitionV3::ZhDefinition { id, content, .. }

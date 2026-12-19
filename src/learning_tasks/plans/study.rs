@@ -3,7 +3,7 @@ use super::{handler::plan_filter, queries, *};
 use crate::{
     api::{ApiPath, ApiQuery, PaginationMeta, page_meta},
     state::AppState,
-    teacher_classes::{model::ClassWork, practice},
+    teacher_classes::{handler::assignment_v2, model::ClassWork, practice},
 };
 use axum::{Json, extract::State, http::HeaderMap};
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,15 @@ pub enum StudyUnit {
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StudyTask {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    assignment_version: Option<i16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    invalid_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    shortfall: Option<i64>,
     id: Uuid,
     name: String,
     source: StudySource,
@@ -184,6 +193,9 @@ impl Candidate {
             last: last.or_else(|| r.map(|r| r.started_at)),
             created: p.task.created_at,
             item: StudyTask {
+                assignment_version: None,
+                invalid_count: None,
+                shortfall: None,
                 id: p.task.id,
                 name: p.task.name.clone(),
                 source: if direct {
@@ -213,7 +225,11 @@ impl Candidate {
         last: Option<DateTime<Utc>>,
         day: NaiveDate,
     ) -> Self {
-        let daily = w.kind == "daily" && !matches!(w.status.as_str(), "completed" | "expired");
+        let daily = w.kind == "daily"
+            && !matches!(
+                w.status.as_str(),
+                "completed" | "expired" | "partial" | "ended"
+            );
         let (value, total) = if daily {
             (w.today_answered, w.today_total)
         } else {
@@ -234,6 +250,9 @@ impl Candidate {
             last,
             created,
             item: StudyTask {
+                assignment_version: w.assignment_version,
+                invalid_count: w.invalid_count,
+                shortfall: w.shortfall,
                 id: w.id,
                 name: w.name,
                 source: StudySource::Class,
@@ -280,19 +299,25 @@ async fn candidates(
     learner(&mut tx, auth).await?;
     let at = now(&mut tx).await?;
     let day = business_window(at).0;
+    let v2 = assignment_v2(headers);
     let today = sqlx::query_as(
         "SELECT count(*) total, count(*) FILTER(WHERE answered=total) completed
-           FROM check_in_slots WHERE user_id=$1 AND starts_on<=$2 AND ends_before>$2",
+           FROM check_in_slots s WHERE user_id=$1 AND starts_on<=$2 AND ends_before>$2
+           AND ($3 OR s.source<>'class' OR NOT EXISTS(
+             SELECT FROM class_works w JOIN class_tasks t ON t.id=w.task_id
+             WHERE w.id=s.task_id AND t.assignment_version=2))",
     )
     .bind(auth.subject)
     .bind(day)
+    .bind(v2)
     .fetch_one(&mut *tx)
     .await
     .map_err(AppError::internal)?;
     let mut entries = vec![];
     let history = view == StudyView::History;
     if source != StudyFilter::Personal {
-        let ids = practice::task_ids_by_history(&mut tx, auth.subject, "", day, history).await?;
+        let ids =
+            practice::task_ids_by_history(&mut tx, auth.subject, "", day, history, v2).await?;
         let works = practice::load(
             &mut tx,
             auth.subject,
@@ -444,6 +469,7 @@ pub async fn tasks(
 pub async fn class_detail(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     ApiPath(id): ApiPath<Uuid>,
 ) -> Result<Json<ClassWork>, AppError> {
     let mut tx = state
@@ -453,6 +479,9 @@ pub async fn class_detail(
         .map_err(AppError::internal)?;
     learner(&mut tx, &auth).await?;
     let work = practice::view(&mut tx, auth.subject, id).await?;
+    if work.assignment_version == Some(2) && !assignment_v2(&headers) {
+        return Err(conflict("请更新客户端后查看此作业"));
+    }
     tx.commit().await.map_err(AppError::internal)?;
     Ok(Json(work))
 }

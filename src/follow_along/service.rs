@@ -624,7 +624,7 @@ pub(crate) async fn assess_task(
 enum AssessmentScope {
     Wordlist,
     PersonalTask,
-    ClassTask,
+    ClassTask { v2: bool, remedy: bool },
 }
 
 pub(crate) async fn assess_class(
@@ -632,8 +632,17 @@ pub(crate) async fn assess_class(
     auth: AuthUser,
     path: AttemptPath,
     wav: Bytes,
+    v2: bool,
+    remedy: bool,
 ) -> Result<FollowAlongAssessment, AppError> {
-    assess_in(state, auth, path, wav, AssessmentScope::ClassTask).await
+    assess_in(
+        state,
+        auth,
+        path,
+        wav,
+        AssessmentScope::ClassTask { v2, remedy },
+    )
+    .await
 }
 
 async fn attach_class_parent(
@@ -653,12 +662,16 @@ pub(crate) async fn cancel_class(
     state: &AppState,
     auth: &AuthUser,
     path: AttemptPath,
+    v2: bool,
+    remedy: bool,
 ) -> Result<(), AppError> {
     let (mut tx, question, _) = crate::teacher_classes::practice::speech_attempt_context(
         state,
         auth,
         path.run,
         path.question,
+        v2,
+        remedy,
     )
     .await?;
     attach_class_parent(&mut tx, path.run, &question).await?;
@@ -704,12 +717,14 @@ async fn assess_in(
             task_speech::attach_attempt_parent(&mut tx, &question).await?;
             (tx, question, None)
         }
-        AssessmentScope::ClassTask => {
+        AssessmentScope::ClassTask { v2, remedy } => {
             let (mut tx, question, _) = crate::teacher_classes::practice::speech_attempt_context(
                 &state,
                 &auth,
                 path.run,
                 path.question,
+                v2,
+                remedy,
             )
             .await?;
             attach_class_parent(&mut tx, path.run, &question).await?;
@@ -823,18 +838,35 @@ async fn settle_attempt(
     result: Result<AssessmentOutcome, AppError>,
     scope: AssessmentScope,
 ) -> Result<FollowAlongAssessment, AppError> {
-    if scope == AssessmentScope::ClassTask {
+    if let AssessmentScope::ClassTask { v2, remedy } = scope {
         return match crate::teacher_classes::practice::speech_attempt_context(
             state,
             auth,
             path.run,
             path.question,
+            v2,
+            remedy,
         )
         .await
         {
             Ok((tx, _, _)) => settle_in(tx, path, lease, result).await,
             Err(error) => {
                 let tx = state.pool.begin().await.map_err(AppError::internal)?;
+                // The provider already accepted these bytes. Settle a live
+                // v2 lease under its original identity even after early closure,
+                // without releasing content or recording a first answer.
+                if v2 {
+                    let mut tx = tx;
+                    let ended:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM class_works w JOIN class_tasks t ON t.id=w.task_id
+                      JOIN follow_along_questions q ON q.class_work_id=w.id WHERE w.id=$1 AND w.student_id=$2
+                      AND q.id=$3 AND t.assignment_version=2 AND t.ended_at IS NOT NULL)")
+                      .bind(path.run).bind(auth.subject).bind(path.question).fetch_one(&mut *tx).await.map_err(AppError::internal)?;
+                    if ended {
+                        settle_in(tx, path, lease, result).await?;
+                        return Err(error);
+                    }
+                    return settle_in(tx, path, lease, Err(error)).await;
+                }
                 settle_in(tx, path, lease, Err(error)).await
             }
         };

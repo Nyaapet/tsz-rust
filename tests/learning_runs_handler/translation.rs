@@ -1406,3 +1406,377 @@ async fn skill_translation_three_sentences_share_one_usage_skill(pool: PgPool) {
         }
     }
 }
+
+#[sqlx::test]
+async fn class_v2_translation_remedy_retains_separate_receipt(pool: PgPool) {
+    use wordlists_support::classroom::{assignment_v2, versioned};
+    let (state, auth, list) = direct_translation_list(&pool).await;
+    let (_, work) = assignment_v2(
+        &state,
+        &auth,
+        &[list],
+        &["translation"],
+        json!({"translation":1}),
+    )
+    .await;
+    let (status, turn) = versioned(
+        &state,
+        &auth,
+        "GET",
+        &format!("{work}/next"),
+        Value::Null,
+        "v2",
+    )
+    .await;
+    assert_eq!(status, 200, "{turn}");
+    let id = turn["question"]["id"].as_str().unwrap();
+    let main = format!("{work}/questions/{id}/translation");
+    let reveal = json!({"idempotency_key":Uuid::now_v7(),"action":"reveal"});
+    let (status, first) = versioned(&state, &auth, "POST", &main, reveal, "v2").await;
+    assert_eq!(status, 200, "{first}");
+    assert_eq!(first["work"]["progress"]["graded"], 1);
+    assert_eq!(first["work"]["progress"]["correct"], 0);
+    sqlx::query("UPDATE class_answers SET accepted_at=accepted_at-interval '12 minutes'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, turn) = versioned(
+        &state,
+        &auth,
+        "POST",
+        &format!("{work}/remedies/next"),
+        json!({"idempotency_key":Uuid::now_v7()}),
+        "v2",
+    )
+    .await;
+    assert_eq!(status, 200, "{turn}");
+    let rid = turn["remedy_id"].as_str().unwrap();
+    let path = format!("{work}/remedies/{rid}/translation");
+    assert_ne!(
+        turn["question"]["translation"]["clues"],
+        first["question"]["clues"]
+    );
+    let exact = if first["question"]["reference"] == REFERENCE {
+        "Centre the logo on the page."
+    } else {
+        REFERENCE
+    };
+    let submit = json!({"idempotency_key":Uuid::now_v7(),"action":"submit","answer":exact});
+    for _ in 0..2 {
+        let (status, reply) = versioned(&state, &auth, "POST", &path, submit.clone(), "v2").await;
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(reply["question"]["stage"], "complete");
+        assert_eq!(reply["work"]["progress"], first["work"]["progress"]);
+    }
+    let correct: bool = sqlx::query_scalar("SELECT correct FROM class_remedies WHERE id=$1::uuid")
+        .bind(rid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(correct);
+    assert_eq!(
+        versioned(
+            &state,
+            &auth,
+            "GET",
+            &format!("{work}/questions/{rid}/translation"),
+            Value::Null,
+            "v2"
+        )
+        .await
+        .0,
+        409
+    );
+}
+
+#[sqlx::test]
+async fn class_v2_translation_review_settles_the_original_submission_after_early_end(pool: PgPool) {
+    settlement_race(&pool, Boundary::TeacherEnds).await;
+}
+
+#[sqlx::test]
+async fn class_v2_translation_review_crosses_deadline(pool: PgPool) {
+    settlement_race(&pool, Boundary::Deadline).await;
+}
+
+#[sqlx::test]
+async fn class_v2_translation_review_crosses_a_learning_day(pool: PgPool) {
+    settlement_race(&pool, Boundary::NextDay).await;
+}
+
+#[sqlx::test]
+async fn class_v2_translation_review_rechecks_sources_at_rollover(pool: PgPool) {
+    settlement_race(&pool, Boundary::Revoke).await;
+}
+
+#[sqlx::test]
+async fn class_v2_translation_rewrite_preserves_first_grade_at_rollover(pool: PgPool) {
+    settlement_race(&pool, Boundary::Rewrite).await;
+}
+
+#[sqlx::test]
+async fn class_v2_translation_teacher_can_end_while_rewrite_is_pending(pool: PgPool) {
+    settlement_race(&pool, Boundary::EndAfterReview).await;
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Boundary {
+    TeacherEnds,
+    Deadline,
+    NextDay,
+    Revoke,
+    Rewrite,
+    EndAfterReview,
+}
+
+async fn settlement_race(pool: &PgPool, boundary: Boundary) {
+    use wordlists_support::classroom::{assignment_v2, versioned};
+    let pool = crate::learning_plans::controlled_clock(pool).await;
+    sqlx::query("UPDATE plan_clock.instant SET at='2026-10-17T19:59:59Z'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (state, auth, list) = direct_translation_list(&pool).await;
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let acknowledged = entered.clone();
+    let resume = release.clone();
+    let (url, server) = examiner(Router::new().route(
+        "/review",
+        post(move || {
+            let accepted = acknowledged.clone();
+            let resume = resume.clone();
+            async move {
+                accepted.notify_one();
+                resume.notified().await;
+                completion("correct", "needs_work", "middle", None)
+            }
+        }),
+    ))
+    .await;
+    let state = state.with_translation_reviewer_for_test(&url);
+    let (task, work) = assignment_v2(&state, &auth, &[list], &["translation"], json!({})).await;
+    if !matches!(boundary, Boundary::TeacherEnds | Boundary::EndAfterReview) {
+        sqlx::query("UPDATE class_tasks SET kind='daily',daily_count=1,start_date='2026-10-17',end_date='2026-10-17'::date+$2::int WHERE id=$1::uuid")
+            .bind(&task).bind(i32::from(matches!(boundary,Boundary::NextDay|Boundary::Rewrite))).execute(&pool).await.unwrap();
+    }
+    // A second student finishes before the class is closed, then leaves
+    // while the first student's translation is still awaiting a decision.
+    let departed = if matches!(boundary, Boundary::TeacherEnds | Boundary::Deadline) {
+        let (_, peer) = crate::account_deletion_support::setup_bound(&pool).await;
+        let member = Uuid::now_v7();
+        let peer_work = Uuid::now_v7();
+        let class: Uuid =
+            sqlx::query_scalar("SELECT class_id FROM class_targets WHERE task_id=$1::uuid")
+                .bind(&task)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        sqlx::query("INSERT INTO class_members(id,class_id,student_id,status,joined_at) VALUES($1,$2,$3,'approved',clock_timestamp())")
+            .bind(member).bind(class).bind(peer.subject).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO class_works(id,task_id,student_id,profile,completed_day) SELECT $1,task_id,$2,profile,'2026-10-17' FROM class_works WHERE task_id=$3::uuid")
+            .bind(peer_work).bind(peer.subject).bind(&task).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO class_recipients(task_id,class_id,student_id,work_id,member_id) VALUES($1::uuid,$2,$3,$4,$5)")
+            .bind(&task).bind(class).bind(peer.subject).bind(peer_work).bind(member).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE class_tasks SET assigned_count=2 WHERE id=$1::uuid")
+            .bind(&task)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO class_answers(id,work_id,goal_id,unit_key,request_key,request_hash,business_day,correct,question_type)
+            SELECT gen_random_uuid(),$1,id,unit_key,gen_random_uuid(),'peer','2026-10-17',true,'translation' FROM class_goals WHERE task_id=$2::uuid")
+            .bind(peer_work).bind(&task).execute(&pool).await.unwrap();
+        Some((class, member))
+    } else {
+        None
+    };
+    let (_, turn) = versioned(
+        &state,
+        &auth,
+        "GET",
+        &format!("{work}/next"),
+        Value::Null,
+        "v2",
+    )
+    .await;
+    let route = format!(
+        "{work}/questions/{}/translation",
+        turn["question"]["id"].as_str().unwrap()
+    );
+    let reviewing = versioned(
+        &state,
+        &auth,
+        "POST",
+        &route,
+        step("submit", Some(PARAPHRASE)),
+        "v2",
+    );
+    let end_task = || async {
+        let path = format!("/api/v1/teacher/tasks/{task}");
+        let (_, detail) = versioned(&state, &auth, "GET", &path, Value::Null, "v2").await;
+        let input = json!({"idempotency_key":Uuid::now_v7(),"expected_revision":detail["task"]["report"]["revision"]});
+        let (status, ended) =
+            versioned(&state, &auth, "POST", &format!("{path}/end"), input, "v2").await;
+        assert_eq!(status, 200, "{ended}");
+    };
+    let closing = async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        match boundary {
+            Boundary::TeacherEnds => end_task().await,
+            Boundary::Rewrite | Boundary::EndAfterReview => {}
+            _ => {
+                sqlx::query("UPDATE plan_clock.instant SET at='2026-10-17T20:00:01Z'")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                if boundary == Boundary::Revoke {
+                    sqlx::query("UPDATE class_sources SET grant_generation=grant_generation+1 WHERE task_id=$1::uuid").bind(&task).execute(&pool).await.unwrap();
+                }
+            }
+        }
+        if let Some((class, member)) = departed {
+            let (status, removed) = versioned(
+                &state,
+                &auth,
+                "DELETE",
+                &format!("/api/v1/teacher/classes/{class}/members/{member}"),
+                Value::Null,
+                "v2",
+            )
+            .await;
+            assert_eq!(status, 204, "{removed}");
+        }
+        release.notify_one();
+    };
+    let ((status, reply), _) = tokio::join!(reviewing, closing);
+    server.abort();
+    if boundary == Boundary::Revoke {
+        assert_eq!(status, 409);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM class_answers")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        return;
+    }
+    if boundary == Boundary::EndAfterReview {
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(reply["question"]["stage"], "rewrite");
+        end_task().await;
+        let (_, ended) = versioned(
+            &state,
+            &auth,
+            "GET",
+            &format!("{work}/next"),
+            Value::Null,
+            "v2",
+        )
+        .await;
+        assert_eq!(ended["work"]["blocked"], false, "{ended}");
+        assert_eq!(ended["work"]["status"], "completed", "{ended}");
+        assert_eq!(
+            versioned(&state, &auth, "GET", &route, Value::Null, "v2")
+                .await
+                .0,
+            409
+        );
+    }
+    if boundary == Boundary::Rewrite {
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(reply["question"]["stage"], "rewrite");
+        assert_eq!(reply["work"]["progress"]["answered"], 1, "{reply}");
+        sqlx::query("UPDATE plan_clock.instant SET at='2026-10-17T20:00:01Z'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (_, turn) = versioned(
+            &state,
+            &auth,
+            "GET",
+            &format!("{work}/next"),
+            Value::Null,
+            "v2",
+        )
+        .await;
+        assert!(turn["question"].is_null(), "{turn}");
+        assert_eq!(turn["work"]["progress"]["correct"], 0, "{turn}");
+        let (status, second) = versioned(
+            &state,
+            &auth,
+            "POST",
+            &route,
+            step("rewrite", Some(REFERENCE)),
+            "v2",
+        )
+        .await;
+        assert_eq!(status, 200, "{second}");
+        assert_eq!(second["question"]["stage"], "complete");
+        assert_eq!(second["work"]["progress"]["correct"], 0);
+    }
+    if matches!(boundary, Boundary::TeacherEnds | Boundary::Deadline) {
+        assert_eq!(status, 409, "{reply}");
+        assert_eq!(
+            versioned(&state, &auth, "GET", &route, Value::Null, "v2")
+                .await
+                .0,
+            409
+        );
+    }
+    if let Some((class, _)) = departed {
+        for suffix in [String::new(), format!("?class_id={class}")] {
+            let (status, detail) = versioned(
+                &state,
+                &auth,
+                "GET",
+                &format!("/api/v1/teacher/tasks/{task}{suffix}"),
+                Value::Null,
+                "v2",
+            )
+            .await;
+            assert_eq!(status, 200, "{detail}");
+            assert_eq!(detail["members"].as_array().unwrap().len(), 1);
+            let frozen = &detail["task"];
+            assert_eq!(frozen["participating"], 2, "{suffix} {frozen}");
+            assert_eq!(frozen["completed"], 2, "{suffix} {frozen}");
+            assert_eq!(frozen["report"]["active"], 1);
+            assert_eq!(frozen["accuracy"], 50.0);
+            assert_eq!(frozen["report"]["by_type"][0]["answered"], 2);
+            assert_eq!(frozen["report"]["by_type"][0]["correct"], 1);
+        }
+    }
+    let facts: Vec<(String, bool, bool)> =
+        sqlx::query_as("SELECT business_day::text,graded,correct FROM class_answers WHERE work_id IN (SELECT id FROM class_works WHERE student_id=$1)")
+            .bind(auth.subject).fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        facts,
+        vec![("2026-10-17".to_string(), true, false)],
+        "{reply}"
+    );
+
+    let (status, detail) = versioned(
+        &state,
+        &auth,
+        "GET",
+        &format!("/api/v1/teacher/tasks/{task}"),
+        Value::Null,
+        "v2",
+    )
+    .await;
+    assert_eq!(status, 200, "{detail}");
+    assert_eq!(
+        detail["task"]["report"]["by_type"][0]["answered"],
+        if departed.is_some() { 2 } else { 1 },
+        "{detail}"
+    );
+    assert_eq!(
+        detail["task"]["report"]["by_type"][0]["correct"],
+        if departed.is_some() { 1 } else { 0 },
+        "{detail}"
+    );
+}

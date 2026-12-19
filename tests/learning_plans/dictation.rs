@@ -300,3 +300,351 @@ async fn dictation_requires_exact_audio_and_preserves_first_answer(pool: PgPool)
         404
     );
 }
+
+#[sqlx::test]
+async fn class_v2_dictation_requires_authorized_audio_for_each_question(pool: PgPool) {
+    use crate::wordlists_support::classroom::{assignment_v2, versioned};
+    let (mut state, learner, list) = fixture(&pool, 1).await;
+    let asset = attach_sentence(&pool, &mut state, list).await;
+    sqlx::query("UPDATE wordlists SET state='published' WHERE id=$1")
+        .bind(list)
+        .execute(&pool)
+        .await
+        .unwrap();
+    state.learning_skills_enabled = true;
+    let (_, work) = assignment_v2(
+        &state,
+        &learner,
+        &[json!(list)],
+        &["dictation"],
+        json!({"dictation":1}),
+    )
+    .await;
+    let (status, turn) = versioned(
+        &state,
+        &learner,
+        "GET",
+        &format!("{work}/next"),
+        Value::Null,
+        "v2",
+    )
+    .await;
+    assert_eq!(status, 200, "{turn}");
+    let q = &turn["question"];
+    assert_eq!(q["question_type"], "dictation", "{turn}");
+    assert_eq!(q["definition"], "I ate an ____.");
+    assert!(!q.to_string().contains("apple"));
+    let id = q["id"].as_str().unwrap();
+    let audio = format!("{work}/questions/{id}/dictation/audio");
+    let path = format!("{work}/answers");
+    let answer = json!({"question_id":id,"answer":"pear","idempotency_key":Uuid::now_v7()});
+    assert_eq!(
+        versioned(&state, &learner, "POST", &path, answer.clone(), "v2")
+            .await
+            .0,
+        409
+    );
+    for _ in 0..2 {
+        let (status, clip) = versioned(&state, &learner, "GET", &audio, Value::Null, "v2").await;
+        assert_eq!(status, 200, "{clip}");
+        assert_eq!(clip["audio"]["asset_id"], json!(asset));
+    }
+    let (status, receipt) = versioned(&state, &learner, "POST", &path, answer, "v2").await;
+    assert_eq!(status, 200, "{receipt}");
+    assert_eq!(receipt["correct"], false);
+    assert_eq!(receipt["answer"], "apple");
+    assert_eq!(
+        versioned(&state, &learner, "GET", &audio, Value::Null, "v2")
+            .await
+            .0,
+        409
+    );
+    sqlx::query("UPDATE class_answers SET accepted_at=accepted_at-interval '11 minutes'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, turn) = versioned(
+        &state,
+        &learner,
+        "POST",
+        &format!("{work}/remedies/next"),
+        json!({"idempotency_key":Uuid::now_v7()}),
+        "v2",
+    )
+    .await;
+    assert_eq!(status, 200, "{turn}");
+    let rid = turn["remedy_id"].as_str().unwrap();
+    let audio = format!("{work}/remedies/{rid}/audio");
+    let path = format!("{work}/remedies/{rid}/answers");
+    let answer = json!({"question_id":rid,"answer":"apple","idempotency_key":Uuid::now_v7()});
+    assert_eq!(
+        versioned(&state, &learner, "POST", &path, answer.clone(), "v2")
+            .await
+            .0,
+        409
+    );
+    assert_eq!(
+        versioned(&state, &learner, "GET", &audio, Value::Null, "v2")
+            .await
+            .0,
+        200
+    );
+    sqlx::query("UPDATE wordlists SET classroom_generation=classroom_generation+1 WHERE id=$1")
+        .bind(list)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        versioned(&state, &learner, "GET", &audio, Value::Null, "v2")
+            .await
+            .0,
+        409
+    );
+    assert_eq!(
+        versioned(&state, &learner, "POST", &path, answer, "v2")
+            .await
+            .0,
+        409
+    );
+}
+
+#[sqlx::test]
+async fn class_v2_six_kinds_are_frozen_and_graded_together(pool: PgPool) {
+    use crate::wordlists_support::{
+        classroom::{assignment_v2, versioned, with_demo},
+        next::published_entry,
+    };
+    use tsz_rust::speech::AzureSpeechConfig;
+    let (state, learner, list) = fixture(&pool, 1).await;
+    let mut state = state.with_translation_reviewer_for_test("http://127.0.0.1:9/review");
+    state.learning_skills_enabled = true;
+    let speech = AzureSpeechConfig::from_pairs([
+        ("AZURE_SPEECH_ENABLED".into(), "true".into()),
+        ("AZURE_SPEECH_KEY".into(), "unused-in-fixture".into()),
+        ("AZURE_SPEECH_REGION".into(), "eastus".into()),
+    ])
+    .unwrap()
+    .unwrap();
+    state.follow_along_speech = Some(std::sync::Arc::new(speech.build_follow_along().unwrap()));
+    attach_sentence(&pool, &mut state, list).await;
+    let store = state
+        .object_storage
+        .get(&StorageSpace::parse("audio").unwrap())
+        .unwrap();
+    let translation = crate::translation::skill_translation_entry(&pool, &state).await;
+    let bank = published_entry(&pool, "bank", &["银行", "河岸", "储备"]).await;
+    let pear = published_entry(&pool, "pear", &["梨子"]).await;
+    let peach = published_entry(&pool, "peach", &["桃子"]).await;
+    let tomato = published_entry(&pool, "tomato", &["番茄"]).await;
+    with_demo(&pool, &*store, pear, "en-GB", "uk").await;
+    tsz_rust::lexicon_next::backfill_learning_publications(&pool)
+        .await
+        .unwrap();
+    let (publication,snapshot):(Uuid,Value)=sqlx::query_as("SELECT publication_id,snapshot FROM learning_source.current_publications WHERE entry_id=$1").bind(bank).fetch_one(&pool).await.unwrap();
+    let ids: Vec<_> = snapshot["meanings"]["pos"][0]["senses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .take(2)
+        .map(|s| {
+            s["definitions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|d| d["definition_mode"] == "zh_definition")
+                .unwrap()["id"]
+                .clone()
+        })
+        .collect();
+    let dataset:i64=sqlx::query_scalar("INSERT INTO dictionary.datasets(version,source_name,source_version,rules_version,terms_sha256,regions_sha256,status) VALUES('mixed-demo','Kaikki','fixture','fixture','hash','hash','active') RETURNING id").fetch_one(&pool).await.unwrap();
+    for (word, senses) in [
+        (
+            "bank",
+            vec![
+                ("a financial institution", "银行"),
+                ("side of a river", "河岸"),
+                ("a reserve", "储备"),
+            ],
+        ),
+        ("pear", vec![("a soft green fruit", "梨子")]),
+        ("peach", vec![("a juicy pink fruit", "桃子")]),
+        ("tomato", vec![("a red salad fruit", "番茄")]),
+    ] {
+        let raw:Vec<_>=senses.into_iter().map(|(english,zh)|json!({"glosses":[english],"translations":[{"code":"zh","word":zh}]})).collect();
+        sqlx::query("INSERT INTO dictionary.entry_contents(dataset_id,source_key,normalized_term,pos,senses,source_locator) VALUES($1,$2,$2,'noun',$3,'fixture')").bind(dataset).bind(word).bind(json!(raw)).execute(&pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO wordlist_items(wordlist_id,entry_id,position,meaning_selection) VALUES($1,$2,1,$3),($1,$4,2,NULL),($1,$5,3,NULL),($1,$6,4,NULL),($1,$7,5,NULL)").bind(list).bind(bank).bind(json!({"publication_id":publication,"definition_ids":ids})).bind(pear).bind(peach).bind(tomato).bind(translation).execute(&pool).await.unwrap();
+    for (i, (word, definition)) in [
+        ("window", "窗户"),
+        ("moon", "月亮"),
+        ("hand", "手掌"),
+        ("cloud", "云朵"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,position,custom_word) VALUES($1,gen_random_uuid(),$2,$3)").bind(list).bind(i as i32+6).bind(json!({"word":word,"definition":definition})).execute(&pool).await.unwrap();
+    }
+    let kinds = [
+        "spelling",
+        "translation",
+        "follow_along",
+        "dictation",
+        "single_choice",
+        "multi_select",
+    ];
+    let minima = kinds.iter().map(|k| (k.to_string(), json!(1))).collect();
+    let (task, work) = assignment_v2(
+        &state,
+        &learner,
+        &[json!(list)],
+        &kinds,
+        Value::Object(minima),
+    )
+    .await;
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..32 {
+        let (status, turn) = versioned(
+            &state,
+            &learner,
+            "GET",
+            &format!("{work}/next"),
+            Value::Null,
+            "v2",
+        )
+        .await;
+        assert_eq!(status, 200, "{turn}");
+        if turn["work"]["status"] == "completed" {
+            break;
+        }
+        let q = &turn["question"];
+        assert!(q.is_object(), "{turn}");
+        let id = q["id"].as_str().unwrap();
+        let kind = q["question_type"].as_str().unwrap();
+        seen.insert(kind.to_string());
+        let mut input = json!({"question_id":id,"answer":"","idempotency_key":Uuid::now_v7()});
+        match kind {
+            "spelling" => input["answer"] = json!("wrong"),
+            "single_choice" => {
+                input["answer"] = q["meaning_choice"]["options"][0]["option_id"].clone()
+            }
+            "multi_select" => {
+                input["selected_option_ids"] = json!([q["multi_select"]["options"][0]["option_id"]])
+            }
+            "dictation" => {
+                assert_eq!(
+                    versioned(
+                        &state,
+                        &learner,
+                        "GET",
+                        &format!("{work}/questions/{id}/dictation/audio"),
+                        Value::Null,
+                        "v2"
+                    )
+                    .await
+                    .0,
+                    200
+                );
+                input["answer"] = json!("Apple");
+            }
+            "translation" => {
+                let (code, receipt) = versioned(
+                    &state,
+                    &learner,
+                    "POST",
+                    &format!("{work}/questions/{id}/translation"),
+                    json!({"action":"reveal","idempotency_key":Uuid::now_v7()}),
+                    "v2",
+                )
+                .await;
+                assert_eq!(code, 200, "{receipt}");
+                continue;
+            }
+            "follow_along" => {
+                assert_eq!(q["can_skip"], false);
+                // Register the parent with the API, then supply the same
+                // settled attempt fixture as the speech integration tests.
+                let cancel = Uuid::now_v7();
+                let path = format!("{work}/questions/{id}/follow-along/attempts/{cancel}");
+                assert_eq!(
+                    versioned(&state, &learner, "DELETE", &path, Value::Null, "v2")
+                        .await
+                        .0,
+                    204
+                );
+                let attempt = Uuid::now_v7();
+                sqlx::query("INSERT INTO follow_along_attempts(question_id,id,outcome,assessment_version,audio_digest) VALUES ($1::uuid,$2,'uncertain',$3,$4)")
+                    .bind(id).bind(attempt).bind(tsz_rust::speech::follow_along::ASSESSMENT_VERSION).bind(vec![0u8;32]).execute(&pool).await.unwrap();
+                input["follow_along_attempt_id"] = json!(attempt);
+            }
+            _ => panic!("{turn}"),
+        }
+        let (code, receipt) = versioned(
+            &state,
+            &learner,
+            "POST",
+            &format!("{work}/answers"),
+            input,
+            "v2",
+        )
+        .await;
+        assert_eq!(code, 200, "{kind} {receipt}");
+        if kind == "follow_along" {
+            assert_eq!(receipt["graded"], false);
+            assert_eq!(receipt["skipped"], false);
+        }
+        if kind == "dictation" {
+            assert_eq!(receipt["correct"], true);
+        }
+    }
+    assert_eq!(seen, kinds.into_iter().map(str::to_string).collect());
+    let (code, report) = versioned(
+        &state,
+        &learner,
+        "GET",
+        &format!("/api/v1/teacher/tasks/{task}"),
+        Value::Null,
+        "v2",
+    )
+    .await;
+    assert_eq!(code, 200, "{report}");
+    assert_eq!(report["task"]["completed"], 1, "{report}");
+}
+
+#[sqlx::test]
+async fn class_v2_spelling_respects_selected_meanings(pool: PgPool) {
+    let (state, learner, list) = fixture(&pool, 3).await;
+    let entry = list_entry(&pool, list).await;
+    let (publication,snapshot):(Uuid,Value)=sqlx::query_as("SELECT publication_id,snapshot FROM learning_source.current_publications WHERE entry_id=$1")
+        .bind(entry).fetch_one(&pool).await.unwrap();
+    let selected = snapshot["meanings"]["pos"][0]["senses"][1]["definitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["definition_mode"] == "zh_definition")
+        .unwrap()["id"]
+        .clone();
+    sqlx::query("UPDATE wordlist_items SET meaning_selection=$1 WHERE wordlist_id=$2")
+        .bind(json!({"publication_id":publication,"definition_ids":[selected]}))
+        .bind(list)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (task, _) = crate::wordlists_support::classroom::assignment_v2(
+        &state,
+        &learner,
+        &[json!(list)],
+        &["spelling"],
+        json!({}),
+    )
+    .await;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM class_goals WHERE task_id=$1::uuid")
+        .bind(task)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        count, 1,
+        "one selected sense, even when three are available"
+    );
+}

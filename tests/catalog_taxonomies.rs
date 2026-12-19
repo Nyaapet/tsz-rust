@@ -385,6 +385,14 @@ async fn migration_can_be_reversed_and_reapplied_without_changing_parts(pool: Pg
             .unwrap();
     let mut receipt_rollback = pool.begin().await.unwrap();
     sqlx::raw_sql(concat!(
+        include_str!("../migrations/20261220110004_class_dictation_check_ins.down.sql"),
+        "\n",
+        include_str!("../migrations/20261220110003_class_skill_practice.down.sql"),
+        "\n",
+        include_str!("../migrations/20261220110002_assignment_reports.down.sql"),
+        "\n",
+        include_str!("../migrations/20261220110001_class_assignments.down.sql"),
+        "\n",
         include_str!("../migrations/20261220090000_learning_dictation_materials.down.sql"),
         "\n",
         include_str!("../migrations/20261217120100_dictionary_lookup_surfaces.down.sql"),
@@ -553,6 +561,14 @@ async fn migration_can_be_reversed_and_reapplied_without_changing_parts(pool: Pg
         include_str!("../migrations/20261217120100_dictionary_lookup_surfaces.up.sql"),
         "\n",
         include_str!("../migrations/20261220090000_learning_dictation_materials.up.sql"),
+        "\n",
+        include_str!("../migrations/20261220110001_class_assignments.up.sql"),
+        "\n",
+        include_str!("../migrations/20261220110002_assignment_reports.up.sql"),
+        "\n",
+        include_str!("../migrations/20261220110003_class_skill_practice.up.sql"),
+        "\n",
+        include_str!("../migrations/20261220110004_class_dictation_check_ins.up.sql"),
     ))
     .execute(&pool)
     .await
