@@ -19,7 +19,25 @@ pub(super) async fn plan(
 ) -> Result<DictationBulkPlan> {
     let scope = state.dictation_bulk_approval.as_ref().ok_or_else(missing)?;
     let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
+        .await
+        .map_err(AppError::internal)?;
     let versions = control::operator(&mut tx, auth).await?;
+    let locked: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM dictation_batches WHERE actor_id=$1 AND id=ANY($2)
+         ORDER BY id FOR UPDATE",
+    )
+    .bind(auth.subject)
+    .bind(&scope.batch_ids)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(AppError::internal)?;
+    if locked != scope.batch_ids {
+        return Err(missing());
+    }
+    // Read the receipt in a fresh statement after obtaining the locks. A
+    // concurrent identical approval may have inserted it while we waited.
     let scope_hash = digest(
         &serde_json::to_vec(&(auth.subject, &scope.batch_ids, scope.max_characters))
             .map_err(AppError::internal)?,
@@ -32,7 +50,7 @@ pub(super) async fn plan(
             ORDER BY id LIMIT 1) AS receipt
          FROM dictation_batches b
          WHERE b.actor_id=$1 AND b.id=ANY($2)
-         ORDER BY b.id FOR UPDATE",
+         ORDER BY b.id",
     )
     .bind(auth.subject)
     .bind(&scope.batch_ids)
