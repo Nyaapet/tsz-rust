@@ -196,3 +196,26 @@ pub async fn review(
     control::command(&state, &auth, id, Command::Review(input)).await?;
     detail(&state, actor, id).await
 }
+
+#[utoipa::path(get,path="/api/v1/admin/dictation-bulk-approval",tag="admin-dictation-batches",security(("bearer_auth"=[])),
+responses((status=200,body=DictationBulkPlan),(status=401),(status=403),(status=404),(status=409)))]
+pub async fn bulk_plan(
+    State(state): State<AppState>,
+    auth: AdminAuth,
+    headers: HeaderMap,
+) -> Result<Json<DictationBulkPlan>> {
+    operator(&state, &auth, &headers).await?;
+    Ok(Json(bulk::plan(&state, &auth, None).await?))
+}
+
+#[utoipa::path(post,path="/api/v1/admin/dictation-bulk-approval",tag="admin-dictation-batches",security(("bearer_auth"=[])),request_body=ApproveDictationBatch,
+responses((status=200,body=DictationBulkPlan),(status=400),(status=401),(status=403),(status=404),(status=409)))]
+pub async fn bulk_approve(
+    State(state): State<AppState>,
+    auth: AdminAuth,
+    headers: HeaderMap,
+    ApiJson(input): ApiJson<ApproveDictationBatch>,
+) -> Result<Json<DictationBulkPlan>> {
+    operator(&state, &auth, &headers).await?;
+    Ok(Json(bulk::plan(&state, &auth, Some(input)).await?))
+}
