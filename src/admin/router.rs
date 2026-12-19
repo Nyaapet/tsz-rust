@@ -1,3 +1,4 @@
+use crate::dictation_batches::handler as batches;
 use axum::{
     Router,
     routing::{get, patch, post},
@@ -11,6 +12,22 @@ use crate::{
 
 pub fn router(_state: AppState) -> Router<AppState> {
     let business = Router::new()
+        .route(
+            "/dictation-batches",
+            get(batches::list)
+                .post(batches::create)
+                .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)),
+        )
+        .route("/dictation-batches/{id}", get(batches::get))
+        .route(
+            "/dictation-batches/{id}/preflight",
+            post(batches::preflight),
+        )
+        .route("/dictation-batches/{id}/approve", post(batches::approve))
+        .route("/dictation-batches/{id}/pause", post(batches::pause))
+        .route("/dictation-batches/{id}/resume", post(batches::resume))
+        .route("/dictation-batches/{id}/revoke", post(batches::revoke))
+        .route("/dictation-batches/{id}/review", post(batches::review))
         .nest("/settings/parts-of-speech", catalog::router::router())
         .nest("/settings/form-types", catalog::form_types::router())
         .nest("/lexicon/taxonomies", catalog::taxonomies::router())

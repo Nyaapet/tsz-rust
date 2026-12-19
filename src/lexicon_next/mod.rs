@@ -33,6 +33,7 @@ pub(crate) mod practice_reviews;
 mod preview_timing;
 pub mod publication_model;
 pub mod publications;
+pub(crate) use publications::batch_publication;
 mod relation_candidates;
 mod relations;
 mod repository;

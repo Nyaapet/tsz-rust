@@ -105,25 +105,7 @@ pub(super) async fn prepare(
     }
     let ids: Vec<_> = sentences.iter().map(|sentence| sentence.id).collect();
     // The caller already locked these assets and the sentence versions through commit.
-    let assets = sqlx::query_as::<_, ReadyAsset>(
-        "SELECT a.id, r.sentence_id, a.locale, a.content_type, a.object_key, a.size_bytes,
-                (g.asset_id IS NOT NULL) AS generated, o.source_text_hash
-         FROM lexicon_next.sentence_audio_asset_references r
-         JOIN lexicon.audio_assets a ON a.id = r.asset_id
-         LEFT JOIN lexicon.audio_generations g ON g.asset_id = a.id
-         LEFT JOIN lexicon_next.sentence_recording_origins o ON o.asset_id = a.id
-         WHERE r.sentence_id = ANY($1)
-           AND a.reclamation_started_at IS NULL AND a.size_bytes > 0
-           AND (g.asset_id IS NULL OR g.state = 'ready')",
-    )
-    .bind(&ids)
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(AppError::internal)?
-    .into_iter()
-    .filter(|asset| audio_extension(&asset.content_type).is_some())
-    .map(|asset| ((asset.sentence_id, asset.id), asset))
-    .collect::<HashMap<_, _>>();
+    let assets = ready_assets(conn, &ids).await?;
 
     for sentence in sentences {
         for variant in &mut sentence.draft.variants {
@@ -156,6 +138,71 @@ pub(super) async fn prepare(
                     &format!("请补齐与当前原文匹配的{region}例句配音"),
                 ));
             }
+        }
+    }
+    Ok(objects)
+}
+
+async fn ready_assets(
+    conn: &mut PgConnection,
+    ids: &[Uuid],
+) -> Result<HashMap<(Uuid, Uuid), ReadyAsset>, AppError> {
+    Ok(sqlx::query_as::<_, ReadyAsset>(
+        "SELECT a.id, r.sentence_id, a.locale, a.content_type, a.object_key, a.size_bytes,
+                (g.asset_id IS NOT NULL) AS generated, o.source_text_hash
+         FROM lexicon_next.sentence_audio_asset_references r
+         JOIN lexicon.audio_assets a ON a.id = r.asset_id
+         LEFT JOIN lexicon.audio_generations g ON g.asset_id = a.id
+         LEFT JOIN lexicon_next.sentence_recording_origins o ON o.asset_id = a.id
+         WHERE r.sentence_id = ANY($1)
+           AND a.reclamation_started_at IS NULL AND a.size_bytes > 0
+           AND (g.asset_id IS NULL OR g.state = 'ready')",
+    )
+    .bind(ids)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(AppError::internal)?
+    .into_iter()
+    .filter(|asset| audio_extension(&asset.content_type).is_some())
+    .map(|asset| ((asset.sentence_id, asset.id), asset))
+    .collect())
+}
+
+/// When ordinary publication permits incomplete examples, still verify the
+/// assets added by this batch without imposing extra gates on other variants.
+pub(super) async fn bound_recordings(
+    conn: &mut PgConnection,
+    sentences: &[NextSentence],
+    targets: &std::collections::BTreeSet<Uuid>,
+) -> Result<Vec<RecordingObject>, AppError> {
+    let ids: Vec<_> = sentences
+        .iter()
+        .filter(|s| s.draft.variants.iter().any(|v| targets.contains(&v.id)))
+        .map(|s| s.id)
+        .collect();
+    let assets = ready_assets(conn, &ids).await?;
+    let mut objects = Vec::new();
+    for sentence in sentences {
+        for variant in sentence
+            .draft
+            .variants
+            .iter()
+            .filter(|v| targets.contains(&v.id))
+        {
+            let dialect = match variant.locale.as_str() {
+                "en-GB" => "uk",
+                "en-US" => "us",
+                _ => return Err(super::language::invalid()),
+            };
+            retain_ready_audio(
+                conn,
+                sentence.id,
+                &mut variant.clone(),
+                dialect,
+                &assets,
+                &mut objects,
+            )
+            .await?;
         }
     }
     Ok(objects)

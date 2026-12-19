@@ -74,6 +74,7 @@ regex = "1.13.1"
 quick-xml = "0.41.0"
 tower-http = { version = "0.7.0", features = ["trace"] }
 argon2 = { version = "0.6", features = ["getrandom"] }
+symphonia = { version = "0.5.5", default-features = false, features = ["mp3", "wav", "pcm"] }
 
 [features]
 # 开启后在 /swagger-ui 暴露可交互 API 文档。默认关闭：release 二进制不含 UI 资源、不暴露接口清单。

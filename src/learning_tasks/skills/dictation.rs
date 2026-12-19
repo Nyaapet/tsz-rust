@@ -13,8 +13,8 @@ use crate::{
         repository::Tx,
     },
     lexicon::{
-        dto::{Dialect, VoiceProfileV3, WordDefinitionV3},
-        published::allowed_form_senses,
+        dto::{Dialect, VoiceProfileV3, WordDefinitionV3, WordPosFormsV3},
+        published::{PublishedContentV3, allowed_form_senses},
     },
     platform::text::key_v1,
     speech::locale::AccentGroup,
@@ -142,6 +142,63 @@ fn mask(sentence: &str, answer: &str) -> Option<String> {
         .then_some(blank)
 }
 
+fn matching_form(
+    content: &PublishedContentV3,
+    pos: &WordPosFormsV3,
+    sense_id: Uuid,
+    dialect: Dialect,
+    key: &str,
+) -> Option<Uuid> {
+    pos.forms
+        .iter()
+        .find(|f| {
+            !content.excluded_form_ids.contains(&f.id)
+                && allowed_form_senses(pos, &content.meanings, f.id).any(|s| s.id == sense_id)
+                && f.regional_variants.variants().iter().any(|v| {
+                    (v.dialect == dialect || v.dialect == Dialect::Common)
+                        && key_v1(v.spelling) == key
+                })
+        })
+        .map(|f| f.id)
+}
+
+/// Static part of candidate selection before spending on a new recording.
+/// Level and wordlist selections still apply when a particular student practises.
+pub(crate) fn supports_answer(
+    content: &PublishedContentV3,
+    sense_id: Uuid,
+    dialect: Dialect,
+    sentence: &str,
+    answer: &str,
+) -> bool {
+    let Some((target, key)) = normalize_answer_v1(answer) else {
+        return false;
+    };
+    if mask(sentence, &target).is_none() {
+        return false;
+    }
+    content.forms.pos.iter().any(|pos| {
+        content
+            .meanings
+            .pos
+            .iter()
+            .filter(|m| m.pos_id == pos.pos_id)
+            .flat_map(|m| &m.senses)
+            .any(|sense| {
+                sense.id == sense_id
+                    && !sense.depends_on_context
+                    && within_level(&sense.level, "C2")
+                    && sense.definitions.iter().any(|d| {
+                        let WordDefinitionV3::ZhDefinition { level, .. } = d else {
+                            return false;
+                        };
+                        within_level(level, "C2") && definition_text(d).is_some()
+                    })
+                    && matching_form(content, pos, sense.id, dialect, &key).is_some()
+            })
+    })
+}
+
 pub(crate) fn valid(prompt: &LearningPrompt, answer: &AnswerSnapshot) -> bool {
     let ([target], [key], Some(text), Some(snapshot)) = (
         &answer.answers[..],
@@ -237,15 +294,9 @@ pub(super) async fn candidates(
                     let Some(blank) = mask(&m.sentence, &target) else {
                         continue;
                     };
-                    let Some(form) = pos.forms.iter().find(|f| {
-                        !source.content.excluded_form_ids.contains(&f.id)
-                            && allowed_form_senses(pos, &source.content.meanings, f.id)
-                                .any(|s| s.id == sense.id)
-                            && f.regional_variants.variants().iter().any(|v| {
-                                (v.dialect == dialect || v.dialect == Dialect::Common)
-                                    && key_v1(v.spelling) == key
-                            })
-                    }) else {
+                    let Some(form_id) =
+                        matching_form(&source.content, pos, sense.id, dialect, &key)
+                    else {
                         continue;
                     };
                     if !seen.insert((key_v1(&blank), key.clone())) {
@@ -264,7 +315,7 @@ pub(super) async fn candidates(
                         pos_id: Some(pos.pos_id),
                         sense_id: Some(sense.id),
                         definition_id: Some(definition_id),
-                        form_ids: vec![form.id],
+                        form_ids: vec![form_id],
                         unit_key: format!(
                             "{}:{}:{}:example:{}",
                             source.entry_id, pos.pos_id, sense.id, m.sentence_id
