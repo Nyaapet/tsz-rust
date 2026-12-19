@@ -450,7 +450,7 @@ async fn plan_view(
     if m.generation_policy==super::super::skills::MODE && let Some(cycle)=&cycle
        && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM learning_cycle_units u JOIN learning_skill_goals g ON g.unit_id=u.id WHERE u.cycle_id=$1 AND g.skill IN ('single_choice','multi_select') AND covered_answer_id IS NOT NULL AND practice_next_day IS NULL)")
        .bind(cycle.id).fetch_one(&mut **tx).await.map_err(AppError::internal)?{
-        reasons.push("部分单选题缺少不同的选项组合，已暂停重复验证。题源更新后可重新确认来源。".into());
+        reasons.push("部分选择题缺少不同的选项组合，已暂停重复验证。题源更新后可重新确认来源。".into());
     }
     let mastery = progress.map(|p| p.summary);
     let can_next = m.generation_policy != super::super::adaptive::MODE

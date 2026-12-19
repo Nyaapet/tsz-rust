@@ -1264,6 +1264,26 @@ async fn skill_translation_rewrite_reopens_and_remedy_has_separate_progress(pool
         ok(&state, &auth, "POST", &route(i), step("reveal", None)).await;
     }
     let run_id: Uuid = serde_json::from_value(run["id"].clone()).unwrap();
+    let list: Uuid = sqlx::query_scalar(
+        "SELECT source_wordlist_id FROM learning_questions WHERE run_id=$1 LIMIT 1",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let progress = ok(
+        &state,
+        &auth,
+        "GET",
+        &format!("/api/v1/me/wordlists/{list}/learning-progress"),
+        Value::Null,
+    )
+    .await;
+    let result = &progress["items"][0]["units"][0]["results"][0];
+    assert_eq!(result["answered"], 3, "{progress}");
+    assert_eq!(result["graded"], 3);
+    assert_eq!(result["correct"], 1);
+    assert_eq!(result["skill_status"], "weak");
     sqlx::query(
         "UPDATE learning_answers SET accepted_at=accepted_at-interval '11 minutes' WHERE run_id=$1",
     )

@@ -53,7 +53,7 @@ fn require_translation(
     Ok(())
 }
 
-fn has_capability(headers: &HeaderMap, capability: &str) -> bool {
+pub(in crate::learning_tasks) fn has_capability(headers: &HeaderMap, capability: &str) -> bool {
     headers
         .get("x-tsz-learning-capabilities")
         .and_then(|value| value.to_str().ok())

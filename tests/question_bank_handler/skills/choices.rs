@@ -197,7 +197,7 @@ async fn skill_multiselect_tracks_missing_sense_only(pool: PgPool) {
     let mut f = fixture(&pool).await;
     f.state.learning_skills_enabled = true;
     let list = super::super::structured_cricket_list(&pool, &f).await;
-    let run = start(&f, list, "multi_select").await;
+    let run = start(&f, list.clone(), "multi_select").await;
     let q = question(&f, &run).await;
     assert_eq!(q, question(&f, &run).await);
     assert_eq!(q["multi_select"]["text"], "cricket");
@@ -232,6 +232,38 @@ async fn skill_multiselect_tracks_missing_sense_only(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(evidence.0, [missing]);
+    let path = format!(
+        "/api/v1/me/wordlists/{}/learning-progress",
+        list.as_str().unwrap()
+    );
+    let progress = api(&f, "GET", &path, Value::Null).await;
+    let units = progress["items"][0]["units"].as_array().unwrap();
+    assert_eq!(units.len(), 2);
+    for (definition, status) in [("板球", "learning"), ("蟋蟀", "weak")] {
+        let item = units
+            .iter()
+            .find(|u| u["definition"] == definition)
+            .unwrap();
+        assert_eq!(item["results"][0]["skill_status"], status, "{progress}");
+    }
+    assert_eq!(
+        units
+            .iter()
+            .filter(|u| u["results"][0]["shared_attempts"] == 1)
+            .count(),
+        1
+    );
+    let old = super::api(&f, "GET", &path, Value::Null).await;
+    assert!(!old.to_string().contains("shared_attempts"));
+    assert_eq!(
+        old["items"][0]["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|u| !u["results"].as_array().unwrap().is_empty())
+            .count(),
+        1
+    );
 }
 
 #[sqlx::test]
@@ -307,4 +339,50 @@ async fn skill_extra_selection_records_confusion_without_failing_any_sense(pool:
             .await
             .unwrap();
     assert_eq!(states, [(0, false), (0, false)]);
+}
+
+#[sqlx::test]
+async fn skill_refresh_resumes_exhausted_multiselect(pool: PgPool) {
+    let mut f = fixture(&pool).await;
+    f.state.learning_skills_enabled = true;
+    let list = super::super::structured_cricket_list(&pool, &f).await;
+    let run = start(&f, list, "multi_select").await;
+    let q = question(&f, &run).await;
+    let selected: Vec<_> = q["multi_select"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| matches!(o["definition"].as_str(), Some("板球" | "蟋蟀")))
+        .map(|o| &o["option_id"])
+        .collect();
+    let receipt = api(&f, "POST", &learning_tasks_support::answer_path(&run),
+        json!({"idempotency_key":Uuid::now_v7(),"question_id":q["id"],"selected_option_ids":selected})).await;
+    assert_eq!(receipt["is_correct"], true);
+    // Simulate the pause after all previously issued combinations were exhausted.
+    sqlx::query("UPDATE learning_cycle_units SET practice_next_day=NULL WHERE covered_answer_id IS NOT NULL").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE learning_skill_recognition SET next_day=NULL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let path = format!(
+        "/api/v1/me/learning-plans/{}",
+        run["task_id"].as_str().unwrap()
+    );
+    let paused = api(&f, "GET", &path, Value::Null).await;
+    assert_eq!(paused["can_start"], false);
+    bank(&f, &pool).await;
+    let mut req = json!({"operation":"refresh_sources","after_cycle_id":paused["current_cycle"]["id"],"expected_revision":1});
+    let shown = api(&f, "POST", &format!("{path}/cycles/preview"), req.clone()).await;
+    assert_eq!(shown["source_refresh"]["refreshed_count"], 1, "{shown}");
+    req["preview_fingerprint"] = shown["preview"]["preview_fingerprint"].clone();
+    req["idempotency_key"] = json!(Uuid::now_v7());
+    api(&f, "POST", &format!("{path}/cycles"), req).await;
+    let resumed = api(&f, "GET", &path, Value::Null).await;
+    assert_eq!(resumed["can_start"], true, "{resumed}");
+    assert_eq!(resumed["today_available_count"], 1);
+    let days: Vec<i16> = sqlx::query_scalar("SELECT days FROM learning_skill_recognition")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(days, [1, 1]);
 }

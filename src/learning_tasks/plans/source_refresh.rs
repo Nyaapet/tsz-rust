@@ -330,7 +330,10 @@ pub(super) async fn apply(
             .bind(&candidate.form_ids).bind(serde_json::to_value(&candidate.prompt).map_err(AppError::internal)?)
             .bind(serde_json::to_value(answer).map_err(AppError::internal)?).bind(hash(candidate)?)
             .bind(keep).bind(day).execute(&mut **tx).await.map_err(AppError::internal)?;
-        if unit.unit_key.ends_with("#single_choice") && keep {
+        if keep
+            && (unit.unit_key.ends_with("#single_choice")
+                || unit.unit_key.ends_with("#multi_select"))
+        {
             sqlx::query("UPDATE learning_cycle_units SET practice_next_day=$2,practice_last_day=$2::date-1 WHERE id=$1 AND practice_next_day IS NULL AND covered_answer_id IS NOT NULL")
                 .bind(unit.question.id).bind(day).execute(&mut **tx).await.map_err(AppError::internal)?;
         }
