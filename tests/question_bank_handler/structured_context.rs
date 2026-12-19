@@ -167,7 +167,7 @@ async fn single_choice_does_not_borrow_another_senses_translation(pool: PgPool) 
         None,
         |draft| {
             draft["senses"][0]["definitions"][0]["text"] = json!("树木结出的可食果实");
-            draft["senses"][1]["definitions"][0]["text"] = json!("另一个义项的说明");
+            draft["senses"][1]["definitions"][0]["text"] = json!("另一个词义的说明");
         },
     )
     .await;

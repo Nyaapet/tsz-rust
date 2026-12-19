@@ -546,7 +546,7 @@ pub(crate) async fn recommend(
     let mut correct = positives(&catalog, m, &f, "B1");
     correct.sort_by_key(|r| r.source.definition_id);
     if correct.len() != 2 || m.pos.pos != "noun" {
-        return Err(invalid("该结构需要两个独立的名词义项"));
+        return Err(invalid("该名词结构需要两个独立词义"));
     }
     catalog.prepare_evidence(tx, &correct, true).await?;
     catalog.contrast.prepare(tx, &correct).await?;

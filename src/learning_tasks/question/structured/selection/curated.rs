@@ -216,7 +216,7 @@ async fn build_sheet(
         || correct.len() != 2
         || selection.distractor_definition_ids.len() != 2
     {
-        return Ok(Err("需要同一名词结构的两个独立义项和两个干扰项"));
+        return Ok(Err("需要同一名词结构的两个独立词义和两个干扰项"));
     }
     let mut wrong = vec![];
     for id in &selection.distractor_definition_ids {
@@ -302,7 +302,7 @@ fn verify(
     wrong: &[QuestionCandidate],
 ) -> Result<Sheet, &'static str> {
     validate_positives(catalog, target, frame, correct, Dialect::Us)
-        .map_err(|_| "正项有重叠、超等级或未覆盖的发布义项")?;
+        .map_err(|_| "正项有重叠、超等级或未覆盖的发布词义")?;
     if correct[0].accepted_spellings != correct[1].accepted_spellings {
         return Err("正项的词典拼写范围不一致");
     }

@@ -268,7 +268,7 @@ async fn publish_combination(
     }
     assert_eq!(pairs.len(), 4);
     let mut draft = json!({"action":"save","selection":selection,"material_hash":preview["material_hash"],"request_id":Uuid::now_v7(),
-        "coverage":"当前名词结构覆盖量具及执政者两个独立义项，动词用法不适用于本结构。",
+        "coverage":"当前名词结构覆盖量具及执政者两个独立词义，动词用法不适用于本结构。",
         "topic":"直尺、订书机和记事本都是书桌上的学习文具。","pairs":pairs});
     let saved = p.command(p.owner, draft.clone(), 200).await;
     assert_eq!(p.command(p.owner, draft.clone(), 200).await, saved);
