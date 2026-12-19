@@ -349,7 +349,8 @@ pub(super) async fn start_with_cache(
                 )
                 .await?;
             }
-            super::skills::freeze_slots(&mut tx, run_id, c.id).await?;
+            translation::rotate_skill_examples(&mut tx, run_id).await?;
+            super::skills::freeze_slots(&mut tx, run_id, c.id, &access).await?;
         }
         if choice_task && (skill || m.generation_policy == mastery::MODE) {
             shuffle_review_choices(&mut tx, id, run_id).await?;

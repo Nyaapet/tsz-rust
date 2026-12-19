@@ -21,6 +21,12 @@ pub const GRADING_VERSION: &str = "spelling_exact_v1";
 pub const ANSWER_NORMALIZATION_VERSION: i16 = 1;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnswerSnapshot {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) post_answer_form: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) custom_options: Vec<super::skills::custom::OptionSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) full_structure: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) translation: Option<super::translation::TranslationExample>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -250,7 +256,7 @@ pub(crate) fn valid_question(q: &super::repository::QuestionRow) -> bool {
             .is_none_or(|choice| choice.options.iter().all(|o| english_spelling(&o.spelling)))
 }
 
-fn build_with_policy(
+pub(super) fn build_with_policy(
     sources: &[LearningSource],
     context: &LearningContext,
     all_content: bool,
@@ -323,6 +329,9 @@ fn build_with_policy(
                 let mut answer = AnswerSnapshot {
                     translation: None,
                     translation_variants: vec![],
+                    custom_options: vec![],
+                    post_answer_form: false,
+                    full_structure: None,
                     custom_word: None,
                     wordlist_fallback: false,
                     follow_along: None,
@@ -457,6 +466,9 @@ pub fn custom_candidate(
         answer: AnswerSnapshot {
             translation: None,
             translation_variants: vec![],
+            custom_options: vec![],
+            post_answer_form: false,
+            full_structure: None,
             custom_word: Some(word.clone()),
             wordlist_fallback: true,
             follow_along: None,
@@ -488,7 +500,7 @@ impl CustomExclusion {
     }
 }
 
-fn normalize_answer_v1(value: &str) -> Option<(String, String)> {
+pub(super) fn normalize_answer_v1(value: &str) -> Option<(String, String)> {
     if value.chars().any(char::is_control) {
         return None;
     }
@@ -582,6 +594,9 @@ mod tests {
         let snapshot = AnswerSnapshot {
             translation: None,
             translation_variants: vec![],
+            custom_options: vec![],
+            post_answer_form: false,
+            full_structure: None,
             custom_word: None,
             wordlist_fallback: false,
             follow_along: None,
@@ -606,6 +621,9 @@ mod tests {
             let historical = AnswerSnapshot {
                 translation: None,
                 translation_variants: vec![],
+                custom_options: vec![],
+                post_answer_form: false,
+                full_structure: None,
                 custom_word: None,
                 wordlist_fallback: false,
                 follow_along: None,

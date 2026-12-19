@@ -151,7 +151,7 @@ async fn read_in(
             Some(super::adaptive::MODE | super::skills::MODE)
         );
     let form_spelling = structured
-        && snapshot.form_spelling
+        && (snapshot.form_spelling || (answered && snapshot.post_answer_form))
         && snapshot.choice.is_none()
         && snapshot.multi_select.is_none();
     let meaning_choice =
@@ -280,6 +280,10 @@ async fn read_in(
                         && matching_profile
                         && meaning_choice
                         && let Some(choice) = &snapshot.choice
+                        && !choice
+                            .usage
+                            .as_ref()
+                            .is_some_and(|u| u.is_sentence == Some(true))
                         && let Some((structure, usage)) =
                             super::presentation::audio_usage(&mut tx, &choice.content.target)
                                 .await?

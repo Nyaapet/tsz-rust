@@ -37,6 +37,7 @@ fn multiselect_preparing(pool: &CandidatePool) -> bool {
 
 #[derive(sqlx::FromRow)]
 struct PlanMeta {
+    skill_text_config: Option<sqlx::types::Json<skills::SkillConfig>>,
     generation_policy: String,
     choice_policy: Option<String>,
     follow_along_mode: Option<String>,
@@ -66,7 +67,7 @@ struct Unit {
     practice_success_days: i16,
 }
 async fn meta(tx: &mut Tx<'_>, id: Uuid) -> Result<PlanMeta, AppError> {
-    sqlx::query_as("SELECT generation_policy,choice_policy,follow_along_mode,translation_mode,start_date,end_date FROM learning_tasks WHERE id=$1")
+    sqlx::query_as("SELECT skill_text_config,generation_policy,choice_policy,follow_along_mode,translation_mode,start_date,end_date FROM learning_tasks WHERE id=$1")
         .bind(id)
         .fetch_one(&mut **tx)
         .await
@@ -454,6 +455,12 @@ async fn preview_in(
         }
         if input.weak_from_run_id.is_none()
             && let Some(config) = &input.skill_config
+            && !config.question_types.iter().any(|k| {
+                matches!(
+                    k,
+                    skills::SkillKind::MultiSelect | skills::SkillKind::Translation
+                )
+            })
         {
             let (kind, policy) = config.stored();
             let legacy: Option<RunRow>=sqlx::query_as(
@@ -479,7 +486,12 @@ async fn preview_in(
     let count = skill_preview
         .as_ref()
         .map_or(pool.candidates.len() as i64, |p| i64::from(p.main_count));
-    let translation_count = input.translation_mode.map(|_| {
+    let translation_count = (input.translation_mode.is_some()
+        || input
+            .skill_config
+            .as_ref()
+            .is_some_and(|c| c.question_types.contains(&skills::SkillKind::Translation)))
+    .then(|| {
         pool.candidates
             .iter()
             .filter(|c| {
@@ -765,7 +777,10 @@ async fn write_cycle(
             chunk.iter().zip(hashes).enumerate(),
             |mut row, (offset, (c, fingerprint))| {
                 let mut answer = c.answer.clone();
-                if let Some(choice) = answer.choice.as_mut() {
+                if let Some(choice) = answer.choice.as_mut().filter(|v| {
+                    v.strategy_version.as_deref()
+                        != Some(crate::question_bank::learning::SKILL_CHOICE)
+                }) {
                     choice.deferred = true;
                     choice.content.options.clear();
                     choice.content.correct_option_id.clear();
@@ -804,7 +819,7 @@ async fn write_cycle(
             .map_err(AppError::internal)?;
     }
     if let Some(summary) = &preview.skill_preview {
-        skills::register(tx, id, &summary.frequencies).await?;
+        skills::register(tx, id, &summary.frequencies, candidates).await?;
     }
     Ok(id)
 }
@@ -1023,6 +1038,14 @@ async fn create_with_cache(
     );
     sqlx::query("INSERT INTO learning_tasks(id,user_id,name,task_type,wordlist_ids,daily_question_count,ends_at,create_key,create_hash,generation_policy,start_date,end_date,question_type,choice_policy,follow_along_mode,translation_mode) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$13,$10,$11,$12,$14,$15,$16)")
  .bind(id).bind(auth.subject).bind(input.name.trim()).bind(input.task_type).bind(&input.wordlist_ids).bind(input.daily_question_count).bind(s.map(|s|boundary(s.end_date+Duration::days(1)))).bind(input.idempotency_key).bind(h).bind(s.map(|s|s.start_date)).bind(s.map(|s|s.end_date)).bind(stored_kind).bind(input.practice_mode.as_deref().unwrap_or("coverage_v1")).bind(stored_policy).bind(input.follow_along_mode.map(FollowAlongMode::as_str)).bind(input.translation_mode.map(TranslationMode::as_str)).execute(&mut *tx).await.map_err(AppError::internal)?;
+    if let Some(config) = input.skill_config.as_ref().filter(|c| c.text) {
+        sqlx::query("UPDATE learning_tasks SET skill_text_config=$2 WHERE id=$1")
+            .bind(id)
+            .bind(sqlx::types::Json(config))
+            .execute(&mut *tx)
+            .await
+            .map_err(AppError::internal)?;
+    }
     if let Some((key, _)) = direct_keys {
         sqlx::query("UPDATE learning_tasks SET direct_practice_key=$2 WHERE id=$1")
             .bind(id)

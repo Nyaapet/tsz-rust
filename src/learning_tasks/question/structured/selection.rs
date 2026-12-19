@@ -60,7 +60,7 @@ fn frame_alternative<'a>(
 ) -> Option<Frame<'a>> {
     // Only a verified occurrence of an eligible form can be highlighted. All alternatives
     // for the same surface must agree on its position and on which senses it can express.
-    locate_form(material, id, text, dialect, true)
+    locate_form(material, id, text, dialect, true, None)
 }
 
 fn locate_form<'a>(
@@ -69,10 +69,12 @@ fn locate_form<'a>(
     text: &'a str,
     dialect: Dialect,
     require_neutral: bool,
+    linked_form: Option<Uuid>,
 ) -> Option<Frame<'a>> {
     let mut matched = None;
     for form in &material.pos.forms {
-        if material.content.excluded_form_ids.contains(&form.id)
+        if linked_form.is_some_and(|id| id != form.id)
+            || material.content.excluded_form_ids.contains(&form.id)
             || !allowed_form_senses(material.pos, &material.content.meanings, form.id)
                 .any(|s| s.id == material.sense.id)
         {
@@ -127,7 +129,65 @@ fn locate_form<'a>(
     })
 }
 
-fn neutral_context(before: &str, after: &str) -> bool {
+/// Skill prompts and replay share the complete word/phrase and approved form checks.
+/// Every spelling match is tied to a form allowed for this exact sense.
+pub(in crate::learning_tasks) fn locate_usage(
+    source: &LearningSource,
+    target: &QuestionSource,
+    dialect: Dialect,
+    text: &str,
+    structure: Option<Uuid>,
+    neutral: bool,
+    linked_form: Option<Uuid>,
+) -> Option<(Uuid, crate::learning_tasks::dto::LearningUsage)> {
+    let pos = source
+        .content
+        .forms
+        .pos
+        .iter()
+        .find(|p| p.pos_id == target.pos_id)?;
+    let meanings = source
+        .content
+        .meanings
+        .pos
+        .iter()
+        .find(|p| p.pos_id == target.pos_id)?;
+    let sense = meanings.senses.iter().find(|s| s.id == target.sense_id)?;
+    let material = Material {
+        entry: source.entry_id,
+        publication: source.publication_id,
+        archive_generation: source.archive_generation,
+        content: &source.content,
+        pos,
+        meanings,
+        sense,
+        clues: Vec::new(),
+    };
+    let f = if neutral {
+        frame(&material, structure?, dialect)?
+    } else {
+        if !(1..=500).contains(&text.chars().count()) {
+            return None;
+        }
+        locate_form(
+            &material,
+            structure.unwrap_or_default(),
+            text,
+            dialect,
+            false,
+            linked_form,
+        )?
+    };
+    let usage = crate::learning_tasks::dto::LearningUsage {
+        text: f.text.into(),
+        highlight_start: f.start,
+        highlight_end: f.end,
+        is_sentence: structure.is_none().then_some(true),
+    };
+    Some((f.form, usage))
+}
+
+pub(in crate::learning_tasks) fn neutral_context(before: &str, after: &str) -> bool {
     // A content word can narrow a polysemous frame ("draw a picture"). A shared structure
     // binding alone cannot prove all senses apply to that example; leave it unassessed.
     let neutral = |s: &str| {
@@ -504,7 +564,7 @@ pub(super) async fn contextual_single(
     if !(3..=500).contains(&prompt.chars().count()) {
         return Ok(failure("unverified_example"));
     }
-    let Some(frame) = locate_form(material, structure_id, prompt, dialect, false) else {
+    let Some(frame) = locate_form(material, structure_id, prompt, dialect, false, None) else {
         return Ok(failure("unverified_example"));
     };
     let level = &ctx.cefr_level;
@@ -650,6 +710,8 @@ pub(super) async fn contextual_single(
         target_synset,
         candidates,
         choice: Some(ChoiceSnapshot {
+            usage: None,
+            usage_translation: None,
             deferred: false,
             question_id: structure_id,
             revision: 1,
@@ -980,4 +1042,56 @@ pub(super) async fn multi_select(
     } else {
         Ok(templates)
     })
+}
+
+#[test]
+fn skill_examples_match_the_entire_approved_phrase() {
+    use serde_json::json;
+    let id = Uuid::now_v7();
+    let inflected = Uuid::now_v7();
+    let form = |id: Uuid, kind: &str, spelling: &str| {
+        json!({
+            "id":id,"form_type":kind,"regional_variants":{"mode":"common","common":{
+                "id":Uuid::now_v7(),"dialect":"common","spelling":spelling,"origin":"manual","pronunciations":[]
+            }}
+        })
+    };
+    let mut source = LearningSource {
+        wordlist_id:id,publication_id:id,entry_id:id,membership_id:id,public_generation:None,
+        revision:1,archive_generation:0,
+        content:PublishedContentV3{
+            excluded_form_ids:HashSet::new(),
+            forms:serde_json::from_value(json!({"pos":[{
+                "pos_id":id,"pos":"verb","forms":[form(id,"base","look after"),form(inflected,"past","looked after")],
+                "form_groups":[{"id":Uuid::now_v7(),"is_regular":true,"scope":"general",
+                    "dialect_rules":{"spelling_mode":"unified","phonetic_mode":"unified"},
+                    "members":[{"id":Uuid::now_v7(),"form_id":id},{"id":Uuid::now_v7(),"form_id":inflected}]}]
+            }]})).unwrap(),
+            meanings:serde_json::from_value(json!({"sense_groups":[],"pos":[{
+                "pos_id":id,"grammar_structures":[],"senses":[{
+                    "id":id,"sub_pos":"vt","level":"A1","depends_on_context":true,"sentences":[],
+                    "definitions":[],"relations":[]
+                }]
+            }]})).unwrap(),
+        },
+    };
+    let target = QuestionSource {
+        entry_id: id,
+        publication_id: id,
+        pos_id: id,
+        sense_id: id,
+        form_id: id,
+        definition_id: id,
+    };
+    let phrase = |source: &LearningSource, text: &str| {
+        locate_usage(source, &target, Dialect::Uk, text, None, false, None)
+    };
+    let (form, usage) = phrase(&source, "Léa looked after my dog.").unwrap();
+    assert_eq!(form, inflected);
+    assert_eq!((usage.highlight_start, usage.highlight_end), (4, 16));
+    assert!(phrase(&source, "I look at the dog.").is_none());
+    assert!(phrase(&source, "I look afterwards.").is_none());
+    assert!(phrase(&source, "I look after him and look after her.").is_none());
+    source.content.excluded_form_ids.insert(inflected);
+    assert!(phrase(&source, "Léa looked after my dog.").is_none());
 }

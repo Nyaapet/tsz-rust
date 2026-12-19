@@ -15,7 +15,11 @@ pub(super) fn capable(headers: &axum::http::HeaderMap) -> bool {
     headers
         .get("x-tsz-learning-capabilities")
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|value| value.split(',').any(|v| v.trim() == "practice-display-v1"))
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .any(|v| matches!(v.trim(), "practice-display-v1" | "skill-text-v1"))
+        })
 }
 
 pub(super) fn legacy(view: &mut LearningQuestion) {
@@ -109,6 +113,7 @@ fn usage(target: &QuestionCandidate, detail: &Detail) -> Option<(Uuid, LearningU
     Some((
         detail.structure?,
         LearningUsage {
+            is_sentence: None,
             text: text.to_owned(),
             highlight_start: start,
             highlight_end: start + word.chars().count(),
@@ -145,7 +150,11 @@ pub(super) async fn populate<'a>(
                 sources.push(source.clone());
             }
             sources.push(choice.content.target.source.clone());
-            targets.insert(q.id, choice.content.target);
+            if choice.strategy_version.as_deref()
+                != Some(crate::question_bank::learning::SKILL_CHOICE)
+            {
+                targets.insert(q.id, choice.content.target);
+            }
         }
         if let Some(multi) = snapshot.multi_select {
             for o in multi.options {
@@ -157,10 +166,12 @@ pub(super) async fn populate<'a>(
     let map = details(tx, &sources).await?;
     for view in views {
         let choices = if let Some(choice) = &mut view.meaning_choice {
-            choice.usage = targets
-                .get(&view.id)
-                .and_then(|t| usage(t, map.get(&key(&t.source))?))
-                .map(|(_, u)| u);
+            if let Some(target) = targets.get(&view.id) {
+                choice.usage = map
+                    .get(&key(&target.source))
+                    .and_then(|detail| usage(target, detail))
+                    .map(|(_, usage)| usage);
+            }
             &mut choice.options
         } else if let Some(multi) = &mut view.multi_select {
             &mut multi.options

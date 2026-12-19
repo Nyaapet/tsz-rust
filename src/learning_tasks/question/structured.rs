@@ -7,6 +7,7 @@ mod selection;
 pub(crate) use review::WordlistQueue;
 pub(crate) use selection::curated;
 pub(crate) use selection::english_glosses;
+pub(in crate::learning_tasks) use selection::{locate_usage, neutral_context};
 
 pub(crate) use review::run_worker as run_multiselect_review_worker;
 pub(crate) use review::schedule as schedule_multiselect_preparation;
@@ -259,6 +260,9 @@ impl ContextualSingleReplayRow {
         };
         let mut snapshot = AnswerSnapshot {
             translation: None,
+            custom_options: vec![],
+            post_answer_form: false,
+            full_structure: None,
             translation_variants: Vec::new(),
             follow_along: None,
             custom_word: None,

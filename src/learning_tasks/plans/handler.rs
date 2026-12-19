@@ -53,7 +53,7 @@ fn require_translation(
     Ok(())
 }
 
-fn has_capability(headers: &HeaderMap, capability: &str) -> bool {
+pub(in crate::learning_tasks) fn has_capability(headers: &HeaderMap, capability: &str) -> bool {
     headers
         .get("x-tsz-learning-capabilities")
         .and_then(|value| value.to_str().ok())
@@ -138,9 +138,12 @@ pub async fn preview(
     State(state): State<AppState>,
     auth: AuthUser,
     headers: HeaderMap,
-    ApiJson(input): ApiJson<PreviewLearningPlan>,
+    ApiJson(mut input): ApiJson<PreviewLearningPlan>,
 ) -> Result<Json<LearningPlanPreview>, AppError> {
     require_follow_along(&state, &headers, input.follow_along_mode)?;
+    if let Some(config) = &mut input.skill_config {
+        config.text = has_capability(&headers, "skill-text-v1");
+    }
     require_translation(&state, &headers, input.translation_mode)?;
     crate::question_bank::learning::require_strict(&headers, input.choice_policy.as_deref())?;
     crate::question_bank::learning::require_capability(&headers, input.question_type.as_deref())?;
@@ -174,7 +177,7 @@ pub async fn create(
     State(state): State<AppState>,
     auth: AuthUser,
     headers: HeaderMap,
-    ApiJson(input): ApiJson<CreateLearningPlan>,
+    ApiJson(mut input): ApiJson<CreateLearningPlan>,
 ) -> Result<Json<LearningPlan>, AppError> {
     if input.reuse_active && !crate::question_bank::learning::practice_config_capable(&headers) {
         return Err(crate::learning_tasks::repository::conflict(
@@ -182,6 +185,9 @@ pub async fn create(
         ));
     }
     require_follow_along(&state, &headers, input.follow_along_mode)?;
+    if let Some(config) = &mut input.skill_config {
+        config.text = has_capability(&headers, "skill-text-v1");
+    }
     require_translation(&state, &headers, input.translation_mode)?;
     crate::question_bank::learning::require_strict(&headers, input.choice_policy.as_deref())?;
     crate::question_bank::learning::require_capability(&headers, input.question_type.as_deref())?;
@@ -260,6 +266,7 @@ pub(super) fn plan_filter(headers: &HeaderMap) -> PlanFilter {
     PlanFilter {
         unsupported_types: unsupported,
         include_adaptive: super::super::adaptive::capable(headers),
+        include_text: has_capability(headers, "skill-text-v1"),
         include_skills: super::super::skills::capable(headers),
         include_mastery: super::super::mastery::capable(headers),
         include_configured: choice::practice_config_capable(headers),

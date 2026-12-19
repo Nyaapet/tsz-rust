@@ -1,3 +1,5 @@
+pub(crate) mod remedy;
+
 use super::{TranslationJudgment as Judgment, review::ReviewAdmission, *};
 use crate::{
     api::{ApiJson, ApiPath},
@@ -11,6 +13,7 @@ use crate::{
             answers::{self as settlement, AnswerContext, GradedAnswer, PracticeEvidence},
             match_hash,
         },
+        skills,
     },
     platform::hash_json as hash,
     state::AppState,
@@ -128,7 +131,7 @@ impl QuestionHandle<'_> {
         let mut tx = begin(pool, self.auth, &lists).await?;
         let task = task(&mut tx, self.auth, task_id).await?;
         let row = run(&mut tx, self.auth, self.run_id).await?;
-        let qs = questions(&mut tx, self.run_id).await?;
+        let mut qs = questions(&mut tx, self.run_id).await?;
         let q = self.question(&qs)?;
         let access = sources_for_questions(&mut tx, self.auth, &lists, &row, &qs).await?;
         if !access.can_practice(q) {
@@ -171,13 +174,14 @@ impl QuestionHandle<'_> {
         {
             return Err(conflict("请先完成当前题目"));
         }
-        let work = match event {
-            Event::Request(input) => progress.apply(input, &example, time)?,
-            Event::Reviewed(_, assessment) => {
-                progress.accept_review(assessment);
-                None
-            }
-        };
+        let skill = row.practice_mode.as_deref() == Some(skills::MODE);
+        let work = progress.advance(
+            event,
+            &example,
+            time,
+            skill,
+            self.state.translation_reviewer.is_some() && access.practice_run.is_none(),
+        )?;
         // First-pass adaptive questions defer the model answer and the guided rewrite.
         if q.feedback_pending
             && q.practice_kind == "new"
@@ -201,11 +205,18 @@ impl QuestionHandle<'_> {
             .await
             .map_err(AppError::internal)?;
         if progress.completed {
+            // Settlement also reads the row passed by reference. Keep it aligned
+            // with the just-saved progress, including the final exact match.
+            let index = qs
+                .iter()
+                .position(|row| row.id == self.question_id)
+                .ok_or_else(unavailable)?;
+            qs[index].translation_progress = Some(DbJson(progress.clone()));
             let context = AnswerContext {
                 auth: self.auth,
                 row: &row,
                 qs: &qs,
-                q,
+                q: &qs[index],
                 ans: &ans,
                 access: &access,
                 lists: &lists,
@@ -246,16 +257,43 @@ impl QuestionHandle<'_> {
         let q = self.question(&qs)?;
         let access = sources_for_questions(&mut tx, self.auth, &lists, &row, &qs).await?;
         let ans = answers(&mut tx, self.run_id).await?;
-        let response = LearningTranslationReceipt {
+        let mut response = LearningTranslationReceipt {
             run: run_view(&mut tx, &row, &qs, &access).await?,
             question: question_view(q, ans.get(&q.id), &access, &row.question_type)?,
         };
+        if row.practice_mode.as_deref() == Some(skills::MODE) {
+            skills::groups(&mut tx, &row, std::slice::from_mut(&mut response.question)).await?;
+        }
         tx.commit().await.map_err(AppError::internal)?;
         Ok(response)
     }
 }
 
 impl TranslationProgress {
+    fn advance(
+        &mut self,
+        event: Event,
+        example: &TranslationExample,
+        time: DateTime<Utc>,
+        skill: bool,
+        remote_allowed: bool,
+    ) -> Result<Option<ReviewWork>, AppError> {
+        match event {
+            Event::Request(input) => {
+                let work = self.apply(input, example, time)?;
+                if skill && work.is_some() && !remote_allowed {
+                    self.accept_review(None);
+                    return Ok(None);
+                }
+                Ok(work)
+            }
+            Event::Reviewed(_, assessment) => {
+                self.finish_review(assessment, skill);
+                Ok(None)
+            }
+        }
+    }
+
     pub(crate) fn register(&mut self, input: &SubmitLearningTranslation) -> Result<bool, AppError> {
         let digest = hash(input)?;
         if let Some((_, stored)) = self
@@ -349,9 +387,16 @@ impl TranslationProgress {
     }
 
     pub(crate) fn accept_review(&mut self, assessment: Option<TranslationAssessment>) {
+        self.finish_review(assessment, false);
+    }
+
+    fn finish_review(&mut self, assessment: Option<TranslationAssessment>, retry_uncertain: bool) {
         let rewrite = self.rewrite.is_some();
         let check = self.active_check().expect("review has a submission");
-        check.retryable = assessment.is_none();
+        // If only meaning is inconclusive, preserve the separate target judgment.
+        check.retryable = assessment
+            .as_ref()
+            .is_none_or(|a| retry_uncertain && a.meaning == Judgment::Uncertain);
         check.assessment = Some(assessment.unwrap_or_else(TranslationAssessment::uncertain));
         self.completed = !check.retryable
             && (rewrite
@@ -404,5 +449,154 @@ impl Check {
             review_id: Uuid::now_v7(),
             attempts: 1,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn example() -> TranslationExample {
+        TranslationExample {
+            sentence_id: Uuid::now_v7(),
+            clues: vec![],
+            reference: "Centre it.".into(),
+            exact_alternatives: vec![],
+            verified_answers: vec!["Centre it.".into()],
+            target_word: "centre".into(),
+            target_forms: vec!["centre".into()],
+            part_of_speech: "verb".into(),
+            sense_definition: "使居中".into(),
+        }
+    }
+    fn action(action: TranslationAction, answer: Option<&str>) -> Event {
+        Event::Request(SubmitLearningTranslation {
+            idempotency_key: Uuid::now_v7(),
+            action,
+            answer: answer.map(String::from),
+        })
+    }
+    #[test]
+    fn unresolved_meaning_keeps_the_separate_usage_judgment_and_allows_one_retry() {
+        let mut progress = TranslationProgress::default();
+        let example = example();
+        let now = Utc::now();
+        let review = progress
+            .advance(
+                action(TranslationAction::Submit, Some("Centre this.")),
+                &example,
+                now,
+                true,
+                true,
+            )
+            .unwrap()
+            .unwrap();
+        progress
+            .advance(
+                Event::Reviewed(
+                    review.id,
+                    Some(TranslationAssessment {
+                        meaning: Judgment::Uncertain,
+                        target_usage: Judgment::Correct,
+                        comment: None,
+                    }),
+                ),
+                &example,
+                now,
+                true,
+                true,
+            )
+            .unwrap();
+        let view = progress.view(&example, now);
+        assert!(view.can_retry);
+        assert_eq!(
+            view.first_assessment.unwrap().target_usage,
+            Judgment::Correct
+        );
+        assert!(
+            progress
+                .advance(
+                    action(TranslationAction::Retry, None),
+                    &example,
+                    now,
+                    true,
+                    false
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert!(!progress.view(&example, now).can_retry);
+        progress
+            .advance(
+                action(TranslationAction::Reveal, None),
+                &example,
+                now,
+                true,
+                false,
+            )
+            .unwrap();
+        assert!(!progress.skill_grade().graded);
+        assert_eq!(progress.remedy_grade(), None);
+    }
+
+    #[test]
+    fn rewrite_is_not_an_independent_first_answer_and_explicit_skip_is_graded() {
+        let mut progress = TranslationProgress::default();
+        let example = example();
+        let now = Utc::now();
+        let review = progress
+            .advance(
+                action(TranslationAction::Submit, Some("Put this in the middle.")),
+                &example,
+                now,
+                true,
+                true,
+            )
+            .unwrap()
+            .unwrap();
+        progress
+            .advance(
+                Event::Reviewed(
+                    review.id,
+                    Some(TranslationAssessment {
+                        meaning: Judgment::Correct,
+                        target_usage: Judgment::NeedsWork,
+                        comment: None,
+                    }),
+                ),
+                &example,
+                now,
+                true,
+                true,
+            )
+            .unwrap();
+        assert!(
+            progress
+                .advance(
+                    action(TranslationAction::Rewrite, Some("Centre it.")),
+                    &example,
+                    now,
+                    true,
+                    false
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert!(progress.graded_answer().correct);
+        let grade = progress.skill_grade();
+        assert!(grade.graded && grade.assisted_use && !grade.independent_use);
+        assert_eq!(progress.remedy_grade(), Some(true));
+        let mut skipped = TranslationProgress::default();
+        skipped
+            .advance(
+                action(TranslationAction::Reveal, None),
+                &example,
+                now,
+                true,
+                false,
+            )
+            .unwrap();
+        assert!(skipped.skill_grade().graded);
+        assert!(!skipped.graded_answer().correct);
+        assert_eq!(skipped.remedy_grade(), Some(false));
     }
 }

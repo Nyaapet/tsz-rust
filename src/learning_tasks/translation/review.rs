@@ -282,9 +282,16 @@ impl Review {
         let target_usage = match self.target_usage {
             Judgment::Correct
                 if self.target_evidence.as_deref().is_some_and(|span| {
+                    let width = tokenize(span).len();
                     quoted(answer, span)
-                        && has_target(span)
-                        && (tokenize(span).len() >= 2 || tokenize(answer).len() == 1)
+                        && example.target_forms.iter().any(|form| {
+                            // A reviewer may quote a substring beginning inside
+                            // another word. Validate boundaries in both strings.
+                            let key = crate::platform::text::key_v1(form);
+                            leaks(span, &key)
+                                && leaks(answer, &key)
+                                && (width > tokenize(form).len() || width == tokenize(answer).len())
+                        })
                 }) =>
             {
                 Judgment::Correct
@@ -444,5 +451,55 @@ mod tests {
                 "{endpoint}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod phrase_tests {
+    use super::*;
+
+    #[test]
+    fn phrase_usage_requires_full_word_boundaries_and_context() {
+        let example = TranslationExample {
+            sentence_id: Uuid::now_v7(),
+            clues: vec![],
+            reference: "She gave up the chase.".into(),
+            exact_alternatives: vec![],
+            verified_answers: vec!["She gave up the chase.".into()],
+            target_word: "give up".into(),
+            target_forms: vec!["give up".into(), "gave up".into()],
+            part_of_speech: "verb".into(),
+            sense_definition: "放弃".into(),
+        };
+        let assessment = |answer: &str, span: &str| {
+            Review {
+                meaning: Judgment::Correct,
+                target_usage: Judgment::Correct,
+                meaning_evidence: Some(answer.into()),
+                target_evidence: Some(span.into()),
+                comment: None,
+            }
+            .validate(&example, answer)
+        };
+        assert_eq!(
+            assessment("She gave up the chase.", "gave up the chase").target_usage,
+            Judgment::Correct
+        );
+        assert_eq!(
+            assessment("They forgive up to two errors.", "forgive up").target_usage,
+            Judgment::Uncertain
+        );
+        assert_eq!(
+            assessment("She gave upstate voters a voice.", "gave upstate").target_usage,
+            Judgment::Uncertain
+        );
+        assert_eq!(
+            assessment("They forgive up to two errors.", "give up to").target_usage,
+            Judgment::Uncertain
+        );
+        assert_eq!(
+            assessment("She will give up the chase.", "give up").target_usage,
+            Judgment::Uncertain
+        );
     }
 }

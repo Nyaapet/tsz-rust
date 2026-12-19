@@ -1,11 +1,15 @@
 //! Versioned personal practice. A frozen cycle unit represents one skill for one goal.
 //! Main answers and optional corrections have separate lifetimes.
+mod choices;
+pub(crate) mod custom;
 mod eligibility;
 mod frequency;
 mod inventory;
 mod mastery;
+mod recognition;
 pub(crate) mod remedies;
 mod schedule;
+mod spelling;
 mod store;
 use super::{
     dto::LearningTaskType,
@@ -14,6 +18,12 @@ use super::{
 };
 use crate::{error::AppError, question_bank::learning as choice};
 pub(crate) use inventory::prepare;
+pub(super) fn recognition_keys(c: &super::question::Candidate) -> Vec<String> {
+    inventory::recognition(
+        c,
+        schedule::Kind::parse(c.unit_key.rsplit_once('#').map_or("", |(_, k)| k)),
+    )
+}
 use serde::{Deserialize, Serialize};
 pub(crate) use store::{freeze_slots, groups, progress, record, register, select_units};
 pub(crate) use store::{replacement_budget, resume_preview, rotate_choices};
@@ -36,6 +46,9 @@ pub enum SkillEntry {
 #[derive(Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SkillConfig {
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub(crate) text: bool,
     pub entry: SkillEntry,
     pub question_types: Vec<SkillKind>,
 }
@@ -43,6 +56,8 @@ pub struct SkillConfig {
 #[serde(rename_all = "snake_case")]
 pub enum SkillKind {
     SingleChoice,
+    MultiSelect,
+    Translation,
     Spelling,
 }
 impl SkillConfig {
@@ -50,7 +65,11 @@ impl SkillConfig {
         self.entry == SkillEntry::Wordlist
     }
     pub(crate) fn stored(&self) -> (&'static str, Option<&'static str>) {
-        if self.question_types.contains(&SkillKind::SingleChoice) {
+        if self
+            .question_types
+            .iter()
+            .any(|k| matches!(k, SkillKind::SingleChoice | SkillKind::MultiSelect))
+        {
             (
                 choice::CHOICE_EN_TO_ZH,
                 Some(if self.question_types.contains(&SkillKind::Spelling) {
@@ -72,8 +91,15 @@ pub(crate) fn validate(plan: &PreviewLearningPlan) -> Result<(), AppError> {
     if let Some(config) = &plan.skill_config {
         let kinds = &config.question_types;
         if kinds.is_empty()
-            || kinds.len() > 2
-            || (kinds.len() == 2 && kinds[0] == kinds[1])
+            || kinds.len() > 4
+            || kinds
+                .iter()
+                .enumerate()
+                .any(|(i, k)| kinds[..i].contains(k))
+            || (!config.text
+                && kinds
+                    .iter()
+                    .any(|k| matches!(k, SkillKind::MultiSelect | SkillKind::Translation)))
             || plan.question_type.is_some()
             || plan.choice_policy.is_some()
             || plan.follow_along_mode.is_some()
@@ -127,6 +153,16 @@ pub struct SkillProgress {
     pub first_correct: i64,
     pub independent_correct: i64,
     pub ungraded_count: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub meaning_correct: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub independent_use: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub assisted_use: Option<i64>,
+
     pub remedy_count: i64,
     pub remedy_remaining: i64,
     pub corrected_count: i64,

@@ -1,7 +1,7 @@
 use super::*;
 use wordlists_support::next::published_entry_in;
 
-async fn example(pool: &PgPool) -> (Fixture, Uuid, Vec<Uuid>, Value) {
+pub(super) async fn example(pool: &PgPool) -> (Fixture, Uuid, Vec<Uuid>, Value) {
     let f = fixture(pool).await;
     let target =
         published_entry_in(&f.state, "bank", &["银行", "河岸", "储备"], None, |_| {}).await;

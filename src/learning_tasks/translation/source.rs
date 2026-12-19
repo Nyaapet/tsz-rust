@@ -14,6 +14,7 @@ use crate::{
         },
     },
     platform::text::key_v1,
+    wordlists::dto::WordlistMeaningSelection,
 };
 use sqlx::types::Json;
 use std::collections::{HashMap, HashSet};
@@ -26,6 +27,43 @@ pub(in crate::learning_tasks) async fn candidates(
     access: &SourceAccess,
     context: &LearningContext,
 ) -> Result<Vec<Candidate>, AppError> {
+    project(tx, access, context, None).await
+}
+
+type Selections = HashMap<(Uuid, Uuid), Json<WordlistMeaningSelection>>;
+
+pub(in crate::learning_tasks) async fn skill_candidates(
+    tx: &mut Tx<'_>,
+    access: &SourceAccess,
+    context: &LearningContext,
+    selections: &Selections,
+) -> Result<Vec<Candidate>, AppError> {
+    let mut slots = Vec::new();
+    for candidate in project(tx, access, context, Some(selections)).await? {
+        // The scheduler also applies its per-entry cap across senses and skills.
+        // Extra examples remain in the frozen pool for reviews and corrections.
+        for i in 0..=candidate.answer.translation_variants.len().min(2) {
+            let mut slot = candidate.clone();
+            if i > 0 {
+                rotate_remedy(&mut slot.answer, i - 1);
+            }
+            let example = slot.answer.translation.as_ref().ok_or_else(unavailable)?;
+            slot.prompt = prompt(example);
+            slot.unit_key
+                .push_str(&format!(":example:{}", example.sentence_id));
+            slots.push(slot);
+        }
+    }
+    Ok(slots)
+}
+
+async fn project(
+    tx: &mut Tx<'_>,
+    access: &SourceAccess,
+    context: &LearningContext,
+    selections: Option<&Selections>,
+) -> Result<Vec<Candidate>, AppError> {
+    let skill = selections.is_some();
     let sources = access.learning_sources(&context.english_variant)?;
     let ids: Vec<_> = sources
         .iter()
@@ -49,6 +87,9 @@ pub(in crate::learning_tasks) async fn candidates(
         "en-US"
     };
     let mut seen = HashSet::new();
+    let mut sentences = HashSet::new();
+    let mut references = HashSet::new();
+    let mut skill_prompts = HashSet::new();
     let mut result = Vec::new();
     for source in sources {
         let Some(published) = publications.get(&source.publication_id) else {
@@ -79,9 +120,13 @@ pub(in crate::learning_tasks) async fn candidates(
                 let Some(ids) = sense_ids.get(&sense.id) else {
                     continue;
                 };
-                if ids.is_empty() {
+                if ids.is_empty()
+                    || (skill && !structured::within_level(&sense.level, &context.cefr_level))
+                {
                     continue;
                 }
+                let selection =
+                    selections.and_then(|map| map.get(&(source.wordlist_id, source.entry_id)));
                 let owner = TargetOwner {
                     entry_id: source.entry_id,
                     pos_id: pos.pos_id,
@@ -121,9 +166,17 @@ pub(in crate::learning_tasks) async fn candidates(
                     continue;
                 };
                 let Some((definition_id, gloss)) = sense.definitions.iter().find_map(|d| match d {
-                    WordDefinitionV3::ZhDefinition { id, content, .. }
-                    | WordDefinitionV3::ZhSentence { id, content, .. }
-                        if chinese_prompt(content.text()) =>
+                    WordDefinitionV3::ZhDefinition {
+                        id, content, level, ..
+                    }
+                    | WordDefinitionV3::ZhSentence {
+                        id, content, level, ..
+                    } if chinese_prompt(content.text())
+                        && (!skill || structured::within_level(level, &context.cefr_level))
+                        && selection.is_none_or(|s| {
+                            s.publication_id == source.publication_id
+                                && s.definition_ids.contains(id)
+                        }) =>
                     {
                         Some((*id, content.text().trim()))
                     }
@@ -147,23 +200,35 @@ pub(in crate::learning_tasks) async fn candidates(
                         .then(|| owner.verification(v, &forms, single_owner))
                         .flatten()
                     };
-                    let Some((primary, clue, verified)) = [locale, "en"]
+                    let Some((primary, clues, verified)) = [locale, "en"]
                         .into_iter()
                         .filter_map(|l| variants.iter().find(|v| v.locale == l))
                         .find_map(|v| {
-                            Some((
-                                v,
-                                chinese_clue(v, &forms, &context.cefr_level)?,
-                                verification(v)?,
-                            ))
+                            let verified = verification(v)?;
+                            let clues = chinese_clues(v, &forms, &context.cefr_level);
+                            (!clues.is_empty()).then_some((v, clues, verified))
                         })
                     else {
                         continue;
                     };
-                    if !prompts.insert(clue.text.clone()) {
+                    let clue = &clues[0];
+                    let reference = primary.content.text().trim().to_owned();
+                    if skill {
+                        let sentence_key = (source.entry_id, *id);
+                        let english = (source.entry_id, super::review::sentence_key(&reference));
+                        let chinese = (source.entry_id, key_v1(&clue.text));
+                        if sentences.contains(&sentence_key)
+                            || references.contains(&english)
+                            || skill_prompts.contains(&chinese)
+                        {
+                            continue;
+                        }
+                        sentences.insert(sentence_key);
+                        references.insert(english);
+                        skill_prompts.insert(chinese);
+                    } else if !prompts.insert(clue.text.clone()) {
                         continue;
                     }
-                    let reference = primary.content.text().trim().to_owned();
                     let mut verified_answers = Vec::new();
                     if verified {
                         verified_answers.push(reference.clone());
@@ -192,7 +257,7 @@ pub(in crate::learning_tasks) async fn candidates(
                     target_forms.dedup();
                     examples.push(TranslationExample {
                         sentence_id: *id,
-                        clues: vec![clue],
+                        clues: if skill { clues } else { vec![clues[0].clone()] },
                         reference,
                         exact_alternatives,
                         verified_answers,
@@ -201,7 +266,7 @@ pub(in crate::learning_tasks) async fn candidates(
                         part_of_speech: pos.pos.clone(),
                         sense_definition: gloss.chars().take(400).collect(),
                     });
-                    if examples.len() == 4 {
+                    if !skill && examples.len() == 4 {
                         break;
                     }
                 }
@@ -235,6 +300,9 @@ pub(in crate::learning_tasks) async fn candidates(
                     prompt,
                     answer: AnswerSnapshot {
                         translation: Some(example),
+                        custom_options: vec![],
+                        post_answer_form: false,
+                        full_structure: None,
                         translation_variants: examples.collect(),
                         follow_along: None,
                         custom_word: None,
@@ -285,7 +353,12 @@ impl TargetOwner {
                 if *target_pos_id != self.pos_id || *target_sense_id != self.sense_id {
                     return None;
                 }
-                annotated |= forms.iter().any(|(id, _, _, _)| id == target_form_id);
+                // An explicit link to a disabled form must not fall back to a
+                // different, enabled form with the same surface (e.g. cut).
+                if !forms.iter().any(|(id, _, _, _)| id == target_form_id) {
+                    return None;
+                }
+                annotated = true;
             }
         }
         if annotated {
@@ -474,18 +547,26 @@ fn unique_occurrence(
     found
 }
 
-fn chinese_clue(
+pub(in crate::learning_tasks) fn chinese_clue(
     variant: &NextSentenceVariant,
     forms: &[(Uuid, Dialect, bool, String)],
     level: &str,
 ) -> Option<TranslationClue> {
+    chinese_clues(variant, forms, level).into_iter().next()
+}
+
+fn chinese_clues(
+    variant: &NextSentenceVariant,
+    forms: &[(Uuid, Dialect, bool, String)],
+    level: &str,
+) -> Vec<TranslationClue> {
     // Select once when freezing the exercise. Review uses this same clue.
     let preferred = match level {
         "A1" | "A2" => Style::WordForWord,
         "C1" | "C2" => Style::AdaptedCreation,
         _ => Style::BalancedFluency,
     };
-    variant
+    let mut translations: Vec<_> = variant
         .translations
         .iter()
         .filter(|t| {
@@ -497,25 +578,124 @@ fn chinese_clue(
                     .iter()
                     .any(|(_, _, _, word)| leaks(text, &key_v1(word)))
         })
-        .min_by_key(|t| {
-            let style = match t.style {
-                Style::BalancedFluency => 0,
-                Style::WordForWord => 1,
-                Style::AdaptedCreation => 2,
-            };
-            (t.locale != "zh-Hans", t.style != preferred, style)
-        })
+        .collect();
+    translations.sort_by_key(|t| {
+        let style = match t.style {
+            Style::BalancedFluency => 0,
+            Style::WordForWord => 1,
+            Style::AdaptedCreation => 2,
+        };
+        (t.locale != "zh-Hans", t.style != preferred, style)
+    });
+    let mut seen = HashSet::new();
+    translations
+        .into_iter()
+        .filter(|t| seen.insert(t.content.text().trim()))
         .map(|t| TranslationClue {
             text: t.content.text().trim().to_owned(),
             style: t.style.clone(),
         })
+        .collect()
 }
 
-fn prompt(example: &TranslationExample) -> LearningPrompt {
+pub(in crate::learning_tasks) fn prompt(example: &TranslationExample) -> LearningPrompt {
     LearningPrompt {
         definition: example.clues[0].text.clone(),
         part_of_speech: example.part_of_speech.clone(),
     }
+}
+
+pub(in crate::learning_tasks) fn rotate_remedy(snapshot: &mut AnswerSnapshot, prior: usize) {
+    let n = snapshot.translation_variants.len();
+    if let Some(current) = snapshot.translation.as_mut()
+        && n > 0
+    {
+        std::mem::swap(current, &mut snapshot.translation_variants[prior % n]);
+    }
+}
+
+// Select only while materializing a new run. Recovery always reads the exact
+// saved sentence, including the original Chinese prompt used by the reviewer.
+pub(in crate::learning_tasks) async fn rotate_skill_examples(
+    tx: &mut Tx<'_>,
+    run: Uuid,
+) -> Result<(), AppError> {
+    #[derive(sqlx::FromRow)]
+    struct Slot {
+        id: Uuid,
+        entry_id: Uuid,
+        answer_snapshot: Json<AnswerSnapshot>,
+        history: Vec<Uuid>,
+    }
+    let mut rows = sqlx::query_as::<_, Slot>(
+        "SELECT q.id,q.entry_id,q.answer_snapshot,ARRAY(
+             SELECT (p.answer_snapshot#>>'{translation,sentence_id}')::uuid
+             FROM learning_questions p JOIN learning_answers a ON a.question_id=p.id
+             WHERE p.cycle_id=q.cycle_id AND p.entry_id=q.entry_id AND p.run_id<>q.run_id
+                AND p.answer_snapshot ? 'translation'
+             GROUP BY 1 ORDER BY max(a.accepted_at) DESC,1
+         ) AS history
+         FROM learning_questions q
+         WHERE q.run_id=$1 AND q.answer_snapshot ? 'translation' ORDER BY q.position",
+    )
+    .bind(run)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
+    let mut used = HashSet::new();
+    for slot in &mut rows {
+        let snapshot = &mut slot.answer_snapshot.0;
+        let current = snapshot.translation.as_ref().ok_or_else(unavailable)?;
+        let index = std::iter::once(current)
+            .chain(&snapshot.translation_variants)
+            .enumerate()
+            .filter(|(_, v)| !used.contains(&(slot.entry_id, v.sentence_id)))
+            .min_by_key(|(_, v)| {
+                std::cmp::Reverse(
+                    slot.history
+                        .iter()
+                        .position(|id| *id == v.sentence_id)
+                        .unwrap_or(usize::MAX),
+                )
+            })
+            .map(|(index, _)| index)
+            .ok_or_else(unavailable)?;
+        if index != 0 {
+            rotate_remedy(snapshot, index - 1);
+        }
+        used.insert((
+            slot.entry_id,
+            snapshot
+                .translation
+                .as_ref()
+                .ok_or_else(unavailable)?
+                .sentence_id,
+        ));
+    }
+    for mut slot in rows {
+        // Prefer a different, unseen sentence from the same sense for a remedy.
+        slot.answer_snapshot.translation_variants.sort_by_key(|v| {
+            (
+                used.contains(&(slot.entry_id, v.sentence_id)),
+                slot.history.contains(&v.sentence_id),
+            )
+        });
+        let example = slot
+            .answer_snapshot
+            .translation
+            .as_ref()
+            .ok_or_else(unavailable)?;
+        sqlx::query(
+            "UPDATE learning_questions SET prompt_snapshot=$2,answer_snapshot=$3 WHERE id=$1",
+        )
+        .bind(slot.id)
+        .bind(Json(prompt(example)))
+        .bind(slot.answer_snapshot)
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+    }
+    Ok(())
 }
 
 pub(in crate::learning_tasks) async fn rotate_review_examples(
@@ -598,4 +778,25 @@ fn learner_level_selects_one_safe_clue() {
         chinese_clue(&v, &forms, "A1").unwrap().style,
         Style::BalancedFluency
     );
+}
+
+#[test]
+fn linked_but_disabled_form_cannot_fall_back_to_a_homograph() {
+    use serde_json::json;
+    let id = Uuid::now_v7();
+    let owner = TargetOwner {
+        entry_id: id,
+        pos_id: id,
+        sense_id: id,
+    };
+    let forms = vec![(id, Dialect::Common, true, "cut".to_owned())];
+    let sentence:NextSentenceVariant=serde_json::from_value(json!({
+        "id":id,"locale":"en","level":"A1",
+        "content":{"version":2,"text":"I cut it yesterday.","annotations":[]},
+        "translations":[],
+        "associations":[{"id":id,"source_dialect":"common","source_segments":[{"start":2,"end":5,"surface":"cut"}],
+        "target":{"state":"linked","target_source":"lexicon_next","target_entry_id":id,
+            "target_pos_id":id,"target_form_id":Uuid::now_v7(),"target_base_form_id":id,"target_variant_id":id,"target_sense_id":id}}]
+    })).unwrap();
+    assert_eq!(owner.verification(&sentence, &forms, true), None);
 }

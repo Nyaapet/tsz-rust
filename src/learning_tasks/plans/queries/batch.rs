@@ -39,7 +39,7 @@ pub(super) async fn load(
     let plans: Vec<PlanRow> = sqlx::query_as(
         "SELECT id,name,task_type,wordlist_ids,daily_question_count,ends_at,state,revision,created_at,
                 NULLIF(question_type,'spelling_zh_to_en') AS question_type,
-                generation_policy,choice_policy,follow_along_mode,translation_mode,start_date,end_date
+                skill_text_config,generation_policy,choice_policy,follow_along_mode,translation_mode,start_date,end_date
          FROM learning_tasks WHERE user_id=$1 AND id=ANY($2) AND wordlist_ids=$3
             AND (NOT $4 OR state='active')
             AND private_practice.readable(user_id,wordlist_ids)

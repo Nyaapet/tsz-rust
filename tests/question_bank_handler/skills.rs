@@ -300,3 +300,6 @@ async fn skill_selected_spelling_uses_the_longer_clue_across_lists(pool: PgPool)
         "河流两边高出水面的地方"
     );
 }
+
+#[path = "skills/choices.rs"]
+mod choices;

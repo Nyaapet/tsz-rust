@@ -284,6 +284,9 @@ impl LearningFollowAlongOutcome {
 pub struct LearningAnswerFeedback {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
+    pub full_structure: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub follow_along_outcome: Option<LearningFollowAlongOutcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -398,9 +401,13 @@ pub struct LearningOption {
     pub spelling: String,
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LearningUsage {
+    /// True when the full published example disambiguates the target sense.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub is_sentence: Option<bool>,
     pub text: String,
     pub highlight_start: usize,
     pub highlight_end: usize,
@@ -409,6 +416,9 @@ pub struct LearningUsage {
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LearningMeaningChoice {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub custom: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub usage: Option<LearningUsage>,

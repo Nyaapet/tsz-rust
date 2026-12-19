@@ -53,3 +53,25 @@ mod tests {
         }
     }
 }
+#[test]
+fn multiselect_tracks_missing_sense_only() {
+    use Delta::*;
+    assert_eq!((delta(false, true), delta(false, false)), (Keep, Reset));
+    assert_eq!(delta(true, true), Advance);
+}
+
+#[derive(PartialEq, Debug)]
+pub(super) enum Delta {
+    Advance,
+    Keep,
+    Reset,
+}
+pub(super) fn delta(all_correct: bool, selected: bool) -> Delta {
+    if !selected {
+        Delta::Reset
+    } else if all_correct {
+        Delta::Advance
+    } else {
+        Delta::Keep
+    }
+}

@@ -6,12 +6,33 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Kind {
     Choice,
+    Multi,
     Spelling,
+    Translation,
 }
 impl Kind {
+    pub fn wire(self) -> super::SkillKind {
+        use super::SkillKind::*;
+        match self {
+            Self::Choice => SingleChoice,
+            Self::Spelling => Spelling,
+            Self::Multi => MultiSelect,
+            Self::Translation => Translation,
+        }
+    }
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "spelling" => Self::Spelling,
+            "multi_select" => Self::Multi,
+            "translation" => Self::Translation,
+            _ => Self::Choice,
+        }
+    }
     pub fn name(self) -> &'static str {
         match self {
             Self::Choice => "single_choice",
+            Self::Multi => "multi_select",
+            Self::Translation => "translation",
             Self::Spelling => "spelling",
         }
     }
@@ -20,6 +41,7 @@ impl Kind {
 pub(crate) struct Item {
     pub word: String,
     pub goal: String,
+    pub recognition: Vec<String>,
     pub kind: Kind,
     pub position: usize,
     // Relative to the server's business day. Positive values are not due yet.
@@ -28,6 +50,15 @@ pub(crate) struct Item {
     pub frequency: u32,
     pub wait: i64,
     pub seen: bool,
+}
+impl Item {
+    pub fn keys(&self) -> &[String] {
+        if self.recognition.is_empty() {
+            std::slice::from_ref(&self.goal)
+        } else {
+            &self.recognition
+        }
+    }
 }
 fn allocate(n: usize, due: usize, fresh: usize, due_first: bool) -> (usize, usize) {
     let quota = if n == 1 {
@@ -51,7 +82,12 @@ pub(crate) fn group_sizes(selected: &[usize], items: &[Item]) -> Vec<usize> {
     }
     groups
 }
-pub(crate) fn select_batch(items: &[Item], limit: usize, due_first: bool) -> Vec<usize> {
+pub(crate) fn select_batch(
+    items: &[Item],
+    limit: usize,
+    due_first: bool,
+    translation_only: bool,
+) -> Vec<usize> {
     let mut due = Vec::new();
     let mut fresh = Vec::new();
     for (i, x) in items.iter().enumerate() {
@@ -82,7 +118,7 @@ pub(crate) fn select_batch(items: &[Item], limit: usize, due_first: bool) -> Vec
     {
         priority.push(i);
     }
-    let mut types = [Kind::Choice, Kind::Spelling];
+    let mut types = [Kind::Choice, Kind::Multi, Kind::Spelling, Kind::Translation];
     types.sort_by_key(|k| fresh.iter().filter(|&&i| items[i].kind == *k).count());
     for k in types {
         if let Some(&i) = fresh.iter().find(|&&i| {
@@ -91,7 +127,16 @@ pub(crate) fn select_batch(items: &[Item], limit: usize, due_first: bool) -> Vec
             priority.push(i);
         }
     }
-    for cap in 1..=2 {
+    let max = if translation_only
+        && items
+            .iter()
+            .all(|x| x.kind == Kind::Translation && x.word == items[0].word)
+    {
+        3
+    } else {
+        2
+    };
+    for cap in 1..=max {
         for (lane, quota, review) in [(&due, reviews, true), (&fresh, n, false), (&due, n, true)] {
             while selected.len() < quota {
                 let Some(i) = lane
@@ -99,7 +144,7 @@ pub(crate) fn select_batch(items: &[Item], limit: usize, due_first: bool) -> Vec
                     .copied()
                     .filter(|&i| {
                         let x = &items[i];
-                        !goals.contains(&x.goal)
+                        x.keys().iter().all(|k| !goals.contains(k))
                             && words.get(x.word.as_str()).copied().unwrap_or(0) < cap
                     })
                     .min_by_key(|&i| {
@@ -116,7 +161,7 @@ pub(crate) fn select_batch(items: &[Item], limit: usize, due_first: bool) -> Vec
                     break;
                 };
                 let x = &items[i];
-                goals.insert(&x.goal);
+                goals.extend(x.keys());
                 *words.entry(&x.word).or_default() += 1;
                 *kinds.entry(x.kind).or_default() += 1;
                 selected.push(i);
@@ -126,8 +171,14 @@ pub(crate) fn select_batch(items: &[Item], limit: usize, due_first: bool) -> Vec
     // The review block tests recall before recognition. New learning does the reverse.
     let mut ordered = Vec::new();
     for (review, sequence) in [
-        (true, [Kind::Spelling, Kind::Choice]),
-        (false, [Kind::Choice, Kind::Spelling]),
+        (
+            true,
+            [Kind::Spelling, Kind::Translation, Kind::Multi, Kind::Choice],
+        ),
+        (
+            false,
+            [Kind::Choice, Kind::Multi, Kind::Spelling, Kind::Translation],
+        ),
     ] {
         loop {
             let before = ordered.len();
@@ -167,6 +218,7 @@ mod tests {
             .map(|i| Item {
                 word: i.to_string(),
                 goal: i.to_string(),
+                recognition: vec![],
                 kind: Kind::Choice,
                 position: i,
                 due: None,
@@ -189,7 +241,7 @@ mod tests {
     fn group_boundaries_and_no_leak() {
         for n in [0, 1, 9, 10, 11, 20, 24] {
             let items = pool(n);
-            let slots = select_batch(&items, 20, true);
+            let slots = select_batch(&items, 20, true, false);
             assert_eq!(slots.len(), n.min(20));
             assert_eq!(
                 group_sizes(&slots, &items),
@@ -210,10 +262,10 @@ mod tests {
         items[28].wait = 10;
         items[25].frequency = 20;
         items[21].due = Some(-1);
-        let selected = select_batch(&items, 10, true);
+        let selected = select_batch(&items, 10, true, false);
         assert_eq!(selected[0], 21);
         assert!(selected.contains(&29) && selected.contains(&28) && selected.contains(&25));
-        assert_eq!(selected, select_batch(&items, 10, true));
+        assert_eq!(selected, select_batch(&items, 10, true, false));
     }
     #[test]
     fn duplicate_word_cap() {
@@ -221,10 +273,30 @@ mod tests {
         for x in &mut items {
             x.word = "center".into();
         }
-        assert_eq!(select_batch(&items, 20, true).len(), 2);
+        assert_eq!(select_batch(&items, 20, true, false).len(), 2);
         items[1].goal = items[0].goal.clone();
         items[1].kind = Kind::Spelling;
         items.truncate(2);
-        assert_eq!(select_batch(&items, 20, true).len(), 1);
+        assert_eq!(select_batch(&items, 20, true, false).len(), 1);
     }
+}
+#[test]
+fn skill_four_distinct_sentences_cap_at_three() {
+    let items: Vec<Item> = (0..4)
+        .map(|i| Item {
+            word: "center".into(),
+            goal: i.to_string(),
+            recognition: vec![],
+            kind: Kind::Translation,
+            position: i,
+            due: None,
+            failed: false,
+            frequency: 0,
+            wait: 0,
+            seen: false,
+        })
+        .collect();
+    assert_eq!(select_batch(&items, 20, true, true).len(), 3);
+    // A mixed batch with no other remaining material still obeys the two-slot cap.
+    assert_eq!(select_batch(&items, 20, true, false).len(), 2);
 }

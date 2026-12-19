@@ -11,7 +11,7 @@ use crate::{
         repository::*,
     },
     platform::hash_json,
-    question_bank::learning::{grade, shuffle_answer},
+    question_bank::learning::grade,
     state::AppState,
 };
 use axum::{Json, extract::State};
@@ -44,6 +44,8 @@ pub struct SkillRemedy {
 }
 #[derive(sqlx::FromRow)]
 struct Attempt {
+    graded: bool,
+    translation_progress: Option<DbJson<crate::learning_tasks::translation::TranslationProgress>>,
     id: Uuid,
     question_id: Uuid,
     issue_key: Uuid,
@@ -121,11 +123,14 @@ async fn handle(
             .find(|r| r.id == remedy)
             .ok_or_else(unavailable)?;
         let q = qs
-            .iter()
+            .iter_mut()
             .find(|q| q.id == selected.question_id)
             .ok_or_else(unavailable)?;
         if !access.can_practice(q) {
             return Err(unavailable());
+        }
+        if selected.snapshot.translation.is_some() {
+            return Err(invalid("请使用翻译补练入口"));
         }
         let hash = hash_json(&(remedy, &input))?;
         let correct = if let Some(correct) = selected.correct {
@@ -140,6 +145,12 @@ async fn handle(
             let answer = &selected.snapshot.0;
             let right = if input.answer == crate::learning_tasks::mastery::UNKNOWN {
                 false
+            } else if let Some(m) = &answer.multi_select {
+                let selected: Vec<String> =
+                    serde_json::from_str(&input.answer).map_err(|_| invalid("请选择本题的选项"))?;
+                m.grade(&selected)?
+            } else if !answer.custom_options.is_empty() {
+                super::custom::grade(answer, q, &input.answer)?.1
             } else if answer.choice.is_some() {
                 grade(answer, &input.answer)?.1
             } else {
@@ -148,12 +159,24 @@ async fn handle(
             sqlx::query("UPDATE learning_skill_remedies SET answer_key=$2,answer_hash=$3,correct=$4,answered_at=$5 WHERE id=$1").bind(remedy).bind(key).bind(hash).bind(right).bind(at).execute(&mut *tx).await.map_err(AppError::internal)?;
             right
         };
+        q.answer_snapshot =
+            serde_json::to_value(&selected.snapshot.0).map_err(AppError::internal)?;
+        let answer = AnswerRow {
+            id: remedy,
+            question_id: q.id,
+            submitted_answer: input.answer,
+            grading_version: String::new(),
+            is_correct: correct,
+            accepted_at: selected.answered_at.unwrap_or(at),
+        };
+        let mut question = question_view(q, Some(&answer), &access, &row.question_type)?;
+        question.id = remedy;
         tx.commit().await.map_err(AppError::internal)?;
         return Ok(SkillRemedy {
             status: "answered".into(),
             is_correct: Some(correct),
             remedy_id: Some(remedy),
-            question: None,
+            question: Some(question),
         });
     }
     if let Some(found) = attempts.iter().find(|r| r.issue_key == key)
@@ -161,23 +184,20 @@ async fn handle(
     {
         return Ok(SkillRemedy {
             status: "answered".into(),
-            is_correct: found.correct,
+            is_correct: found.correct.filter(|_| found.graded),
             remedy_id: Some(found.id),
             question: None,
         });
     }
     if !attempts.iter().any(|r| r.correct.is_none()) {
         let answers = answers(&mut tx, id).await?;
-        let exposed:std::collections::HashSet<Uuid>=sqlx::query_scalar("SELECT q.id FROM learning_questions q JOIN learning_skill_slots s ON s.question_id=q.id WHERE q.run_id=$1 AND s.exposed")
-            .bind(id).fetch_all(&mut *tx).await.map_err(AppError::internal)?.into_iter().collect();
+        let eligible:std::collections::HashSet<Uuid>=sqlx::query_scalar("SELECT a.question_id FROM learning_answers a JOIN learning_skill_evidence e ON e.answer_id=a.id WHERE a.run_id=$1 AND e.graded AND (NOT a.is_correct OR e.assisted)").bind(id).fetch_all(&mut *tx).await.map_err(AppError::internal)?.into_iter().collect();
         let mut delayed = false;
         let mut pending = vec![];
         if attempts.len() < budget(qs.len()) {
             for (index, q) in qs.iter().enumerate() {
                 let a = answers.get(&q.id).ok_or_else(unavailable)?;
-                if (a.is_correct && !q.spelling_hint_seen && !exposed.contains(&q.id))
-                    || !access.can_practice(q)
-                {
+                if !eligible.contains(&q.id) || !access.can_practice(q) {
                     continue;
                 }
                 let previous: Vec<_> = attempts
@@ -220,7 +240,10 @@ async fn handle(
         let q = &qs[index];
         let mut snapshot: AnswerSnapshot =
             serde_json::from_value(q.answer_snapshot.clone()).map_err(AppError::internal)?;
-        shuffle_answer(&mut snapshot, None);
+        if snapshot.translation.is_some() {
+            crate::learning_tasks::translation::rotate_remedy(&mut snapshot, prior);
+        }
+        super::custom::shuffle(&mut snapshot);
         let remedy = Uuid::now_v7();
         let issued=sqlx::query_as("INSERT INTO learning_skill_remedies(id,run_id,question_id,attempt,issue_key,snapshot) VALUES($1,$2,$3,$4,$5,$6) RETURNING *")
  .bind(remedy).bind(id).bind(q.id).bind((prior+1) as i16).bind(key).bind(DbJson(snapshot)).fetch_one(&mut *tx).await.map_err(AppError::internal)?;
@@ -238,6 +261,12 @@ async fn handle(
         return Err(unavailable());
     }
     q.answer_snapshot = serde_json::to_value(&issued.snapshot.0).map_err(AppError::internal)?;
+    if let Some(example) = &issued.snapshot.translation {
+        q.prompt_snapshot =
+            serde_json::to_value(crate::learning_tasks::translation::prompt(example))
+                .map_err(AppError::internal)?;
+        q.translation_progress = issued.translation_progress.clone();
+    }
     let mut question = question_view(q, None, &access, &row.question_type)?;
     question.id = issued.id;
     tx.commit().await.map_err(AppError::internal)?;

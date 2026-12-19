@@ -507,6 +507,7 @@ async fn exercise_view(
         .filter(|_| kind == Some(Kind::SingleChoice))
         .map(|choice| {
             Ok::<_, AppError>(LearningMeaningChoice {
+                custom: None,
                 usage: None,
                 spelling: choice.content.target.spelling.clone(),
                 options: choice

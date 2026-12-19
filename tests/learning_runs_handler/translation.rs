@@ -12,7 +12,7 @@ use tower::ServiceExt;
 use tsz_rust::{auth::extract::AuthUser, state::AppState};
 use uuid::Uuid;
 
-const CAPS: &str = "practice-config-v1,mastery-v1,translation-v1,choice-v1,strict-choice-v1,wordlist-spelling-v1,choice-en-to-zh-v1,multi-select-v1,mixed-follow-along-v1,adaptive-wordlist-v1";
+const CAPS: &str = "practice-config-v1,mastery-v1,translation-v1,choice-v1,strict-choice-v1,wordlist-spelling-v1,choice-en-to-zh-v1,multi-select-v1,mixed-follow-along-v1,adaptive-wordlist-v1,skill-practice-v1,skill-text-v1,practice-display-v1,wordlist-meanings-v1,unified-spelling-v1";
 const REFERENCE: &str = "Centre the picture on the wall.";
 const PROMPT: &str = "把画放在墙面正中央。";
 const PARAPHRASE: &str = "Put the picture in the middle of the wall.";
@@ -65,6 +65,42 @@ async fn published_entry_with_gloss(
     first_reference: &str,
     gloss: &str,
 ) -> Uuid {
+    publish_examples(
+        pool,
+        state,
+        gloss,
+        &[
+            (first_reference, PROMPT),
+            ("Centre the logo on the page.", "把标志放在页面正中央。"),
+        ],
+    )
+    .await
+}
+
+pub(crate) async fn skill_translation_entry(pool: &PgPool, state: &AppState) -> Uuid {
+    publish_examples(
+        pool,
+        state,
+        "将某物置于中央",
+        &[
+            (REFERENCE, PROMPT),
+            ("Centre the logo on the page.", "把标志放在页面正中央。"),
+            (
+                "Centre the title above the text.",
+                "将标题放在正文上方正中央。",
+            ),
+            ("Centre the table in the room.", "把桌子放在房间正中间。"),
+        ],
+    )
+    .await
+}
+
+async fn publish_examples(
+    pool: &PgPool,
+    state: &AppState,
+    gloss: &str,
+    examples: &[(&str, &str)],
+) -> Uuid {
     let actor = wordlists_support::admin(pool).await;
     use wordlists_support::next::{command, form_editor};
     let entry = command(
@@ -83,7 +119,7 @@ async fn published_entry_with_gloss(
         .fetch_one(pool).await.unwrap();
     let mut editor = form_editor("centre", "center");
     editor["pos"][0]["pos"] = json!("verb");
-    let ids = [Uuid::now_v7(), Uuid::now_v7()];
+    let ids: Vec<_> = examples.iter().map(|_| Uuid::now_v7()).collect();
     let mut draft = json!({
         "schema_version": 1, "headword": "centre", "forms": [], "form_editor": editor,
         "grammar_structures": [],
@@ -107,8 +143,7 @@ async fn published_entry_with_gloss(
     )
     .await;
     draft["senses"][0]["sentence_ids"] = json!(ids);
-    let changes: Vec<_> = [(first_reference, PROMPT), ("Centre the logo on the page.", "把标志放在页面正中央。")]
-        .into_iter().zip(ids)
+    let changes: Vec<_> = examples.iter().copied().zip(ids)
         .map(|((english, chinese), sentence_id)| {
             let mut change = json!({
             "id":sentence_id,"target_locale":"en-GB","medium_locale":"zh-Hans",
@@ -1048,4 +1083,326 @@ async fn adaptive_wordlist_translation_needs_distinct_examples_without_leaking_t
         }
     }
     panic!("translation did not finish");
+}
+
+async fn skill_run(pool: &PgPool, state: &AppState, auth: &AuthUser) -> Value {
+    let entry = skill_translation_entry(pool, state).await;
+    let list = ok(
+        state,
+        auth,
+        "POST",
+        "/api/v1/me/wordlists",
+        wordlists_support::create_body(&[entry]),
+    )
+    .await;
+    let plan=create_direct_plan(state,auth,json!({"task_type":"longterm","wordlist_ids":[list["id"]],"daily_question_count":null,"schedule":null,
+    "practice_mode":"skill_v1","skill_config":{"entry":"wordlist","question_types":["translation"]}}),false).await;
+    let path = format!(
+        "/api/v1/me/learning-plans/{}/runs",
+        plan["task"]["id"].as_str().unwrap()
+    );
+    let run = ok(
+        state,
+        auth,
+        "POST",
+        &path,
+        learning_tasks_support::start_body(None),
+    )
+    .await;
+    assert_eq!(run["target_count"], 3, "{run}");
+    run
+}
+
+#[sqlx::test]
+async fn skill_translation_exact_uncertain_and_distinct_materials(pool: PgPool) {
+    let (mut state, auth, _) = learning_tasks_support::setup(&pool).await;
+    state.learning_skills_enabled = true;
+    let run = skill_run(&pool, &state, &auth).await;
+    let base = format!("/api/v1/me/learning-runs/{}", run["id"].as_str().unwrap());
+    let questions = format!("{base}/questions");
+    let page = ok(&state, &auth, "GET", &questions, Value::Null).await;
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    let prompts: std::collections::HashSet<_> = items
+        .iter()
+        .map(|q| {
+            assert_eq!(q["skill_kind"], "translation");
+            let view = &q["translation"];
+            assert_eq!(view["clues"].as_array().unwrap().len(), 1);
+            assert!(view.get("target_word").is_none() && view.get("reference").is_none());
+            view["clues"][0]["text"].as_str().unwrap()
+        })
+        .collect();
+    assert_eq!(prompts.len(), 3);
+    let route = |index: usize| {
+        format!(
+            "{questions}/{}/translation",
+            items[index]["id"].as_str().unwrap()
+        )
+    };
+    let exact = step("submit", Some(REFERENCE));
+    let first = ok(&state, &auth, "POST", &route(0), exact.clone()).await;
+    assert_eq!(
+        first["question"]["translation"]["stage"], "complete",
+        "{first}"
+    );
+    assert_eq!(first["question"]["skill_kind"], "translation");
+    assert_eq!(first["run"]["skill_progress"]["independent_correct"], 1);
+    let replay = ok(&state, &auth, "POST", &route(0), exact).await;
+    assert_eq!(replay["question"], first["question"]);
+    let second = ok(
+        &state,
+        &auth,
+        "POST",
+        &route(1),
+        step("submit", Some("Centre the logo on the page.")),
+    )
+    .await;
+    assert_eq!(
+        second["question"]["translation"]["clues"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(
+        second["run"]["translation_summary"]["independent_count"],
+        second["run"]["skill_progress"]["independent_correct"]
+    );
+    let pending = ok(
+        &state,
+        &auth,
+        "POST",
+        &route(2),
+        step("submit", Some("Try a different phrasing.")),
+    )
+    .await;
+    assert_eq!(pending["question"]["translation"]["can_retry"], true);
+    let retry = ok(&state, &auth, "POST", &route(2), step("retry", None)).await;
+    assert_eq!(retry["question"]["translation"]["can_retry"], false);
+    let finished = ok(&state, &auth, "POST", &route(2), step("reveal", None)).await;
+    let totals = &finished["run"]["skill_progress"];
+    assert_eq!(totals["graded_count"], 2, "{finished}");
+    assert_eq!(totals["first_correct"], 2);
+    assert_eq!(totals["ungraded_count"], 1);
+    let restored = ok(&state, &auth, "GET", &questions, Value::Null).await;
+    assert_eq!(
+        restored["items"][1]["translation"],
+        second["question"]["translation"]
+    );
+}
+
+#[sqlx::test]
+async fn skill_translation_rewrite_reopens_and_remedy_has_separate_progress(pool: PgPool) {
+    let (mut state, auth, _) = learning_tasks_support::setup(&pool).await;
+    state.learning_skills_enabled = true;
+    let (url, server) = examiner(Router::new().route(
+        "/review",
+        post(|Json(body): Json<Value>| async move {
+            if material(&body)["student_answer"] == PARAPHRASE {
+                completion("correct", "needs_work", "in the middle", None)
+            } else {
+                completion("uncertain", "uncertain", "", None)
+            }
+        }),
+    ))
+    .await;
+    let state = state.with_translation_reviewer_for_test(&url);
+    let run = skill_run(&pool, &state, &auth).await;
+    let base = format!("/api/v1/me/learning-runs/{}", run["id"].as_str().unwrap());
+    let questions = format!("{base}/questions");
+    let page = ok(&state, &auth, "GET", &questions, Value::Null).await;
+    let route = |index: usize| {
+        format!(
+            "{questions}/{}/translation",
+            page["items"][index]["id"].as_str().unwrap()
+        )
+    };
+    let first = ok(
+        &state,
+        &auth,
+        "POST",
+        &route(0),
+        step("submit", Some(PARAPHRASE)),
+    )
+    .await;
+    assert_eq!(
+        first["question"]["translation"]["stage"], "rewrite",
+        "{first}"
+    );
+    let restored = ok(&state, &auth, "GET", &questions, Value::Null).await;
+    assert_eq!(
+        first["question"]["translation"],
+        restored["items"][0]["translation"]
+    );
+    let rewrite = step("rewrite", Some(REFERENCE));
+    let receipt = ok(&state, &auth, "POST", &route(0), rewrite.clone()).await;
+    let replay = ok(&state, &auth, "POST", &route(0), rewrite).await;
+    assert_eq!(receipt["question"], replay["question"]);
+    let totals = &receipt["run"]["translation_summary"];
+    assert_eq!(
+        (
+            totals["meaning_correct_count"].as_i64(),
+            totals["independent_count"].as_i64(),
+            totals["assisted_count"].as_i64()
+        ),
+        (Some(1), Some(0), Some(1))
+    );
+    let skill = &receipt["run"]["skill_progress"];
+    assert_eq!(
+        (
+            skill["meaning_correct"].as_i64(),
+            skill["independent_use"].as_i64(),
+            skill["assisted_use"].as_i64()
+        ),
+        (Some(1), Some(0), Some(1))
+    );
+    assert_eq!(receipt["run"]["skill_progress"]["independent_correct"], 0);
+    assert_eq!(receipt["run"]["skill_progress"]["first_correct"], 1);
+    assert_eq!(receipt["run"]["answered_count"], 1);
+    for i in 1..=2 {
+        ok(&state, &auth, "POST", &route(i), step("reveal", None)).await;
+    }
+    let run_id: Uuid = serde_json::from_value(run["id"].clone()).unwrap();
+    let list: Uuid = sqlx::query_scalar(
+        "SELECT source_wordlist_id FROM learning_questions WHERE run_id=$1 LIMIT 1",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let progress = ok(
+        &state,
+        &auth,
+        "GET",
+        &format!("/api/v1/me/wordlists/{list}/learning-progress"),
+        Value::Null,
+    )
+    .await;
+    let result = &progress["items"][0]["units"][0]["results"][0];
+    assert_eq!(result["answered"], 3, "{progress}");
+    assert_eq!(result["graded"], 3);
+    assert_eq!(result["correct"], 1);
+    assert_eq!(result["skill_status"], "weak");
+    sqlx::query(
+        "UPDATE learning_answers SET accepted_at=accepted_at-interval '11 minutes' WHERE run_id=$1",
+    )
+    .bind(run_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let next = format!("{base}/remedies/next");
+    let issue = || json!({"idempotency_key":Uuid::now_v7()});
+    let remedy = ok(&state, &auth, "POST", &next, issue()).await;
+    assert_eq!(remedy["status"], "ready", "{remedy}");
+    assert_eq!(remedy["question"]["translation"]["stage"], "answer");
+    assert_eq!(
+        remedy["question"]["translation"]["clues"][0]["text"],
+        "把桌子放在房间正中间。"
+    );
+    assert!(
+        remedy["question"]["translation"]
+            .get("first_answer")
+            .is_none()
+    );
+    let remedy_path = format!(
+        "{base}/remedies/{}/translation",
+        remedy["remedy_id"].as_str().unwrap()
+    );
+    let legacy_path = format!(
+        "{base}/remedies/{}/answers",
+        remedy["remedy_id"].as_str().unwrap()
+    );
+    assert_eq!(
+        api(
+            &state,
+            &auth,
+            "POST",
+            &legacy_path,
+            json!({"idempotency_key":Uuid::now_v7(),"answer":"wrong"})
+        )
+        .await
+        .0,
+        400
+    );
+    let input = step("submit", Some("Another possible sentence."));
+    let unconfirmed = ok(&state, &auth, "POST", &remedy_path, input.clone()).await;
+    let mut changed = input;
+    changed["answer"] = json!("Different answer");
+    assert_eq!(
+        api(&state, &auth, "POST", &remedy_path, changed).await.0,
+        409
+    );
+    assert_eq!(
+        unconfirmed["question"]["translation"]["can_retry"], true,
+        "{unconfirmed}"
+    );
+    let resumed = ok(&state, &auth, "POST", &next, issue()).await;
+    assert_eq!(
+        resumed["question"]["translation"],
+        unconfirmed["question"]["translation"]
+    );
+    let reveal = step("reveal", None);
+    let completed = ok(&state, &auth, "POST", &remedy_path, reveal.clone()).await;
+    assert_eq!(completed["status"], "answered");
+    assert!(completed["is_correct"].is_null());
+    assert_eq!(completed["question"]["translation"]["stage"], "complete");
+    assert_eq!(
+        ok(&state, &auth, "POST", &remedy_path, reveal).await,
+        completed
+    );
+    let after = ok(&state, &auth, "GET", &base, Value::Null).await;
+    assert_eq!(after["answered_count"], 3);
+    assert_eq!(after["translation_summary"]["assisted_count"], 1);
+    assert_eq!(after["translation_summary"]["uncertain_count"], 0);
+    server.abort();
+}
+
+#[sqlx::test]
+async fn skill_translation_three_sentences_share_one_usage_skill(pool: PgPool) {
+    let (mut state, auth, _) = learning_tasks_support::setup(&pool).await;
+    state.learning_skills_enabled = true;
+    let mut run = skill_run(&pool, &state, &auth).await;
+    for day in 1..=2 {
+        let questions = format!(
+            "/api/v1/me/learning-runs/{}/questions",
+            run["id"].as_str().unwrap()
+        );
+        let page = ok(&state, &auth, "GET", &questions, Value::Null).await;
+        assert_eq!(page["items"].as_array().unwrap().len(), 3);
+        for q in page["items"].as_array().unwrap() {
+            let english = match q["translation"]["clues"][0]["text"].as_str().unwrap() {
+                PROMPT => REFERENCE,
+                "居中放置页面上的标志。" => "Centre the logo on the page.",
+                "将标题放在正文上方正中央。" => "Centre the title above the text.",
+                "把桌子放在房间正中间。" => "Centre the table in the room.",
+                text => panic!("unexpected prompt {text}"),
+            };
+            let path = format!("{questions}/{}/translation", q["id"].as_str().unwrap());
+            let receipt = ok(&state, &auth, "POST", &path, step("submit", Some(english))).await;
+            run = receipt["run"].clone();
+        }
+        let totals = &run["skill_progress"];
+        assert_eq!(totals["goal_count"], 1);
+        assert_eq!(totals["meaning_correct"], 3);
+        assert_eq!(totals["independent_use"], 1);
+        assert_eq!(totals["mastered_skills"], day - 1);
+        let state_rows:Vec<(i16,i32)>=sqlx::query_as("SELECT DISTINCT practice_success_days,practice_next_day-practice_last_day FROM learning_cycle_units").fetch_all(&pool).await.unwrap();
+        assert_eq!(state_rows, vec![(day as i16, if day == 1 { 1 } else { 3 })]);
+        if day == 1 {
+            sqlx::query("UPDATE learning_cycle_units SET practice_last_day=practice_last_day-1,practice_last_success_day=practice_last_success_day-1,practice_next_day=practice_next_day-1").execute(&pool).await.unwrap();
+            let url = format!(
+                "/api/v1/me/learning-plans/{}/runs",
+                run["task_id"].as_str().unwrap()
+            );
+            run = ok(
+                &state,
+                &auth,
+                "POST",
+                &url,
+                learning_tasks_support::start_body(None),
+            )
+            .await;
+        }
+    }
 }

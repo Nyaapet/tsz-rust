@@ -115,7 +115,10 @@ pub(super) fn material(answer: &AnswerSnapshot) -> Result<Option<Vec<u8>>, AppEr
         )
     } else if let Some(choice) = &answer.choice {
         (
-            &choice.content.target.spelling,
+            choice
+                .usage
+                .as_ref()
+                .map_or(&choice.content.target.spelling, |u| &u.text),
             choice
                 .content
                 .options

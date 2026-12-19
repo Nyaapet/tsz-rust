@@ -42,6 +42,13 @@ pub struct WordlistProgressUnit {
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WordlistPracticeResult {
+    /// Graded multi-select attempts already counted under another meaning of this word.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, minimum = 1)]
+    pub shared_attempts: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, minimum = 0)]
+    pub shared_correct: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub skill_status: Option<String>,
@@ -56,6 +63,8 @@ pub struct WordlistPracticeResult {
 
 #[derive(sqlx::FromRow)]
 struct ResultRow {
+    shared_attempts: i64,
+    shared_correct: i64,
     skill_status: Option<String>,
     membership: Uuid,
     unit_key: Option<String>,
@@ -84,69 +93,12 @@ pub(crate) async fn wordlist_progress(
         .lists
         .get(&id)
         .ok_or_else(|| AppError::not_found("词表不存在"))?;
-    let rows = answer_counts(&mut tx, auth.subject, id, generation).await?;
-    let mut results = HashMap::<_, Vec<_>>::new();
-    let mut items = BTreeMap::new();
-    for row in rows {
-        let result = WordlistPracticeResult {
-            skill_status: if super::skills::capable(&client) {
-                row.skill_status
-            } else {
-                None
-            },
-            question_type: match row.grading_version.as_str() {
-                follow_along::GRADING_VERSION => Kind::FollowAlong,
-                translation::GRADING => Kind::Translation,
-                mastery::SET_GRADING => Kind::MultiSelect,
-                crate::question_bank::learning::GRADING => Kind::SingleChoice,
-                _ => Kind::Spelling,
-            },
-            answered: row.answered,
-            graded: row.graded,
-            correct: row.correct,
-        };
-        results
-            .entry((row.membership, row.unit_key))
-            .or_default()
-            .push(result);
-    }
-    for (list, entry) in &access.ordered {
-        let membership = access.members[&(*list, *entry)];
-        if let Some(mut spoken) = results.remove(&(membership, None)) {
-            items.insert(
-                *entry,
-                WordlistProgressItem {
-                    item_id: *entry,
-                    units: vec![],
-                    read_aloud: spoken.pop(),
-                },
-            );
-        }
-    }
-    let mut add = |item_id, definition, counts| {
-        let item = items
-            .entry(item_id)
-            .or_insert_with(|| WordlistProgressItem {
-                item_id,
-                units: vec![],
-                read_aloud: None,
-            });
-        item.units.push(WordlistProgressUnit {
-            definition,
-            results: counts,
-        });
-    };
-    for source in &access.custom {
-        if let Ok(candidate) = question::custom_candidate(source, revision, generation) {
-            let counts = results
-                .remove(&(source.learning_membership_id, Some(candidate.unit_key)))
-                .unwrap_or_default();
-            add(source.item_id, candidate.prompt.definition, counts);
-        }
-    }
+    let text = super::skills::capable(&client)
+        && super::plans::handler::has_capability(&client, "skill-text-v1");
     // Use the same targets as word-list practice, without materializing all entry
     // snapshots and answer variants for a large list at the same time.
-    let mut members = std::mem::take(&mut access.ordered);
+    let mut projected = Vec::new();
+    let mut members = access.ordered.clone();
     members.sort_unstable();
     for batch in members.chunks(256) {
         let ids: Vec<_> = batch.iter().map(|(_, entry)| *entry).collect();
@@ -183,17 +135,103 @@ pub(crate) async fn wordlist_progress(
                 for sense in &pos.senses {
                     let key = format!("{}:{}:{}", source.entry_id, pos.pos_id, sense.id);
                     let target = targets.remove(&key);
-                    let counts = results.remove(&(source.membership_id, Some(key)));
-                    if let Some(definition) = target {
-                        add(source.entry_id, definition, counts.unwrap_or_default());
-                    } else if let Some(counts) = counts
-                        && let Some((_, text)) =
-                            sense.definitions.iter().find_map(question::definition_text)
-                    {
-                        add(source.entry_id, text.to_owned(), counts);
+
+                    let eligible = target.is_some();
+                    if let Some(definition) = target.or_else(|| {
+                        sense
+                            .definitions
+                            .iter()
+                            .find_map(question::definition_text)
+                            .map(|(_, text)| text.to_owned())
+                    }) {
+                        projected.push((
+                            source.entry_id,
+                            source.membership_id,
+                            key,
+                            definition,
+                            eligible,
+                        ));
                     }
                 }
             }
+        }
+    }
+    // Count an answer against its first *visible* meaning. A republished
+    // entry may retain only the second or third sense of a frozen question.
+    let visible: Vec<_> = if text {
+        projected
+            .iter()
+            .map(|(_, _, key, _, _)| key.as_str())
+            .collect()
+    } else {
+        vec![]
+    };
+    let rows = answer_counts(&mut tx, auth.subject, id, generation, text, &visible).await?;
+    let mut results = HashMap::<_, Vec<_>>::new();
+    let mut items = BTreeMap::new();
+    for row in rows {
+        let result = WordlistPracticeResult {
+            shared_attempts: (row.shared_attempts > 0).then_some(row.shared_attempts),
+            shared_correct: (row.shared_attempts > 0).then_some(row.shared_correct),
+            skill_status: if super::skills::capable(&client) {
+                row.skill_status
+            } else {
+                None
+            },
+            question_type: match row.grading_version.as_str() {
+                follow_along::GRADING_VERSION => Kind::FollowAlong,
+                translation::GRADING => Kind::Translation,
+                mastery::SET_GRADING => Kind::MultiSelect,
+                crate::question_bank::learning::GRADING => Kind::SingleChoice,
+                _ => Kind::Spelling,
+            },
+            answered: row.answered,
+            graded: row.graded,
+            correct: row.correct,
+        };
+        results
+            .entry((row.membership, row.unit_key))
+            .or_default()
+            .push(result);
+    }
+    for (list, entry) in &members {
+        let membership = access.members[&(*list, *entry)];
+        if let Some(mut spoken) = results.remove(&(membership, None)) {
+            items.insert(
+                *entry,
+                WordlistProgressItem {
+                    item_id: *entry,
+                    units: vec![],
+                    read_aloud: spoken.pop(),
+                },
+            );
+        }
+    }
+    let mut add = |item_id, definition, counts| {
+        let item = items
+            .entry(item_id)
+            .or_insert_with(|| WordlistProgressItem {
+                item_id,
+                units: vec![],
+                read_aloud: None,
+            });
+        item.units.push(WordlistProgressUnit {
+            definition,
+            results: counts,
+        });
+    };
+    for source in &access.custom {
+        if let Ok(candidate) = question::custom_candidate(source, revision, generation) {
+            let counts = results
+                .remove(&(source.learning_membership_id, Some(candidate.unit_key)))
+                .unwrap_or_default();
+            add(source.item_id, candidate.prompt.definition, counts);
+        }
+    }
+    for (entry, membership, key, definition, eligible) in projected {
+        let counts = results.remove(&(membership, Some(key)));
+        if eligible || counts.is_some() {
+            add(entry, definition, counts.unwrap_or_default());
         }
     }
     tx.commit().await.map_err(AppError::internal)?;
@@ -216,16 +254,22 @@ async fn answer_counts(
     user: Uuid,
     id: Uuid,
     generation: Option<i64>,
+    text: bool,
+    visible: &[&str],
 ) -> Result<Vec<ResultRow>, AppError> {
     // Group before transferring history. A retry has its own question, an idempotent
-    // replay has no extra answer. Skips have no evidence, uncertain results no grade.
+    // replay has no extra answer. Each skill multi-select attests every target
+    // sense. Mark secondary rows so totals can still count each question once.
     sqlx::query_as::<_, ResultRow>(
         r#"WITH attempts AS (
-            SELECT q.source_membership_id AS membership, coalesce(s.reward_key,q.unit_key) AS unit_key, a.grading_version,
+            SELECT q.source_membership_id AS membership, coalesce(split_part(k.goal,':list:',1),s.reward_key,q.unit_key) AS unit_key, a.grading_version,
+                   row_number() OVER(PARTITION BY a.id ORDER BY k.ordinal)>1 AS shared,
                    CASE WHEN s.question_id IS NOT NULL THEN
-                      CASE WHEN u.practice_success_days=2 THEN 'mastered' WHEN g.failed THEN 'weak' ELSE 'learning' END END AS skill_status,
+                      CASE WHEN coalesce(rec.days,u.practice_success_days)=2 THEN 'mastered'
+                           WHEN coalesce(rec.failed,g.failed) THEN 'weak' ELSE 'learning' END END AS skill_status,
                    a.accepted_at,
                    CASE WHEN a.grading_version=$4 AND a.normalized_answer='uncertain' THEN NULL
+                        WHEN e.answer_id IS NOT NULL THEN CASE WHEN e.graded THEN a.is_correct END
                         WHEN a.grading_version=$5 AND COALESCE(q.translation_progress #>> '{first,assessment,meaning}', '') NOT IN ('correct','needs_work') THEN NULL
                         ELSE a.is_correct END AS correct
             FROM learning_tasks t JOIN learning_runs r ON r.task_id=t.id
@@ -234,7 +278,13 @@ async fn answer_counts(
             LEFT JOIN learning_cycle_units u ON u.id=q.cycle_unit_id
             LEFT JOIN learning_skill_goals g ON g.unit_id=u.id
             JOIN learning_answers a ON a.question_id=q.id
+            LEFT JOIN learning_skill_evidence e ON e.answer_id=a.id
+            LEFT JOIN LATERAL unnest(g.recognition_keys) WITH ORDINALITY k(goal,ordinal)
+              ON $8 AND g.skill='multi_select'
+            LEFT JOIN unnest($9::text[]) visible(goal) ON visible.goal=split_part(k.goal,':list:',1)
+            LEFT JOIN learning_skill_recognition rec ON rec.cycle_id=u.cycle_id AND rec.goal_key=k.goal
             WHERE t.user_id=$1 AND q.source_wordlist_id=$2
+              AND (k.goal IS NULL OR visible.goal IS NOT NULL)
               AND q.source_public_generation IS NOT DISTINCT FROM $3
               AND (q.custom_item_id IS NULL OR EXISTS (
                   SELECT 1 FROM wordlist_items i
@@ -243,18 +293,18 @@ async fn answer_counts(
                     AND i.custom_word=q.answer_snapshot->'custom_word'
               ))
               AND NOT (a.grading_version=$4 AND a.normalized_answer='skipped')
-              AND NOT (a.grading_version=$5 AND a.submitted_answer='')
+              AND NOT (e.answer_id IS NULL AND a.grading_version=$5 AND a.submitted_answer='')
             UNION ALL
             SELECT s.membership,CASE WHEN a.question_type='follow_along' THEN NULL ELSE a.unit_key END,
                    CASE a.question_type WHEN 'choice' THEN $7 WHEN 'multi_select' THEN $6
-                        WHEN 'follow_along' THEN $4 WHEN 'translation' THEN $5 ELSE 'spelling_exact_v1' END,NULL::text,NULL::timestamptz,a.correct
+                        WHEN 'follow_along' THEN $4 WHEN 'translation' THEN $5 ELSE 'spelling_exact_v1' END,false,NULL::text,NULL::timestamptz,a.correct
             FROM class_progress_sources s JOIN class_answers a ON a.id=s.answer_id
             JOIN class_works w ON w.id=a.work_id
             WHERE w.student_id=$1 AND s.wordlist_id=$2 AND s.public_generation IS NOT DISTINCT FROM $3 AND a.graded
               AND (s.custom_word IS NULL OR EXISTS (SELECT FROM wordlist_items i WHERE i.wordlist_id=$2
                 AND i.learning_membership_id=s.membership AND i.custom_word=s.custom_word))
             UNION ALL
-            SELECT q.membership_id, NULL, $4,NULL::text,NULL::timestamptz,
+            SELECT q.membership_id, NULL, $4,false,NULL::text,NULL::timestamptz,
                    CASE WHEN q.disposition='confirmed' THEN true END
             FROM follow_along_runs r JOIN follow_along_questions q ON q.run_id=r.id
             JOIN private_practice.dictionary_publications p ON p.entry_id=q.entry_id
@@ -263,6 +313,8 @@ async fn answer_counts(
               AND q.disposition IN ('confirmed','uncertain')
         )
         SELECT membership,unit_key,grading_version,count(*) AS answered,
+               count(*) FILTER(WHERE shared) AS shared_attempts,
+               count(*) FILTER(WHERE shared AND correct) AS shared_correct,
                (array_agg(skill_status ORDER BY accepted_at DESC) FILTER(WHERE skill_status IS NOT NULL))[1] AS skill_status,
                count(correct) AS graded,count(*) FILTER (WHERE correct) AS correct
         FROM attempts GROUP BY membership,unit_key,grading_version ORDER BY grading_version"#
@@ -274,6 +326,8 @@ async fn answer_counts(
     .bind(translation::GRADING)
     .bind(mastery::SET_GRADING)
     .bind(crate::question_bank::learning::GRADING)
+    .bind(text)
+    .bind(visible)
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::internal)
