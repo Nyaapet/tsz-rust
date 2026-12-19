@@ -1,5 +1,3 @@
-INSERT INTO learning_dictation_materials
-    (publication_id,sense_id,sentence_id,accent,min_level,sentence,answer,asset_id)
 SELECT i.publication_id,m.sense_id,m.sentence_id,m.accent,m.min_level,m.sentence,m.answer,i.asset_id
 FROM dictation_batch_items i
 JOIN dictation_batches b ON b.id=i.batch_id
@@ -12,7 +10,7 @@ JOIN lexicon_next.publication_audio_references r ON r.publication_id=p.id
 JOIN lexicon.audio_assets a ON a.id=r.asset_id AND a.reclamation_started_at IS NULL
 JOIN lexicon.audio_generations g ON g.asset_id=a.id AND g.state='ready'
     AND g.created_by_admin_id=b.actor_id AND g.request_id=i.id AND g.test_run_id IS NULL
-WHERE i.batch_id=$1 AND i.accepted AND i.sha256 IS NOT NULL
+WHERE i.batch_id=$1 AND ($2::uuid IS NULL OR i.entry_id=$2) AND i.accepted AND i.sha256 IS NOT NULL
   AND g.resolved_content->>'text'=m.sentence AND position(lower(m.answer) in lower(m.sentence))>0
   AND EXISTS (
     SELECT FROM jsonb_array_elements(p.snapshot#>'{draft,senses}') s
@@ -29,4 +27,3 @@ WHERE i.batch_id=$1 AND i.accepted AND i.sha256 IS NOT NULL
       AND w.accent=CASE m.accent WHEN 'uk' THEN 'gb' ELSE 'us' END
       AND v#>>'{content,text}'=m.sentence AND v->>'id'=i.pin->>'variant_id'
   )
-ON CONFLICT DO NOTHING

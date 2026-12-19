@@ -372,6 +372,7 @@ pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> a
         avatar_public_base_url: config.avatar_public_base_url,
         speech_provider: services.speech,
         follow_along_speech: services.follow_along,
+        dictation_auto_review_batch: config.dictation_auto_review_batch,
         smart_lexicon_v3_flags: config.smart_lexicon_v3_flags,
         notification_hub: Default::default(),
         lexicon_probe: Default::default(),

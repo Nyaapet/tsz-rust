@@ -51,6 +51,7 @@ pub struct AppState {
     pub avatar_public_base_url: Option<String>,
     pub speech_provider: Option<Arc<dyn SpeechProvider>>,
     pub follow_along_speech: Option<Arc<crate::speech::follow_along::FollowAlongSpeech>>,
+    pub dictation_auto_review_batch: Option<Uuid>,
     pub smart_lexicon_v3_flags: SmartLexiconV3Flags,
 }
 
@@ -142,6 +143,7 @@ impl AppState {
             avatar_public_base_url: None,
             speech_provider: None,
             follow_along_speech: None,
+            dictation_auto_review_batch: None,
             smart_lexicon_v3_flags: SmartLexiconV3Flags::all_disabled(),
             notification_hub: Default::default(),
             lexicon_probe: Default::default(),

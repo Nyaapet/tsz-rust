@@ -109,6 +109,9 @@ pub struct Config {
     /// 部署候选在 loopback 上验收时关闭所有后台 worker，避免隔离窗口内产生业务写入。
     #[serde(default)]
     pub deployment_smoke_only: bool,
+    /// Opt in exactly one existing batch on the test-resources deployment.
+    #[serde(default)]
+    pub dictation_auto_review_batch: Option<uuid::Uuid>,
     /// 邀请奖励默认关闭；金额缺省时不发放。
     #[serde(default)]
     pub invitation_reward_enabled: bool,
@@ -280,6 +283,13 @@ impl Config {
         cfg.object_storage = object_storage;
         cfg.test_resources = test_resources;
         cfg.azure_speech = azure_speech;
+        if cfg.dictation_auto_review_batch.is_some_and(|id| {
+            id.is_nil() || cfg.test_resources.is_none() || cfg.azure_speech.is_none()
+        }) {
+            return Err(envy::Error::Custom(
+                "DICTATION_AUTO_REVIEW_BATCH requires test resources, Azure speech and a non-nil batch UUID".into(),
+            ));
+        }
         cfg.validate_avatar_config()?;
         if cfg
             .invitation_reward_amount
@@ -458,6 +468,17 @@ mod tests {
                 .unwrap()
                 .lexicon_next_sentence_publication_required
         );
+    }
+
+    #[test]
+    fn dictation_auto_review_is_disabled_without_test_resources() {
+        let mut input = valid_baseline();
+        assert_eq!(parse(&input).unwrap().dictation_auto_review_batch, None);
+        input.push((
+            "DICTATION_AUTO_REVIEW_BATCH",
+            "01a28e39-10ae-709b-b73f-a499e3403ac6",
+        ));
+        assert!(parse(&input).is_err());
     }
 
     #[test]

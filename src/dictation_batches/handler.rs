@@ -29,7 +29,7 @@ async fn batches(state: &AppState, actor: Uuid, id: Option<Uuid>) -> Result<Vec<
         .await
         .map_err(AppError::internal)?;
     let mut rows: Vec<DictationBatch> = sqlx::query_as(
-        "SELECT b.*,s.*,CASE WHEN b.state='completed' THEN s.total ELSE 0 END AS imported
+        "SELECT b.*,s.*
          FROM (
              SELECT * FROM dictation_batches
              WHERE actor_id=$1 AND ($2::uuid IS NULL OR id=$2)
@@ -38,7 +38,16 @@ async fn batches(state: &AppState, actor: Uuid, id: Option<Uuid>) -> Result<Vec<
              SELECT count(*) total, count(DISTINCT entry_id) entry_count,
                     count(DISTINCT candidate->>'sentence_id') sentence_count,
                     count(sha256) generated, count(*) FILTER(WHERE accepted) accepted,
-                    count(DISTINCT publication_id) published
+                    count(DISTINCT publication_id) published,
+                    count(*) FILTER (WHERE EXISTS (
+                        SELECT FROM learning_dictation_materials m
+                        JOIN learning_source.next_entries n ON n.current_publication_id=m.publication_id
+                        WHERE m.publication_id=dictation_batch_items.publication_id
+                          AND n.id=dictation_batch_items.entry_id AND m.asset_id=dictation_batch_items.asset_id
+                          AND m.sense_id=(candidate->>'sense_id')::uuid
+                          AND m.sentence_id=(candidate->>'sentence_id')::uuid
+                          AND m.accent=candidate->>'accent' AND m.enabled
+                    )) imported
              FROM dictation_batch_items WHERE batch_id=b.id
          ) s
          ORDER BY b.created_at DESC",
