@@ -224,7 +224,7 @@ pub(crate) fn valid(prompt: &LearningPrompt, answer: &AnswerSnapshot) -> bool {
         && mask(text, target).as_deref() == Some(prompt.definition.as_str())
 }
 
-pub(super) async fn candidates(
+pub(crate) async fn candidates(
     tx: &mut Tx<'_>,
     sources: &[LearningSource],
     ctx: &LearningContext,

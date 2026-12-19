@@ -53,6 +53,8 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/v1/me/class-tasks/{run_id}/questions/{question_id}/follow-along/audio", get(class_audio))
         .route("/api/v1/me/class-tasks/{run_id}/questions/{question_id}/follow-along/attempts/{attempt_id}",
             put(class_assess).layer(DefaultBodyLimit::max(MAX_WAV_BYTES)).delete(class_cancel))
+        .route("/api/v1/me/class-tasks/{work_id}/remedies/{remedy_id}/follow-along/audio",get(class_remedy_audio))
+        .route("/api/v1/me/class-tasks/{work_id}/remedies/{remedy_id}/follow-along/attempts/{attempt_id}",put(class_remedy_assess).layer(DefaultBodyLimit::max(MAX_WAV_BYTES)).delete(class_remedy_cancel))
         .route("/api/v1/me/follow-along-runs/{run_id}/finish", post(finish))
 }
 
@@ -318,13 +320,31 @@ pub(crate) async fn task_cancel(
 pub(crate) async fn class_audio(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     ApiPath((run, question)): ApiPath<(Uuid, Uuid)>,
 ) -> Result<(HeaderMap, Json<FollowAlongAudio>), AppError> {
-    let (tx, _, key) =
-        crate::teacher_classes::practice::speech_attempt_context(&state, &auth, run, question)
-            .await?;
+    class_clip(&state, &auth, run, question, &headers, false).await
+}
+
+async fn class_clip(
+    state: &AppState,
+    auth: &AuthUser,
+    run: Uuid,
+    question: Uuid,
+    headers: &HeaderMap,
+    remedy: bool,
+) -> Result<(HeaderMap, Json<FollowAlongAudio>), AppError> {
+    let (tx, _, key) = crate::teacher_classes::practice::speech_attempt_context(
+        state,
+        auth,
+        run,
+        question,
+        crate::teacher_classes::handler::assignment_v2(headers),
+        remedy,
+    )
+    .await?;
     tx.commit().await.map_err(AppError::internal)?;
-    let (url, expires_at) = crate::learning_tasks::audio::sign(&state, &key).await?;
+    let (url, expires_at) = crate::learning_tasks::audio::sign(state, &key).await?;
     Ok(private(FollowAlongAudio { url, expires_at }))
 }
 
@@ -350,6 +370,8 @@ pub(crate) async fn class_assess(
                 attempt,
             },
             wav,
+            crate::teacher_classes::handler::assignment_v2(&headers),
+            false,
         )
         .await?,
     ))
@@ -361,6 +383,7 @@ pub(crate) async fn class_assess(
 pub(crate) async fn class_cancel(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     ApiPath((run, question, attempt)): ApiPath<(Uuid, Uuid, Uuid)>,
 ) -> Result<StatusCode, AppError> {
     service::cancel_class(
@@ -371,6 +394,73 @@ pub(crate) async fn class_cancel(
             question,
             attempt,
         },
+        crate::teacher_classes::handler::assignment_v2(&headers),
+        false,
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(get, path="/api/v1/me/class-tasks/{work_id}/remedies/{remedy_id}/follow-along/audio", tag="teacher-classes",
+    params(("work_id"=Uuid, Path), ("remedy_id"=Uuid, Path)), security(("bearer_auth"=[])),
+    responses((status=200, body=FollowAlongAudio), (status=401), (status=403), (status=404), (status=409), (status=503)))]
+pub(crate) async fn class_remedy_audio(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    ApiPath((run, question)): ApiPath<(Uuid, Uuid)>,
+) -> Result<(HeaderMap, Json<FollowAlongAudio>), AppError> {
+    class_clip(&state, &auth, run, question, &headers, true).await
+}
+
+#[utoipa::path(put, path="/api/v1/me/class-tasks/{work_id}/remedies/{remedy_id}/follow-along/attempts/{attempt_id}", tag="teacher-classes",
+    params(("work_id"=Uuid, Path), ("remedy_id"=Uuid, Path), ("attempt_id"=Uuid, Path)), security(("bearer_auth"=[])),
+    request_body(content=inline(FollowAlongWav), content_type="audio/wav", description="最多六秒的 16 kHz 单声道 PCM WAV"),
+    responses((status=200, body=FollowAlongAssessment), (status=400), (status=401), (status=403), (status=404), (status=409), (status=413), (status=429), (status=503)))]
+pub(crate) async fn class_remedy_assess(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiPath((run, question, attempt)): ApiPath<(Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<(HeaderMap, Json<FollowAlongAssessment>), AppError> {
+    let FollowAlongWav(wav) = FollowAlongWav::parse(&headers, body)?;
+    Ok(private(
+        service::assess_class(
+            state,
+            auth,
+            service::AttemptPath {
+                run,
+                question,
+                attempt,
+            },
+            wav,
+            crate::teacher_classes::handler::assignment_v2(&headers),
+            true,
+        )
+        .await?,
+    ))
+}
+
+#[utoipa::path(delete, path="/api/v1/me/class-tasks/{work_id}/remedies/{remedy_id}/follow-along/attempts/{attempt_id}", tag="teacher-classes",
+    params(("work_id"=Uuid, Path), ("remedy_id"=Uuid, Path), ("attempt_id"=Uuid, Path)), security(("bearer_auth"=[])),
+    responses((status=204), (status=401), (status=403), (status=404), (status=409)))]
+pub(crate) async fn class_remedy_cancel(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    ApiPath((run, question, attempt)): ApiPath<(Uuid, Uuid, Uuid)>,
+) -> Result<StatusCode, AppError> {
+    service::cancel_class(
+        &state,
+        &auth,
+        service::AttemptPath {
+            run,
+            question,
+            attempt,
+        },
+        crate::teacher_classes::handler::assignment_v2(&headers),
+        true,
     )
     .await?;
     Ok(StatusCode::NO_CONTENT)

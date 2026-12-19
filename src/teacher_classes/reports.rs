@@ -1,10 +1,12 @@
 //! All teacher projections start from a class membership episode and a task recipient.
 //! They deliberately do not read the student's personal learning totals.
+mod assignment;
 use super::{common::*, model::*, sources};
 use crate::{
     error::{AppError, ErrorCode},
     state::AppState,
 };
+pub(super) use assignment::end;
 use chrono::{DateTime, NaiveDate, Utc};
 use sqlx::FromRow;
 use uuid::Uuid;
@@ -12,6 +14,9 @@ use uuid::Uuid;
 #[derive(FromRow)]
 struct Row {
     id: Uuid,
+    work_id: Option<Uuid>,
+    #[sqlx(skip)]
+    report: Option<MemberAssignmentReport>,
     class_id: Uuid,
     student_name: String,
     avatar_url: String,
@@ -27,6 +32,7 @@ struct Row {
 impl Row {
     fn member(self) -> ClassMember {
         ClassMember {
+            report: self.report,
             id: self.id,
             class_id: self.class_id,
             student_name: self.student_name,
@@ -45,7 +51,7 @@ impl Row {
     }
 }
 const FIELDS: &str =
-    "m.id,m.class_id,u.display_name student_name,COALESCE(u.avatar_url,'') avatar_url,m.joined_at,
+    "m.id,r.work_id,m.class_id,u.display_name student_name,COALESCE(u.avatar_url,'') avatar_url,m.joined_at,
     s.cefr_level,s.english_variant,COALESCE(v.total,0) total,COALESCE(v.answered,0) answered,
     COALESCE(v.correct,0) correct,COALESCE(v.graded,0) graded,COALESCE(v.today_answered,0) today_answered";
 pub(super) async fn members(
@@ -98,8 +104,13 @@ pub(super) struct Task {
     pub name: String,
     pub kind: String,
     pub question_type: String,
-    pub question_types:
-        Option<sqlx::types::Json<Vec<crate::learning_tasks::plans::dto::PracticeQuestionType>>>,
+    pub question_types: Option<sqlx::types::Json<Vec<ClassQuestionType>>>,
+    pub assignment_version: i16,
+    pub target_type: String,
+    pub assigned_count: Option<i64>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub end_revision: i64,
+    pub minimum_counts: sqlx::types::Json<std::collections::BTreeMap<String, i64>>,
     pub daily_count: Option<i32>,
     pub start_date: Option<NaiveDate>,
     pub end_date: Option<NaiveDate>,
@@ -112,6 +123,17 @@ impl Task {
     }
     pub fn expired(&self, day: NaiveDate) -> bool {
         self.end_date.is_some_and(|d| d < day)
+    }
+    pub fn shortfall(&self, day: NaiveDate, total: i64, answered: i64, today_answered: i64) -> i64 {
+        let (Some(cap), Some(end)) = (self.daily_count, self.end_date) else {
+            return 0;
+        };
+        if self.ended_at.is_some() || day > end {
+            return 0;
+        }
+        let first = self.start_date.map_or(day, |d| d.max(day));
+        let remaining = (end - first).num_days() + 1;
+        (total - answered - (remaining * i64::from(cap) - today_answered).max(0)).max(0)
     }
     pub fn quota(&self, total: i64, answered: i64, today: i64) -> i64 {
         self.daily_count
@@ -178,6 +200,10 @@ fn metrics(
         "ready"
     };
     ClassTask {
+        assignment_version: (task.assignment_version == 2).then_some(2),
+        target_type: (task.assignment_version == 2).then_some(task.target_type),
+        minimum_counts: (task.assignment_version == 2).then_some(task.minimum_counts.0),
+        report: None,
         id: task.id,
         name: task.name,
         kind: task.kind,
@@ -238,7 +264,29 @@ async fn summary_for_day(
     if class.is_some_and(|c| !classes.iter().any(|t| t.id == c)) {
         return Err(missing());
     }
-    let rows = task_rows(tx, id, class).await?;
+    let mut rows = task_rows(tx, id, class).await?;
+    let exclusions: std::collections::BTreeMap<String, i64> = if task.kind == "fixed" {
+        Default::default()
+    } else {
+        sqlx::query_as::<_, (String, i64)>(
+            "SELECT reason,count(DISTINCT student_id) FROM class_task_exclusions
+            WHERE task_id=$1 AND ($2::uuid IS NULL OR class_id=$2) GROUP BY reason",
+        )
+        .bind(id)
+        .bind(class)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::internal)?
+        .into_iter()
+        .collect()
+    };
+    let excluded = exclusions.values().sum::<i64>();
+    let details = if task.assignment_version == 2 {
+        assignment::members(tx, &task, day, &mut rows).await?;
+        Some(assignment::aggregate(tx, &task, day, class, &rows, exclusions).await?)
+    } else {
+        None
+    };
     let scope = class.unwrap_or(id);
     let saved = sqlx::query_scalar::<_, sqlx::types::Json<ClassTask>>(
         "SELECT CASE WHEN (created_at AT TIME ZONE 'Asia/Shanghai'-interval '4 hours')::date = $4
@@ -251,7 +299,7 @@ async fn summary_for_day(
     .fetch_optional(&mut **tx)
     .await
     .map_err(AppError::internal)?;
-    let report = if let Some(saved) = saved {
+    let mut report = if let Some(saved) = saved {
         saved.0
     } else {
         let (items,lists,blocked):(i64,i64,bool)=sqlx::query_as("SELECT
@@ -260,24 +308,43 @@ async fn summary_for_day(
           count(*),COALESCE(bool_or(NOT available),false) OR EXISTS(SELECT FROM class_goals g WHERE g.task_id=$1 AND g.entry_id IS NOT NULL
             AND NOT EXISTS (SELECT FROM learning_source.current_publications p WHERE p.entry_id=g.entry_id AND p.teaching_eligible AND p.wordlist_archive_generation=g.archive_generation))
           FROM class_source_access WHERE task_id=$1").bind(id).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
-        metrics(task, day, &rows, classes, items, lists, blocked)
+        let mut result = metrics(task, day, &rows, classes, items, lists, blocked);
+        result.excluded += excluded;
+        result
     };
+    if let Some(details) = details {
+        assignment::project(&mut report, details, &rows);
+    }
     Ok((report, rows.into_iter().map(Row::member).collect()))
 }
 async fn freeze(tx: &mut Tx<'_>, id: Uuid, class: Option<Uuid>, force: bool) -> Result<()> {
     let report = summary(tx, id, class).await?.0;
-    if force || matches!(report.status.as_str(), "completed" | "expired") {
-        sqlx::query(
-            "INSERT INTO class_task_reports(task_id,scope_id,revision,summary)
-            SELECT id,$2,revision,$3 FROM class_tasks WHERE id=$1 ON CONFLICT DO NOTHING",
+    if force
+        || matches!(
+            report.status.as_str(),
+            "completed" | "expired" | "partial" | "ended"
         )
-        .bind(id)
-        .bind(class.unwrap_or(id))
-        .bind(sqlx::types::Json(report))
-        .execute(&mut **tx)
-        .await
-        .map_err(AppError::internal)?;
+    {
+        save_report(tx, id, class, &report).await?;
     }
+    Ok(())
+}
+async fn save_report(
+    tx: &mut Tx<'_>,
+    id: Uuid,
+    class: Option<Uuid>,
+    report: &ClassTask,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO class_task_reports(task_id,scope_id,revision,summary)
+            SELECT id,$2,revision,$3 FROM class_tasks WHERE id=$1 ON CONFLICT DO NOTHING",
+    )
+    .bind(id)
+    .bind(class.unwrap_or(id))
+    .bind(sqlx::types::Json(report))
+    .execute(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
     Ok(())
 }
 pub(super) async fn archive_fixed(tx: &mut Tx<'_>, id: Uuid) -> Result<()> {
@@ -313,6 +380,8 @@ pub(super) async fn before_membership_change(
     .await
     .map_err(AppError::internal)?;
     for id in assignments {
+        sqlx::query("UPDATE class_tasks SET end_revision=end_revision+1 WHERE id=$1 AND assignment_version=2 AND ended_at IS NULL")
+            .bind(id).execute(&mut **tx).await.map_err(AppError::internal)?;
         freeze(tx, id, Some(class), false).await?;
         freeze(tx, id, None, false).await?;
     }
@@ -325,13 +394,30 @@ pub(super) async fn finish(tx: &mut Tx<'_>, task: Uuid, work: Uuid) -> Result<()
             .fetch_all(&mut **tx)
             .await
             .map_err(AppError::internal)?;
+    // A review accepted before closure may finish later. Only refresh the
+    // scopes to which that accepted answer belongs.
+    sqlx::query(
+        "DELETE FROM class_task_reports r USING class_tasks t WHERE r.task_id=$1
+        AND t.id=r.task_id AND t.ended_at IS NOT NULL AND r.revision=t.revision
+        AND (r.scope_id=$1 OR r.scope_id=ANY($2))",
+    )
+    .bind(task)
+    .bind(&classes)
+    .execute(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
     for class in classes {
         freeze(tx, task, Some(class), false).await?
     }
     freeze(tx, task, None, false).await
 }
 
-pub(super) async fn tasks(state: &AppState, owner: Uuid, query: TaskQuery) -> Result<ClassTasks> {
+pub(super) async fn tasks(
+    state: &AppState,
+    owner: Uuid,
+    query: TaskQuery,
+    v2: bool,
+) -> Result<ClassTasks> {
     let mut tx = if query.history.is_some() {
         let mut tx = task_list_snapshot(&state.pool).await?;
         // This request only reads; row locks in a repeatable-read transaction
@@ -370,19 +456,21 @@ pub(super) async fn tasks(state: &AppState, owner: Uuid, query: TaskQuery) -> Re
     let (q, limit, offset) = search.params()?;
     let day = today(&mut tx).await?;
     let ids:Vec<Uuid>=sqlx::query_scalar("SELECT t.id FROM class_tasks t
-        WHERE t.teacher_id=$1 AND strpos(lower(t.name),lower($2))>0
+        WHERE t.teacher_id=$1 AND ($6 OR t.assignment_version=1) AND strpos(lower(t.name),lower($2))>0
          AND ($3::uuid IS NULL OR EXISTS(SELECT FROM class_targets x WHERE x.task_id=t.id AND x.class_id=$3))
          AND EXISTS(SELECT FROM class_sources s WHERE s.task_id=t.id)
-         AND ($5::boolean IS NULL OR $5=COALESCE(
-             (SELECT (h.summary->>'status') IN ('completed','expired') FROM class_task_reports h
+         AND ($5::boolean IS NULL OR $5=(t.ended_at IS NOT NULL OR COALESCE(
+             (SELECT (h.summary->>'status') IN ('completed','expired','partial','ended') FROM class_task_reports h
                 WHERE h.task_id=t.id AND h.scope_id=COALESCE($3,t.id) AND h.revision=t.revision),
-             (SELECT count(*)>0 AND (COALESCE(t.end_date<$4,false) OR bool_and(v.answered=v.total))
+             (SELECT CASE WHEN count(*)=0 THEN t.assignment_version=2
+                   ELSE COALESCE(t.end_date<$4,false) OR bool_and(v.answered=v.total OR
+                       (t.assignment_version=2 AND EXISTS(SELECT FROM class_partial_works p WHERE p.work_id=v.work_id))) END
                 FROM class_recipients r JOIN class_members m ON m.id=r.member_id AND m.status='approved'
                 JOIN class_coverage v ON v.work_id=r.work_id
-                WHERE r.task_id=t.id AND ($3 IS NULL OR r.class_id=$3) AND v.total>0)))
+                WHERE r.task_id=t.id AND ($3 IS NULL OR r.class_id=$3) AND v.total>0))))
         ORDER BY t.kind='fixed' DESC, (COALESCE(t.end_date<$4,false) OR EXISTS(SELECT FROM class_task_reports h WHERE h.task_id=t.id
             AND h.scope_id=COALESCE($3,t.id) AND h.revision=t.revision)) ASC NULLS FIRST,t.created_at DESC,t.id DESC")
-        .bind(owner).bind(q).bind(query.class_id).bind(day).bind(query.history).fetch_all(&mut *tx).await.map_err(AppError::internal)?;
+        .bind(owner).bind(q).bind(query.class_id).bind(day).bind(query.history).bind(v2).fetch_all(&mut *tx).await.map_err(AppError::internal)?;
     let total = ids.len() as i64;
     let mut items = Vec::new();
     for id in ids.into_iter().skip(offset as usize).take(limit as usize) {
@@ -395,15 +483,21 @@ pub(super) async fn task(
     owner: Uuid,
     id: Uuid,
     q: ClassFilter,
+    v2: bool,
 ) -> Result<ClassTaskDetail> {
     let mut tx = teacher(state, owner).await?;
-    sqlx::query("SELECT id FROM class_tasks WHERE id=$1 AND teacher_id=$2 FOR SHARE")
-        .bind(id)
-        .bind(owner)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(AppError::internal)?
-        .ok_or_else(missing)?;
+    let version: i16 = sqlx::query_scalar(
+        "SELECT assignment_version FROM class_tasks WHERE id=$1 AND teacher_id=$2 FOR SHARE",
+    )
+    .bind(id)
+    .bind(owner)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(AppError::internal)?
+    .ok_or_else(missing)?;
+    if version == 2 && !v2 {
+        return Err(upgrade());
+    }
     let (task, members) = summary(&mut tx, id, q.class_id).await?;
     let sources = sources::read(&mut tx, id).await?;
     Ok(ClassTaskDetail {
@@ -443,10 +537,11 @@ async fn units(
              SELECT COALESCE((array_agg(COALESCE(exercise#>>'{answer,translation,target_word}',exercise#>>'{answer,follow_along,snapshot,word}',exercise#>>'{answer,answers,0}') ORDER BY recipient IS NULL,profile))[1],'') AS word,
                COALESCE((array_agg(exercise#>>'{prompt,definition}' ORDER BY recipient IS NULL,profile))[1],'') AS definition,
                CASE
+                 WHEN bool_or(COALESCE(question_type='dictation',exercise->'answer' ? 'dictation')) THEN 'dictation'
                  WHEN bool_or(COALESCE(question_type='translation',exercise->'answer' ? 'translation')) THEN 'translation'
                  WHEN bool_or(COALESCE(question_type='follow_along',exercise->'answer' ? 'follow_along')) THEN 'follow_along'
                  WHEN bool_or(COALESCE(question_type='multi_select',exercise->'answer' ? 'multi_select')) THEN 'multi_select'
-                 WHEN bool_or(COALESCE(question_type='choice',exercise->'answer' ? 'choice')) THEN 'choice'
+                 WHEN bool_or(COALESCE(question_type IN ('choice','single_choice'),exercise->'answer' ? 'choice' OR jsonb_array_length(exercise#>'{answer,custom_options}')>0)) THEN 'choice'
                  ELSE 'spelling' END AS question_type,
                count(correct) AS answered,count(*) FILTER(WHERE correct) AS correct,
                count(*) FILTER(WHERE graded) AS graded,count(recipient) AS total
@@ -480,25 +575,33 @@ pub(super) async fn study(
     id: Uuid,
     member: Uuid,
     q: StudyQuery,
+    v2: bool,
 ) -> Result<ClassStudy> {
     let mut tx = teacher(state, owner).await?;
     owned(&mut tx, owner, id, false).await?;
     let task = q.task_id.unwrap_or(id);
-    let row=sqlx::query_as::<_,Row>(sqlx::AssertSqlSafe(format!("SELECT {FIELDS} FROM class_members m JOIN users u ON u.id=m.student_id
+    let mut row=sqlx::query_as::<_,Row>(sqlx::AssertSqlSafe(format!("SELECT {FIELDS} FROM class_members m JOIN users u ON u.id=m.student_id
        LEFT JOIN student_profiles s ON s.user_id=m.student_id LEFT JOIN class_recipients r ON r.member_id=m.id AND r.task_id=$3
        LEFT JOIN class_coverage v ON v.work_id=r.work_id WHERE m.class_id=$1 AND m.id=$2 AND m.status='approved'
        AND ($1=$3 OR r.work_id IS NOT NULL)")))
        .bind(id).bind(member).bind(task).fetch_optional(&mut *tx).await.map_err(AppError::internal)?.ok_or_else(missing)?;
-    let work: Option<Uuid> = sqlx::query_scalar(
-        "SELECT work_id FROM class_recipients WHERE task_id=$1 AND member_id=$2",
-    )
-    .bind(task)
-    .bind(member)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(AppError::internal)?;
     let mut wordlists = Vec::new();
-    if let Some(work) = work {
+    if let Some(work) = row.work_id {
+        let assignment: Task =
+            sqlx::query_as("SELECT * FROM class_tasks WHERE id=$1 AND teacher_id=$2 FOR SHARE")
+                .bind(task)
+                .bind(owner)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(AppError::internal)?
+                .ok_or_else(missing)?;
+        if assignment.assignment_version == 2 {
+            if !v2 {
+                return Err(upgrade());
+            }
+            let day = today(&mut tx).await?;
+            assignment::members(&mut tx, &assignment, day, std::slice::from_mut(&mut row)).await?;
+        }
         for s in sources::read(&mut tx, task).await? {
             wordlists.push(units(&mut tx, task, Some(work), s).await?)
         }
@@ -560,9 +663,17 @@ mod tests {
                 end_date,
                 revision: 1,
                 scope_revision: 1,
+                assignment_version: 1,
+                assigned_count: None,
+                end_revision: 1,
+                target_type: "classes".into(),
+                minimum_counts: sqlx::types::Json(Default::default()),
+                ended_at: None,
             };
             let row = Row {
                 id: Uuid::nil(),
+                work_id: None,
+                report: None,
                 class_id: Uuid::nil(),
                 student_name: String::new(),
                 avatar_url: String::new(),

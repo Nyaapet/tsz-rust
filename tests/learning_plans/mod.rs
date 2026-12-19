@@ -938,7 +938,7 @@ async fn zero_answer_restart_can_start_today_and_cannot_reset_used_quota(pool: P
     assert!(preview.1["earliest_day"].as_str().unwrap() > p["business_day"].as_str().unwrap());
 }
 
-async fn controlled_clock(pool: &PgPool) -> PgPool {
+pub(crate) async fn controlled_clock(pool: &PgPool) -> PgPool {
     sqlx::raw_sql("CREATE SCHEMA plan_clock; CREATE TABLE plan_clock.instant(at timestamptz NOT NULL); INSERT INTO plan_clock.instant VALUES('2026-10-17T06:00:00Z'); CREATE FUNCTION plan_clock.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE AS 'SELECT at FROM plan_clock.instant';").execute(pool).await.unwrap();
     sqlx::postgres::PgPoolOptions::new()
         .max_connections(6)

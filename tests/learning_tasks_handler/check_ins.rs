@@ -230,8 +230,16 @@ async fn check_in_entry_loss_exempts_remaining_questions(pool: PgPool) {
 #[sqlx::test]
 async fn check_in_existing_daily_task_starts_on_launch_without_opening_it(pool: PgPool) {
     let (state, auth, list) = setup(&pool).await;
-    sqlx::raw_sql(include_str!(
-        "../../migrations/20261218100000_student_check_ins.down.sql"
+    sqlx::raw_sql(concat!(
+        include_str!("../../migrations/20261220110004_class_dictation_check_ins.down.sql"),
+        "\n",
+        include_str!("../../migrations/20261220110003_class_skill_practice.down.sql"),
+        "\n",
+        include_str!("../../migrations/20261220110002_assignment_reports.down.sql"),
+        "\n",
+        include_str!("../../migrations/20261220110001_class_assignments.down.sql"),
+        "\n",
+        include_str!("../../migrations/20261218100000_student_check_ins.down.sql"),
     ))
     .execute(&pool)
     .await
@@ -239,8 +247,16 @@ async fn check_in_existing_daily_task_starts_on_launch_without_opening_it(pool: 
     sqlx::query("INSERT INTO learning_tasks(id,user_id,name,task_type,wordlist_ids,daily_question_count,create_key,create_hash,created_at)
          VALUES(gen_random_uuid(),$1,'已安排的旧任务','daily',ARRAY[$2::uuid],2,gen_random_uuid(),'hash',now()-interval '3 days')")
         .bind(auth.subject).bind(list).execute(&pool).await.unwrap();
-    sqlx::raw_sql(include_str!(
-        "../../migrations/20261218100000_student_check_ins.up.sql"
+    sqlx::raw_sql(concat!(
+        include_str!("../../migrations/20261218100000_student_check_ins.up.sql"),
+        "\n",
+        include_str!("../../migrations/20261220110001_class_assignments.up.sql"),
+        "\n",
+        include_str!("../../migrations/20261220110002_assignment_reports.up.sql"),
+        "\n",
+        include_str!("../../migrations/20261220110003_class_skill_practice.up.sql"),
+        "\n",
+        include_str!("../../migrations/20261220110004_class_dictation_check_ins.up.sql"),
     ))
     .execute(&pool)
     .await

@@ -123,6 +123,9 @@ pub struct ClassProgress {
 #[derive(Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClassMember {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub report: Option<MemberAssignmentReport>,
     pub class_id: Uuid,
     pub id: Uuid,
     pub student_name: String,
@@ -195,13 +198,25 @@ pub struct ClassTarget {
 #[derive(Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClassTask {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub assignment_version: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub target_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub minimum_counts: Option<std::collections::BTreeMap<String, i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub report: Option<AssignmentReport>,
     pub id: Uuid,
     pub name: String,
     pub kind: String,
     pub question_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
-    pub question_types: Option<Vec<PracticeQuestionType>>,
+    pub question_types: Option<Vec<ClassQuestionType>>,
     pub classes: Vec<ClassTarget>,
     pub item_count: i64,
     #[schema(required = true)]
@@ -299,6 +314,28 @@ pub struct ClassSources {
 #[derive(Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClassWork {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub assignment_version: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub batch_answered: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub batch_total: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub can_remedy: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub remedy_days_left: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub invalid_count: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub shortfall: Option<i64>,
+
     pub added: i64,
     pub removed: i64,
     pub revision: i64,
@@ -319,13 +356,17 @@ pub struct ClassWork {
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClassExercise {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub can_skip: Option<bool>,
+
     pub id: Uuid,
     pub definition: String,
     pub part_of_speech: String,
     pub options: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
-    pub question_type: Option<PracticeQuestionType>,
+    pub question_type: Option<ClassQuestionType>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub meaning_choice: Option<crate::learning_tasks::dto::LearningMeaningChoice>,
@@ -343,6 +384,10 @@ pub struct ClassExercise {
 #[derive(Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClassAnswer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub skipped: Option<bool>,
+
     pub correct: bool,
     pub answer: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -361,6 +406,10 @@ pub struct ClassTurn {
 #[derive(Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClassResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub skip: Option<bool>,
+
     pub question_id: Uuid,
     pub answer: String,
     pub idempotency_key: Uuid,
@@ -617,4 +666,250 @@ pub struct StudentClassMembers {
     pub my_tied: bool,
     pub my_page: i64,
     pub has_task: bool,
+}
+
+#[derive(
+    Serialize, Deserialize, ToSchema, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ClassQuestionType {
+    SingleChoice,
+    MultiSelect,
+    Spelling,
+    FollowAlong,
+    Translation,
+    Dictation,
+}
+
+impl ClassQuestionType {
+    pub(super) fn legacy(self) -> Option<PracticeQuestionType> {
+        Some(match self {
+            Self::SingleChoice => PracticeQuestionType::SingleChoice,
+            Self::MultiSelect => PracticeQuestionType::MultiSelect,
+            Self::Spelling => PracticeQuestionType::Spelling,
+            Self::FollowAlong => PracticeQuestionType::FollowAlong,
+            Self::Translation => PracticeQuestionType::Translation,
+            Self::Dictation => return None,
+        })
+    }
+}
+#[derive(Serialize, ToSchema)]
+pub struct ClassTaskQuestionTypesV2 {
+    pub assignment_version: i16,
+    pub question_types: Vec<ClassQuestionType>,
+    pub business_day: NaiveDate,
+    pub max_daily_count: i64,
+    pub max_classes: i64,
+    pub max_wordlists: i64,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum AssignmentTarget {
+    Classes,
+    Members,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewMode {
+    Estimate,
+    Confirm,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AssignmentDraft {
+    #[serde(default)]
+    pub name: String,
+    pub kind: String,
+    pub target_type: AssignmentTarget,
+    pub class_ids: Vec<Uuid>,
+    pub member_ids: Vec<Uuid>,
+    pub wordlist_ids: Vec<Uuid>,
+    pub question_type: String,
+    pub question_types: Vec<ClassQuestionType>,
+    #[serde(default)]
+    #[schema(value_type=std::collections::BTreeMap<String,i64>)]
+    pub minimum_counts: std::collections::BTreeMap<ClassQuestionType, i64>,
+    #[schema(required = true)]
+    pub daily_count: Option<i64>,
+    pub start_date: Option<NaiveDate>,
+    pub end_date: Option<NaiveDate>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct TaskDraftV2 {
+    pub mode: PreviewMode,
+    #[serde(flatten)]
+    #[schema(inline)]
+    pub draft: AssignmentDraft,
+}
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct PublishTaskV2 {
+    #[serde(flatten)]
+    #[schema(inline)]
+    pub draft: AssignmentDraft,
+    pub fingerprint: String,
+    pub idempotency_key: Uuid,
+    pub confirm_partial: bool,
+    pub confirmed_private_class_ids: Vec<Uuid>,
+}
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TaskPreviewMembersInput {
+    pub draft: TaskDraftV2,
+    pub preview_revision: String,
+    pub page: u32,
+    pub page_size: u32,
+    pub excluded_only: bool,
+}
+#[derive(Serialize, ToSchema)]
+pub struct AssignmentMember {
+    pub student_name: String,
+    pub member_ids: Vec<Uuid>,
+    pub class_ids: Vec<Uuid>,
+    #[schema(required = true)]
+    pub reason: Option<String>,
+    #[schema(required = true)]
+    pub cefr_level: Option<String>,
+    #[schema(required = true)]
+    pub english_variant: Option<String>,
+}
+#[derive(Serialize, ToSchema)]
+pub struct TaskPreviewMembers {
+    pub total: i64,
+    pub items: Vec<AssignmentMember>,
+}
+#[derive(Serialize, ToSchema)]
+pub struct AssignmentClass {
+    pub id: Uuid,
+    pub name: String,
+    pub member_count: i64,
+    pub selected_count: i64,
+    pub participating: i64,
+    pub excluded: i64,
+}
+#[derive(Serialize, ToSchema)]
+pub struct AssignmentGap {
+    pub question_type: ClassQuestionType,
+    pub required: i64,
+    pub actual: i64,
+    pub reason: String,
+}
+#[derive(Serialize, ToSchema)]
+pub struct AssignmentGroup {
+    pub cefr_level: String,
+    pub english_variant: String,
+    pub student_count: i64,
+    pub total_questions: i64,
+    #[schema(value_type=std::collections::BTreeMap<String,i64>)]
+    pub assigned_counts: std::collections::BTreeMap<ClassQuestionType, i64>,
+    pub gaps: Vec<AssignmentGap>,
+}
+#[derive(Serialize, ToSchema)]
+pub struct AssignmentExclusion {
+    pub reason: String,
+    pub count: i64,
+}
+#[derive(Serialize, ToSchema)]
+pub struct TaskPreviewV2 {
+    #[schema(required = true)]
+    pub fingerprint: Option<String>,
+    pub preview_revision: String,
+    pub business_day: NaiveDate,
+    pub selected_count: i64,
+    pub participating: i64,
+    pub excluded: i64,
+    pub missing_settings: i64,
+    pub min_questions: i64,
+    pub max_questions: i64,
+    pub private_count: i64,
+    pub insufficient_days: bool,
+    pub can_publish: bool,
+    #[schema(required = true)]
+    pub min_learning_days: Option<i64>,
+    #[schema(required = true)]
+    pub max_learning_days: Option<i64>,
+    pub required_private_class_ids: Vec<Uuid>,
+    pub missing_question_types: Vec<ClassQuestionType>,
+    pub classes: Vec<AssignmentClass>,
+    pub groups: Vec<AssignmentGroup>,
+    pub exclusions: Vec<AssignmentExclusion>,
+    pub blocking_reasons: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum AssignmentPreviewRequest {
+    Current(TaskDraftV2),
+    Legacy(TaskDraft),
+}
+#[derive(Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum PublicationRequest {
+    Current(PublishTaskV2),
+    Legacy(PublishTask),
+}
+#[derive(Serialize, ToSchema)]
+#[serde(untagged)]
+pub enum AssignmentPreviewResponse {
+    Current(Box<TaskPreviewV2>),
+    Legacy(TaskPreview),
+}
+#[derive(Serialize, ToSchema)]
+#[serde(untagged)]
+pub enum AssignmentCapabilities {
+    Current(ClassTaskQuestionTypesV2),
+    Legacy(ClassTaskQuestionTypes),
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EndClassTask {
+    pub expected_revision: i64,
+    pub idempotency_key: Uuid,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema, FromRow, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ClassTypeReport {
+    pub question_type: String,
+    pub total: i64,
+    pub answered: i64,
+    pub correct: i64,
+    pub graded: i64,
+    pub ungraded: i64,
+    pub skipped: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AssignmentReport {
+    pub revision: i64,
+    pub published: i64,
+    pub active: i64,
+    pub unstarted: i64,
+    pub partial: i64,
+    pub blocked_count: i64,
+    pub shortfall: i64,
+    pub exclusions: std::collections::BTreeMap<String, i64>,
+    pub by_type: Vec<ClassTypeReport>,
+    pub can_end: bool,
+    pub end_affected: i64,
+    pub end_unfinished: i64,
+    #[schema(required = true)]
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemberAssignmentReport {
+    pub status: String,
+    pub today_answered: i64,
+    pub today_total: i64,
+    pub invalid_count: i64,
+    pub shortfall: i64,
+    pub by_type: Vec<ClassTypeReport>,
 }
