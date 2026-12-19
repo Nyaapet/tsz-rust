@@ -132,7 +132,7 @@ impl Candidate {
             _ => 5,
         }
     }
-    fn personal(p: LearningPlan, direct: bool, last: Option<DateTime<Utc>>) -> Self {
+    fn personal(p: &LearningPlan, direct: bool, last: Option<DateTime<Utc>>) -> Self {
         let r = p.current_run.as_ref();
         let daily = p.task.task_type == LearningTaskType::Daily;
         let legacy = p.mode == "legacy_v1";
@@ -185,7 +185,7 @@ impl Candidate {
             created: p.task.created_at,
             item: StudyTask {
                 id: p.task.id,
-                name: p.task.name,
+                name: p.task.name.clone(),
                 source: if direct {
                     StudySource::Practice
                 } else {
@@ -193,7 +193,7 @@ impl Candidate {
                 },
                 kind: if daily { "daily" } else { "longterm" }.into(),
                 action,
-                status: p.status,
+                status: p.status.clone(),
                 revision: p.task.revision,
                 legacy,
                 run_id: r.map(|r| r.id),
@@ -201,8 +201,8 @@ impl Candidate {
                 total,
                 unit,
                 class_names: vec![],
-                end_date: p.schedule.map(|s| s.end_date),
-                next_review_day: p.mastery.and_then(|m| m.next_review_day),
+                end_date: p.schedule.as_ref().map(|s| s.end_date),
+                next_review_day: p.mastery.as_ref().and_then(|m| m.next_review_day),
                 blocked: c.is_some_and(|c| c.blocked_count > 0),
             },
         }
@@ -271,6 +271,7 @@ async fn candidates(
     view: StudyView,
     overview: bool,
 ) -> Result<(DateTime<Utc>, StudyToday, Vec<StudyTask>), AppError> {
+    let requested = std::time::Instant::now();
     let mut tx = state
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -338,8 +339,16 @@ async fn candidates(
     };
     tx.commit().await.map_err(AppError::internal)?;
     if !meta.is_empty() {
-        let plans =
-            queries::board_plans(&state.pool, auth, plan_filter(headers), history, &meta).await?;
+        let plans = queries::board_plans(
+            state,
+            auth,
+            plan_filter(headers),
+            history,
+            &meta,
+            day,
+            requested,
+        )
+        .await?;
         let by_id: HashMap<_, _> = meta.into_iter().map(|m| (m.id, m)).collect();
         for p in plans {
             let Some(m) = by_id.get(&p.task.id) else {
@@ -348,7 +357,7 @@ async fn candidates(
             if p.business_day != day {
                 return Err(conflict("学习日期已变化，请刷新"));
             }
-            let entry = Candidate::personal(p, m.direct, m.last_at);
+            let entry = Candidate::personal(&p, m.direct, m.last_at);
             if !m.direct || entry.item.action == StudyAction::Resume {
                 entries.push(entry);
             }

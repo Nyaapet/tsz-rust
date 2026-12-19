@@ -9,6 +9,7 @@ pub mod handler;
 pub(crate) mod mixed_questions;
 pub(crate) mod preview_cache;
 mod queries;
+pub(crate) use queries::BoardReads;
 pub(crate) mod readiness;
 mod runs;
 mod source_refresh;
@@ -113,9 +114,10 @@ fn stale_targets(
         })
         .filter_map(|q| {
             let entry = q.entry_id?;
-            let current = access.new_learning_publication(&entry)?;
-            if Some(current.publication_id) != q.publication_id
-                || Some(current.archive_generation) != q.entry_archive_generation
+            let (publication, generation, eligible) = access.publication_identity(&entry)?;
+            if !eligible
+                || Some(publication) != q.publication_id
+                || Some(generation) != q.entry_archive_generation
                 || access.members.get(&(q.source_wordlist_id, entry))
                     != Some(&q.source_membership_id)
                 || !access

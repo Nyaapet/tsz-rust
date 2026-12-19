@@ -227,7 +227,9 @@ pub(super) async fn unchanged(tx: &mut Tx<'_>, stamp: &Stamp) -> Result<bool, Ap
     Ok(catalogue_version(tx).await? == stamp.catalogue)
 }
 
-pub(super) async fn catalogue_version(tx: &mut Tx<'_>) -> Result<String, AppError> {
+pub(in crate::learning_tasks) async fn catalogue_version(
+    tx: &mut Tx<'_>,
+) -> Result<String, AppError> {
     sqlx::query_scalar("SELECT COALESCE(sum(revision), 0)::text FROM learning_source.choice_preview_catalogue_version")
         .fetch_one(&mut **tx)
         .await

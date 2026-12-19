@@ -18,11 +18,11 @@ pub(super) struct TaskCycle {
     pub cycle: CycleRow,
 }
 
-#[derive(PartialEq, Eq)]
-pub(super) enum View {
+#[derive(Clone, Copy)]
+pub(super) enum View<'a> {
     Full,
     Featured,
-    Board,
+    Board(&'a Arc<BoardFingerprints>),
 }
 
 pub(super) async fn load(
@@ -30,7 +30,7 @@ pub(super) async fn load(
     auth: &AuthUser,
     lists: &[Uuid],
     ids: &[Uuid],
-    view: View,
+    view: View<'_>,
 ) -> Result<Vec<LearningPlan>, AppError> {
     let start = Instant::now();
     let mut tx = begin_plan_read(pool, auth, lists).await?;
@@ -49,7 +49,7 @@ pub(super) async fn load(
     .bind(auth.subject)
     .bind(ids)
     .bind(lists)
-    .bind(view == View::Featured)
+    .bind(matches!(view, View::Featured))
     .fetch_all(&mut *tx)
     .await
     .map_err(AppError::internal)?;
@@ -72,7 +72,7 @@ pub(super) async fn load(
          ) c",
     )
     .bind(&cycle_tasks)
-    .bind(view == View::Board)
+    .bind(matches!(view, View::Board(_)))
     .fetch_all(&mut *tx)
     .await
     .map_err(AppError::internal)?;
@@ -117,9 +117,11 @@ pub(super) async fn load(
         .into_iter()
         .map(|row| (row.cycle_id, row))
         .collect();
-    let board_sources = if view == View::Board && !cycle_tasks.is_empty() {
+    let mut board_sources = if let View::Board(cache) = view
+        && !cycle_tasks.is_empty()
+    {
         let ids: Vec<_> = cycles.values().map(|c| c.cycle.id).collect();
-        BoardSources::load(&mut tx, auth, lists, &ids).await?
+        BoardSources::load(&mut tx, auth, lists, &ids, cache.clone()).await?
     } else {
         None
     };
@@ -134,25 +136,25 @@ pub(super) async fn load(
             auth,
             plan,
             at,
-            cycle.map(|row| (row, board_sources.as_ref())),
+            cycle.map(|row| (row, board_sources.as_mut())),
             runs.remove(&id),
             mastery,
         )
         .await?;
-        let selected = view == View::Featured && item.can_start;
-        if view != View::Featured || items.is_empty() || selected {
+        let selected = matches!(view, View::Featured) && item.can_start;
+        if !matches!(view, View::Featured) || items.is_empty() || selected {
             items.push(item);
         }
         if selected {
             break;
         }
     }
-    if view == View::Board {
+    if matches!(view, View::Board(_)) {
         check_legacy_starts(&mut tx, auth, lists, &mut items).await?;
     }
     // Recheck permissions after potentially slow source resolution, without
     // carrying over any run-specific deletion grace to the source cards.
-    if view == View::Full {
+    if matches!(view, View::Full) {
         let cards = source_cards(&mut tx, auth, lists).await?;
         for item in &mut items {
             item.sources.clone_from(&cards);
