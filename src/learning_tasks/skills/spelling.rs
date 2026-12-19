@@ -28,7 +28,7 @@ fn form_label(kind: &str) -> Option<&'static str> {
     })
 }
 
-fn masked(text: &str, word: &str) -> Option<String> {
+pub(super) fn masked(text: &str, word: &str) -> Option<String> {
     let folded = text.to_ascii_lowercase();
     let needle = word.to_ascii_lowercase();
     let mut spans = folded.match_indices(&needle).filter(|(start, _)| {

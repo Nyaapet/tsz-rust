@@ -105,18 +105,24 @@ pub async fn read(
     ApiQuery(query): ApiQuery<LearningAudioQuery>,
     headers: HeaderMap,
 ) -> Result<(HeaderMap, Json<LearningQuestionAudio>), AppError> {
-    let value = read_in(
-        &state,
-        &auth,
-        id,
-        question_id,
-        query.accent,
-        super::presentation::capable(&headers),
-    )
-    .await?;
+    let value = read_in(&state, &auth, id, question_id, query.accent, &headers).await?;
     let mut headers = HeaderMap::new();
     headers.insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
     Ok((headers, Json(value)))
+}
+
+fn dictation_allowed(
+    capable: bool,
+    profile: Option<&str>,
+    recorded: &str,
+    accent: LearningAudioAccent,
+) -> bool {
+    capable
+        && recorded == accent.as_str()
+        && matches!(
+            (profile, accent),
+            (Some("BrE"), LearningAudioAccent::Uk) | (Some("AmE"), LearningAudioAccent::Us)
+        )
 }
 
 async fn read_in(
@@ -125,8 +131,9 @@ async fn read_in(
     id: Uuid,
     question_id: Uuid,
     accent: LearningAudioAccent,
-    extended: bool,
+    headers: &HeaderMap,
 ) -> Result<LearningQuestionAudio, AppError> {
+    let extended = super::presentation::capable(headers);
     let task_id = run_task(&state.pool, auth, id).await?;
     let lists = task_lists(&state.pool, auth, task_id).await?;
     let mut tx = begin(&state.pool, auth, &lists).await?;
@@ -150,6 +157,20 @@ async fn read_in(
             run.practice_mode.as_deref(),
             Some(super::adaptive::MODE | super::skills::MODE)
         );
+    let dictation = snapshot.dictation.as_ref();
+    if let Some(sound) = dictation
+        && (run.practice_mode.as_deref() != Some(super::skills::MODE)
+            || !dictation_allowed(
+                super::skills::dictation_capable(headers),
+                run.settings_snapshot
+                    .get("english_variant")
+                    .and_then(|v| v.as_str()),
+                &sound.accent,
+                accent,
+            ))
+    {
+        return Err(unavailable());
+    }
     let form_spelling = structured
         && (snapshot.form_spelling || (answered && snapshot.post_answer_form))
         && snapshot.choice.is_none()
@@ -157,7 +178,10 @@ async fn read_in(
     let meaning_choice =
         (run.question_type == CHOICE_EN_TO_ZH || structured) && snapshot.choice.is_some();
     if !answered
-        && (!(form_spelling || meaning_choice || snapshot.multi_select.is_some())
+        && (!(dictation.is_some()
+            || form_spelling
+            || meaning_choice
+            || snapshot.multi_select.is_some())
             || run.state != LearningRunState::Active
             || task.state != LearningTaskState::Active
             || (structured
@@ -202,6 +226,45 @@ async fn read_in(
         occurrence: 1,
         audio: None,
     };
+    // The recording is the task itself. Never return phonetics, use a fallback
+    // word recording, or mark a spelling hint when replaying a sentence.
+    if let Some(sound) = dictation {
+        let publication = publication.ok_or_else(unavailable)?;
+        // SourceAccess has already checked this exact snapshot in the batch.
+        if access.practice_run.is_some() {
+            return Err(unavailable());
+        }
+        let (key,locale):(String,String) = sqlx::query_as(
+            "SELECT object_key,locale FROM lexicon.audio_assets WHERE id=$1 AND reclamation_started_at IS NULL")
+            .bind(sound.asset_id).fetch_optional(&mut *tx).await.map_err(AppError::internal)?.ok_or_else(unavailable)?;
+        learner(&mut tx, auth).await?;
+        tx.commit().await.map_err(AppError::internal)?;
+        let (url, expires_at) = sign(state, &key).await?;
+        if !answered {
+            sqlx::query("INSERT INTO learning_dictation_playbacks(question_id) VALUES ($1) ON CONFLICT DO NOTHING")
+                .bind(question_id)
+                .execute(&state.pool)
+                .await
+                .map_err(AppError::internal)?;
+        }
+        response.policy_version = "dictation_v1".into();
+        response.audio = Some(LearningAudioSelection {
+            publication_id: publication,
+            target_id: sound.sentence_id,
+            asset_id: sound.asset_id,
+            locale,
+            accent_group: accent,
+            source_dialect: match accent {
+                LearningAudioAccent::Uk => crate::lexicon::dto::Dialect::Uk,
+                LearningAudioAccent::Us => crate::lexicon::dto::Dialect::Us,
+            },
+            effective_rank: 1,
+            candidate_count: 1,
+            url,
+            expires_at,
+        });
+        return Ok(response);
+    }
     let next = q
         .entry_id
         .and_then(|entry| access.entries.get(&entry))
@@ -651,15 +714,7 @@ pub async fn practice_audio(
         };
         // Match the selection policy used by the metadata request, including
         // clients that only know word audio.
-        let response = read_in(
-            &state,
-            &auth,
-            id,
-            question,
-            accent,
-            super::presentation::capable(&headers),
-        )
-        .await?;
+        let response = read_in(&state, &auth, id, question, accent, &headers).await?;
         let a = match requested {
             Some(style) => response
                 .readings
@@ -739,4 +794,25 @@ pub async fn practice_audio(
     );
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
     Ok((headers, data))
+}
+
+#[cfg(test)]
+mod dictation_tests {
+    use super::*;
+
+    #[test]
+    fn dictation_requires_negotiation_and_frozen_accent() {
+        let uk = LearningAudioAccent::Uk;
+        assert!(dictation_allowed(true, Some("BrE"), "uk", uk));
+        assert!(!dictation_allowed(false, Some("BrE"), "uk", uk));
+        assert!(!dictation_allowed(true, Some("AmE"), "uk", uk));
+        assert!(!dictation_allowed(true, Some("BrE"), "us", uk));
+        assert!(!dictation_allowed(true, None, "uk", uk));
+        assert!(dictation_allowed(
+            true,
+            Some("AmE"),
+            "us",
+            LearningAudioAccent::Us
+        ));
+    }
 }

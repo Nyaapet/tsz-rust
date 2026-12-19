@@ -458,7 +458,9 @@ async fn preview_in(
             && !config.question_types.iter().any(|k| {
                 matches!(
                     k,
-                    skills::SkillKind::MultiSelect | skills::SkillKind::Translation
+                    skills::SkillKind::MultiSelect
+                        | skills::SkillKind::Translation
+                        | skills::SkillKind::Dictation
                 )
             })
         {
@@ -535,6 +537,13 @@ async fn preview_in(
         reasons.push("这份词表暂无可练的中英例句".into());
     } else if count == 0 && skill_resume.is_some() {
         reasons.push("本轮主练已完成，暂无到期复习".to_owned());
+    } else if count == 0
+        && input
+            .skill_config
+            .as_ref()
+            .is_some_and(|c| c.question_types.contains(&skills::SkillKind::Dictation))
+    {
+        reasons.push("这份词表暂无符合当前等级和口音的听写录音，请更换词表或题型".to_owned());
     } else if count == 0 {
         reasons.push(
             if prepare_multiselect_review && multiselect_preparing(&pool) {

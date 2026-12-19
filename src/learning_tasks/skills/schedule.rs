@@ -8,6 +8,7 @@ pub(crate) enum Kind {
     Choice,
     Multi,
     Spelling,
+    Dictation,
     Translation,
 }
 impl Kind {
@@ -16,6 +17,7 @@ impl Kind {
         match self {
             Self::Choice => SingleChoice,
             Self::Spelling => Spelling,
+            Self::Dictation => Dictation,
             Self::Multi => MultiSelect,
             Self::Translation => Translation,
         }
@@ -23,6 +25,7 @@ impl Kind {
     pub fn parse(s: &str) -> Self {
         match s {
             "spelling" => Self::Spelling,
+            "dictation" => Self::Dictation,
             "multi_select" => Self::Multi,
             "translation" => Self::Translation,
             _ => Self::Choice,
@@ -34,6 +37,7 @@ impl Kind {
             Self::Multi => "multi_select",
             Self::Translation => "translation",
             Self::Spelling => "spelling",
+            Self::Dictation => "dictation",
         }
     }
 }
@@ -118,7 +122,13 @@ pub(crate) fn select_batch(
     {
         priority.push(i);
     }
-    let mut types = [Kind::Choice, Kind::Multi, Kind::Spelling, Kind::Translation];
+    let mut types = [
+        Kind::Choice,
+        Kind::Multi,
+        Kind::Spelling,
+        Kind::Dictation,
+        Kind::Translation,
+    ];
     types.sort_by_key(|k| fresh.iter().filter(|&&i| items[i].kind == *k).count());
     for k in types {
         if let Some(&i) = fresh.iter().find(|&&i| {
@@ -173,11 +183,23 @@ pub(crate) fn select_batch(
     for (review, sequence) in [
         (
             true,
-            [Kind::Spelling, Kind::Translation, Kind::Multi, Kind::Choice],
+            [
+                Kind::Spelling,
+                Kind::Dictation,
+                Kind::Translation,
+                Kind::Multi,
+                Kind::Choice,
+            ],
         ),
         (
             false,
-            [Kind::Choice, Kind::Multi, Kind::Spelling, Kind::Translation],
+            [
+                Kind::Choice,
+                Kind::Multi,
+                Kind::Spelling,
+                Kind::Dictation,
+                Kind::Translation,
+            ],
         ),
     ] {
         loop {
@@ -228,6 +250,18 @@ mod tests {
                 seen: false,
             })
             .collect()
+    }
+    #[test]
+    fn dictation_schedules_due_before_fresh_without_future_items() {
+        let mut items = pool(4);
+        for x in &mut items {
+            x.kind = Kind::Dictation;
+        }
+        items[2].due = Some(0);
+        items[3].due = Some(1);
+        let selected = select_batch(&items, 20, true, false);
+        assert_eq!(selected, vec![2, 0, 1]);
+        assert_eq!(group_sizes(&selected, &items), vec![3]);
     }
     #[test]
     fn split_and_refill() {

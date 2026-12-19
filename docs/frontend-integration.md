@@ -617,3 +617,11 @@ Rust 重建当前上下文后调用 Agent 的 `POST /v2/lexicon/example-assistan
 - 主练完成后按需请求 `POST /api/v1/me/learning-runs/{id}/remedies/next`，以幂等键领取或恢复。`ready` 返回题面，`cooldown` 可以稍后重试，`finished` 表示当前无需补练。通过 `POST /api/v1/me/learning-runs/{id}/remedies/{remedy_id}/answers` 提交。已答请求回放为 `answered`。补练不改主练总量、首答、奖励和打卡。
 - 词表学习数据按能力头返回单项 `skill_status`。同一考点的辨义与主动拼写分别确认。材料频率无法跨词比较时保留中性排序。私有练习仍需原授权。已有新模式数据时数据库拒绝有损回退。
 - 前端主记录位于 `tsz/docs/features/practice-by-skill/plan.md`，当前只涉及阶段 0 至 5。旧模式及班级协议继续沿用原有规则。
+
+## 个人听写
+
+在已有 skill-practice-v1、skill-text-v1 和 practice-config-v1 基础上追加 dictation-v1。仅在学习能力返回 practice_features 包含 dictation_v1 时新建。使用个人计划现有的预览、创建及开始轮次接口，传 practice_mode=skill_v1 和 skill_config，其中 entry 为 plan 或 wordlist，question_types 仅含 dictation。不能组合其他题型。保留底层 form_spelling_zh_to_en 存储兼容，展示以计划 question_types 和逐题 skill_kind 为准。词表进度用独立的 dictation 类型。没有该能力的旧端不展示相应计划，直接访问返回 409。
+
+题面 prompt.definition 以四个下划线表示唯一空位。GET /api/v1/me/learning-runs/{id}/questions/{question_id}/audio 使用冻结口音 uk 或 us，返回 dictation_v1 与正式录音短期签名。错口音或失效材料不返回音频，未来未答题不可提前播放。浏览器在播放启动后解锁作答。后端确认已签发取音授权，未取音提交返回 409。重播不计拼写提示。原有文本答题接口只提交空位答案，补练使用原题 ID 请求录音，提交仍使用 remedy_id。首答和补练分开记录。
+
+本地验收及主记录见 tsz 的 docs/features/practice-by-skill/plan.md 第 7.1 阶段。新环境先应用 20261220090000、20261220090100、20261220090200 三项迁移并更新 API。受控清单通过 psql -X -v ON_ERROR_STOP=1 -f ops/import-dictation.sql < approved.csv 在目标库事务导入。无表头 CSV 按 publication_id、sense_id、sentence_id、accent、min_level、sentence、answer、asset_id 排列。只导入已核验的当前发布和正式录音，拒绝过期引用，重复导入不重开已停用材料。换版需要重新核验。确认 LEARNING_SKILLS_ENABLED 和正式音频存储配置后再开放 Web。停用材料会阻止相关题目继续使用。存在听写任务、播放证据或材料时相应降级迁移会拒绝执行。已有听写数据时保留具备新协议的后端。

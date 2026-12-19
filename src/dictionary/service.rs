@@ -1623,7 +1623,7 @@ fn uploaded_audio(
     }
 }
 
-fn generated_audio(
+pub(crate) fn generated_audio(
     audio: &mut Vec<DictionaryAudio>,
     target_id: Uuid,
     source_dialect: Dialect,

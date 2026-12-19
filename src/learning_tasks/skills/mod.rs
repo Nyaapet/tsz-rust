@@ -2,6 +2,7 @@
 //! Main answers and optional corrections have separate lifetimes.
 mod choices;
 pub(crate) mod custom;
+pub(crate) mod dictation;
 mod eligibility;
 mod frequency;
 mod inventory;
@@ -59,6 +60,26 @@ pub enum SkillKind {
     MultiSelect,
     Translation,
     Spelling,
+    Dictation,
+}
+pub(crate) fn dictation_capable(headers: &axum::http::HeaderMap) -> bool {
+    super::plans::handler::has_capability(headers, "dictation-v1")
+}
+pub(crate) async fn dictation_enabled(
+    state: &crate::state::AppState,
+    headers: &axum::http::HeaderMap,
+) -> Result<bool, AppError> {
+    if !state.learning_skills_enabled
+        || !capable(headers)
+        || !dictation_capable(headers)
+        || !super::plans::handler::has_capability(headers, "skill-text-v1")
+    {
+        return Ok(false);
+    }
+    sqlx::query_scalar("SELECT EXISTS(SELECT FROM learning_dictation_materials WHERE enabled)")
+        .fetch_one(&state.pool)
+        .await
+        .map_err(AppError::internal)
 }
 impl SkillConfig {
     pub(crate) fn direct(&self) -> bool {
@@ -92,6 +113,7 @@ pub(crate) fn validate(plan: &PreviewLearningPlan) -> Result<(), AppError> {
         let kinds = &config.question_types;
         if kinds.is_empty()
             || kinds.len() > 4
+            || (kinds.contains(&SkillKind::Dictation) && (!config.text || kinds.len() != 1))
             || kinds
                 .iter()
                 .enumerate()
@@ -169,4 +191,26 @@ pub struct SkillProgress {
     pub goal_count: i64,
     pub covered_goals: i64,
     pub mastered_skills: i64,
+}
+
+#[test]
+fn dictation_is_a_separate_negotiated_skill() {
+    let kind: SkillKind = serde_json::from_str("\"dictation\"").unwrap();
+    assert!(schedule::Kind::parse("dictation").wire() == kind);
+    assert_eq!(schedule::Kind::parse("dictation").name(), "dictation");
+    let mut plan: PreviewLearningPlan = serde_json::from_value(serde_json::json!({
+        "practice_mode":"skill_v1","task_type":"longterm",
+        "wordlist_ids":[uuid::Uuid::now_v7()],"daily_question_count":null,
+        "schedule":null,"skill_config":{"entry":"plan","question_types":["dictation"]}
+    }))
+    .unwrap();
+    assert!(validate(&plan).is_err());
+    plan.skill_config.as_mut().unwrap().text = true;
+    assert!(validate(&plan).is_ok());
+    plan.skill_config
+        .as_mut()
+        .unwrap()
+        .question_types
+        .push(SkillKind::Spelling);
+    assert!(validate(&plan).is_err());
 }

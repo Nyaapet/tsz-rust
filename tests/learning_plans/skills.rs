@@ -1,3 +1,5 @@
+#[path = "dictation.rs"]
+mod dictation;
 use super::*;
 use crate::{account_deletion_support, wordlists_support};
 use axum::{body::Body, http::Request};
@@ -13,6 +15,21 @@ async fn send(
     body: Value,
     modern: bool,
 ) -> (u16, Value) {
+    let caps = if modern {
+        format!("{LEGACY},skill-practice-v1,skill-text-v1")
+    } else {
+        LEGACY.into()
+    };
+    send_caps(state, auth, method, url, body, &caps).await
+}
+async fn send_caps(
+    state: &AppState,
+    auth: &AuthUser,
+    method: &str,
+    url: &str,
+    body: Value,
+    caps: &str,
+) -> (u16, Value) {
     let token = state
         .token_manager
         .generate_with_version(auth.subject, "student", auth.security_version)
@@ -24,14 +41,7 @@ async fn send(
                 .uri(url)
                 .header("Authorization", format!("Bearer {token}"))
                 .header("Content-Type", "application/json")
-                .header(
-                    "X-TSZ-Learning-Capabilities",
-                    if modern {
-                        format!("{LEGACY},skill-practice-v1,skill-text-v1")
-                    } else {
-                        LEGACY.into()
-                    },
-                )
+                .header("X-TSZ-Learning-Capabilities", caps)
                 .body(Body::from(body.to_string()))
                 .unwrap(),
         )
@@ -1207,4 +1217,58 @@ async fn skill_pending_translation_is_not_a_reward_or_weak_answer(pool: PgPool) 
     weak["weak_from_run_id"] = run["id"].clone();
     let preview = api(&s, &a, "POST", &format!("{PLANS}/preview"), weak).await;
     assert_eq!(preview["skill_preview"]["main_count"], 0, "{preview}");
+}
+
+#[sqlx::test]
+async fn dictation_negotiation_hides_unavailable_and_incompatible_plans(pool: PgPool) {
+    let (mut s, a, list) = fixture(&pool, 1).await;
+    s.learning_skills_enabled = true;
+    let mut b = preview_body(list, None);
+    b["practice_mode"] = json!("skill_v1");
+    b["skill_config"] = json!({"entry":"plan","question_types":["dictation"]});
+    let path = format!("{PLANS}/preview");
+    assert_eq!(send(&s, &a, "POST", &path, b.clone(), true).await.0, 409);
+    let caps = format!("{LEGACY},skill-practice-v1,skill-text-v1,dictation-v1");
+    let (status, response) = send_caps(
+        &s,
+        &a,
+        "GET",
+        "/api/v1/me/learning-capabilities",
+        Value::Null,
+        &caps,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(
+        !response["practice_features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("dictation_v1"))
+    );
+    assert_eq!(
+        send_caps(&s, &a, "POST", &path, b.clone(), &caps).await.0,
+        409
+    );
+
+    // A task created by a newer client remains invisible to the previous
+    // skill-text protocol even when the new-material feature is disabled.
+    b["skill_config"]["question_types"] = json!(["spelling"]);
+    let p = api(&s, &a, "POST", &path, b.clone()).await;
+    b["name"] = json!("历史计划");
+    b["preview_fingerprint"] = p["preview_fingerprint"].clone();
+    b["idempotency_key"] = json!(Uuid::now_v7());
+    let created = api(&s, &a, "POST", PLANS, b).await;
+    let id = Uuid::parse_str(created["task"]["id"].as_str().unwrap()).unwrap();
+    let before = api(&s, &a, "GET", PLANS, Value::Null).await;
+    assert_eq!(before["items"].as_array().unwrap().len(), 1);
+    sqlx::query("UPDATE learning_tasks SET skill_text_config=jsonb_set(skill_text_config,'{question_types}','[\"dictation\"]') WHERE id=$1")
+        .bind(id).execute(&pool).await.unwrap();
+    let after = api(&s, &a, "GET", PLANS, Value::Null).await;
+    assert_eq!(after["items"], json!([]));
+    assert_eq!(
+        send(&s, &a, "GET", &format!("{PLANS}/{id}"), Value::Null, true)
+            .await
+            .0,
+        409
+    );
 }

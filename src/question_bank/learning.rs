@@ -228,8 +228,10 @@ pub async fn capability_guard(
         .get("x-tsz-learning-capabilities")
         .and_then(|s| s.to_str().ok())
         .is_some_and(|v| v.split(',').any(|c| c.trim() == "skill-text-v1"));
+    let dictation = crate::learning_tasks::skills::dictation_capable(request.headers());
     if skills
         && text
+        && dictation
         && adaptive
         && structured
         && list_meanings
@@ -257,15 +259,16 @@ pub async fn capability_guard(
     let creates_cycle = path.contains("/cycles");
     let (mut request_parts, body) = request.into_parts();
     let auth = AuthUser::from_request_parts(&mut request_parts, &state).await?;
-    if skills && !text {
+    if skills && (!text || !dictation) {
         let sql = if is_run {
-            "SELECT EXISTS(SELECT FROM learning_runs r JOIN learning_tasks t ON t.id=r.task_id WHERE r.id=$1 AND r.user_id=$2 AND t.skill_text_config IS NOT NULL)"
+            "SELECT EXISTS(SELECT FROM learning_runs r JOIN learning_tasks t ON t.id=r.task_id WHERE r.id=$1 AND r.user_id=$2 AND t.skill_text_config IS NOT NULL AND (NOT $3 OR t.skill_text_config->'question_types' ? 'dictation'))"
         } else {
-            "SELECT EXISTS(SELECT FROM learning_tasks WHERE id=$1 AND user_id=$2 AND skill_text_config IS NOT NULL)"
+            "SELECT EXISTS(SELECT FROM learning_tasks WHERE id=$1 AND user_id=$2 AND skill_text_config IS NOT NULL AND (NOT $3 OR skill_text_config->'question_types' ? 'dictation'))"
         };
         if sqlx::query_scalar::<_, bool>(sql)
             .bind(id)
             .bind(auth.subject)
+            .bind(text)
             .fetch_one(&state.pool)
             .await
             .map_err(AppError::internal)?
