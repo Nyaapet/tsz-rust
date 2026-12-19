@@ -223,7 +223,7 @@ async fn check_selections(tx: &mut Tx<'_>, items: &[WordlistContentItem]) -> Res
             ));
         };
         if selection.definition_ids.len() > 3 {
-            return Err(invalid("最多选择三个独立义项"));
+            return Err(invalid("最多选择三个独立词义"));
         }
         let mut senses = HashSet::new();
         let mut texts = Vec::<&str>::new();
@@ -242,7 +242,7 @@ async fn check_selections(tx: &mut Tx<'_>, items: &[WordlistContentItem]) -> Res
                     .iter()
                     .any(|v| crate::question_bank::semantics::meanings_overlap(v, text))
             {
-                return Err(invalid("同一义项或重叠的释义只能选择一次"));
+                return Err(invalid("同一词义或重叠的释义只能选择一次"));
             }
             texts.push(text);
         }

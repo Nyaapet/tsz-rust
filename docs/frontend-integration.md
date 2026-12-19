@@ -157,7 +157,7 @@ Agent 按 1048576 token 的上下文窗口估算输入，在达到 90% 时自动
 
 ### 私有批次的整题审核
 
-迁移 `20261214050000_private_multiselect_reviews` 增加按私有授权回收的审核版本和操作回执。新批次初始没有投放版本。首版仅供有效私有词表的 B1 美音严格多选使用，要求同一名词结构的两个独立义项、两个其他词条和四组逐义排斥依据。学生接口沿用 `multi_select` 及 `selected_option_ids`。
+迁移 `20261214050000_private_multiselect_reviews` 增加按私有授权回收的审核版本和操作回执。新批次初始没有投放版本。首版仅供有效私有词表的 B1 美音严格多选使用，要求同一名词结构的两个独立词义、两个其他词条和四组逐义排斥依据。学生接口沿用 `multi_select` 及 `selected_option_ids`。
 
 后台用 `POST /api/v1/admin/lexicon-next/test-resources/multi-select-reviews`，携带管理员鉴权和 `X-TSZ-Test-Run`。需要启用测试回收，操作人员须在测试管理员白名单且具备 `words.access`。批次所有者另需 `words.publish`，指定复核人只能读取和处理分配给自己的待审版本。系统由批次确定学生、词表和发布，客户端不能指定账户或填写任意选项正文。
 
@@ -180,7 +180,7 @@ Agent 按 1048576 token 的上下文窗口估算输入，在达到 90% 时自动
 | `scan` | 只读汇总本批词数、学习单元、可练数、同结构去重后的自动题与已审题、已有版本、待检查结构、暂缓项及缺口。工作秒数汇总来自成功保存、通过和退回命令 |
 | `recommend` | 传 `target`（`target_entry_id` 与 `structure_id`）。返回至多三组 `suggestions` 与排除计数。每组含 `material`、`material_hash`、覆盖草稿、可空的主题及匹配线索。没有具体主题线索时保留人工核对 |
 | `replace` | 传原 `selection`、`material_hash`、`keep_definition_id`、本次已换出的 `excluded` 释义 ID。沿用原槽位，校验两条干扰项及组合，空集合时保留原稿 |
-| `feedback` | 按 `request_id` 和 `target` 记录 `defer / resume`。标记 `unrelated / dispute` 还需完整 `selection`、`material_hash` 和 `definition_id`。争议针对目标发布、结构、词形与具体候选义项，影响新发题。主题反馈只影响推荐 |
+| `feedback` | 按 `request_id` 和 `target` 记录 `defer / resume`。标记 `unrelated / dispute` 还需完整 `selection`、`material_hash` 和 `definition_id`。争议针对目标发布、结构、词形与具体候选词义，影响新发题。主题反馈只影响推荐 |
 
 另存可传 `previous_id`，复核人仅看到当前版本和 `changes` 中的覆盖、主题及从零开始的变化格序号。可选的 `recommended` 记录选材来源，`work_seconds` 记录本次前台有效操作时间。复核人可在退回时指定 `dispute_definition_id`。只有争议之后新建且通过独立复核的版本可以在投放时显式传 `clear_disputes=true` 解除匹配争议。若另有紧急撤销，仍须同时满足原解除条件。推荐不调用 Agent、写公开投影或改变学生答题协议。
 
@@ -539,7 +539,7 @@ TASK#190 与后续 #402 的耦合：录音 `is_default` 保留 absent／true／f
 
 ### 新词库语法结构细分词性
 
-主记录见 `tsz` 仓库 `docs/features/zentao-317/plan.md`。能力、词条、语言视图和发布接口同时收到 `x-tsz-next-grammar: v1` 和 `x-tsz-next-grammar-multi-sub-pos: v1` 后，能力目录返回 `grammar_multi_sub_pos: true`，结构按 `sub_pos_codes` 数组返回。写入可继续使用旧标量 `sub_pos`，同一行只能提交一种表示。义项和 AI 推荐仍使用单值。未协商时只能处理零个或一个标签，遇到多标签返回 HTTP 422 并提示升级。
+主记录见 `tsz` 仓库 `docs/features/zentao-317/plan.md`。能力、词条、语言视图和发布接口同时收到 `x-tsz-next-grammar: v1` 和 `x-tsz-next-grammar-multi-sub-pos: v1` 后，能力目录返回 `grammar_multi_sub_pos: true`，结构按 `sub_pos_codes` 数组返回。写入可继续使用旧标量 `sub_pos`，同一行只能提交一种表示。词义和 AI 推荐仍使用单值。未协商时只能处理零个或一个标签，遇到多标签返回 HTTP 422 并提示升级。
 
 草稿和发布快照沿用 JSONB。空集合省略字段，单标签保存标量，多个标签保存数组。写入多标签后，回退版本也必须支持数组。
 
