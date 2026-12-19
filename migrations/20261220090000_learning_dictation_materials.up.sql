@@ -10,7 +10,7 @@ CREATE TABLE learning_dictation_materials (
     answer text NOT NULL CHECK (length(btrim(answer)) BETWEEN 1 AND 200),
     asset_id uuid NOT NULL,
     enabled boolean NOT NULL DEFAULT true,
-    UNIQUE (publication_id, accent, sense_id, sentence_id, asset_id),
+    UNIQUE (publication_id, accent, sense_id, sentence_id),
     FOREIGN KEY (publication_id, asset_id)
         REFERENCES lexicon_next.publication_audio_references(publication_id, asset_id)
         ON DELETE CASCADE

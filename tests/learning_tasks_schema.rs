@@ -1,6 +1,10 @@
 use sqlx::PgPool;
 
 const SKILL_DOWN: &str = concat!(
+    include_str!("../migrations/20261220090200_dictation_playback.down.sql"),
+    "\n",
+    include_str!("../migrations/20261220090100_dictation_skill.down.sql"),
+    "\n",
     include_str!("../migrations/20261219130000_skill_text.down.sql"),
     "\n",
     include_str!("../migrations/20261218233100_skill_practice.down.sql"),
@@ -206,6 +210,10 @@ async fn skill_schema_preserves_legacy_and_guards_down(pool: PgPool) {
         include_str!("../migrations/20261218233100_skill_practice.up.sql"),
         "\n",
         include_str!("../migrations/20261219130000_skill_text.up.sql"),
+        "\n",
+        include_str!("../migrations/20261220090100_dictation_skill.up.sql"),
+        "\n",
+        include_str!("../migrations/20261220090200_dictation_playback.up.sql"),
     );
     let user = uuid::Uuid::now_v7();
     sqlx::query(

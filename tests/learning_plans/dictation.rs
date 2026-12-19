@@ -47,8 +47,6 @@ async fn attach_sentence(pool: &PgPool, state: &mut AppState, list: Uuid) -> Uui
     let entry = list_entry(pool, list).await;
     let (mut raw,actor):(Value,Uuid)=sqlx::query_as("SELECT snapshot,published_by_admin_id FROM lexicon_next.publications WHERE entry_id=$1 ORDER BY lifecycle_revision DESC LIMIT 1").bind(entry).fetch_one(pool).await.unwrap();
     let sentence = Uuid::now_v7();
-    let publication = Uuid::now_v7();
-    let sense = Uuid::parse_str(raw["draft"]["senses"][0]["id"].as_str().unwrap()).unwrap();
     let content = json!({"version":2,"text":"I ate an apple.","annotations":[]});
     raw["draft"]["senses"][0]["sentence_ids"] = json!([sentence]);
     raw["sentence_resources"] = json!([{
@@ -63,6 +61,14 @@ async fn attach_sentence(pool: &PgPool, state: &mut AppState, list: Uuid) -> Uui
  .bind(Uuid::now_v7()).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO lexicon.audio_generations(asset_id,request_id,created_by_admin_id,input_hash,source,voice,resolved_content,state) VALUES($1,$2,$3,$4,$5,'{}',$6,'ready')")
  .bind(asset).bind(Uuid::now_v7()).bind(actor).bind(vec![0u8;32]).bind(json!({"kind":"text","content":content,"form_links":[]})).bind(&content).execute(pool).await.unwrap();
+    register_sentence(pool, entry, actor, raw, asset).await;
+    asset
+}
+
+async fn register_sentence(pool: &PgPool, entry: Uuid, actor: Uuid, raw: Value, asset: Uuid) {
+    let publication = Uuid::now_v7();
+    let sense = Uuid::parse_str(raw["draft"]["senses"][0]["id"].as_str().unwrap()).unwrap();
+    let sentence = Uuid::parse_str(raw["sentence_resources"][0]["id"].as_str().unwrap()).unwrap();
     let (revision,lifecycle):(i64,i64)=sqlx::query_as("UPDATE lexicon_next.entries SET revision=revision+1,lifecycle_revision=lifecycle_revision+1 WHERE id=$1 RETURNING revision,lifecycle_revision").bind(entry).fetch_one(pool).await.unwrap();
     sqlx::query("INSERT INTO lexicon_next.draft_revisions(entry_id,revision,actor_id,document) VALUES($1,$2,$3,$4)").bind(entry).bind(revision).bind(actor).bind(&raw["draft"]).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO lexicon_next.publications(id,entry_id,revision,lifecycle_revision,published_by_admin_id,snapshot) VALUES($1,$2,$3,$4,$5,$6)").bind(publication).bind(entry).bind(revision).bind(lifecycle).bind(actor).bind(raw).execute(pool).await.unwrap();
@@ -71,7 +77,97 @@ async fn attach_sentence(pool: &PgPool, state: &mut AppState, list: Uuid) -> Uui
     tsz_rust::lexicon_next::backfill_learning_publications(pool)
         .await
         .unwrap();
-    asset
+}
+
+#[sqlx::test]
+async fn dictation_rejects_competing_recordings(pool: PgPool) {
+    let (mut state, _, list) = fixture(&pool, 1).await;
+    let asset = attach_sentence(&pool, &mut state, list).await;
+    let other = Uuid::now_v7();
+    sqlx::query("INSERT INTO lexicon.audio_assets(id,object_key,source_key,content_type,size_bytes,locale,gender,original_name,created_by_admin_id)
+        SELECT $1,$2,$2,content_type,size_bytes,locale,gender,original_name,created_by_admin_id FROM lexicon.audio_assets WHERE id=$3")
+        .bind(other).bind(format!("fixtures/learning/{other}.mp3")).bind(asset).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO lexicon_next.publication_audio_references(publication_id,asset_id,resource_id)
+        SELECT publication_id,$1,sentence_id FROM learning_dictation_materials WHERE asset_id=$2",
+    )
+    .bind(other)
+    .bind(asset)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let inserted = sqlx::query("INSERT INTO learning_dictation_materials(publication_id,sense_id,sentence_id,accent,min_level,sentence,answer,asset_id)
+        SELECT publication_id,sense_id,sentence_id,accent,min_level,sentence,answer,$1 FROM learning_dictation_materials WHERE asset_id=$2 ON CONFLICT DO NOTHING")
+        .bind(other).bind(asset).execute(&pool).await.unwrap();
+    assert_eq!(inserted.rows_affected(), 0);
+    let active: Vec<Uuid> =
+        sqlx::query_scalar("SELECT asset_id FROM learning_dictation_materials WHERE enabled")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(active, vec![asset]);
+}
+
+#[sqlx::test]
+async fn dictation_refresh_rebinds_republished_sentence(pool: PgPool) {
+    let pool = controlled_clock(&pool).await;
+    let (mut state, a, list) = fixture(&pool, 1).await;
+    state.learning_skills_enabled = true;
+    let asset = attach_sentence(&pool, &mut state, list).await;
+    let s = &state;
+    let mut b = preview_body(list, None);
+    b["practice_mode"] = json!("skill_v1");
+    b["skill_config"] = json!({"entry":"plan","question_types":["dictation"]});
+    let p = ok(s, &a, "POST", &format!("{PLANS}/preview"), b.clone()).await;
+    b["preview_fingerprint"] = p["preview_fingerprint"].clone();
+    b["name"] = json!("听写");
+    b["idempotency_key"] = json!(Uuid::now_v7());
+    let plan = ok(s, &a, "POST", PLANS, b).await;
+    let path = format!("{PLANS}/{}", plan["task"]["id"].as_str().unwrap());
+    let (entry,actor,raw):(Uuid,Uuid,Value)=sqlx::query_as("SELECT p.entry_id,p.published_by_admin_id,p.snapshot FROM lexicon_next.publications p JOIN learning_dictation_materials m ON m.publication_id=p.id WHERE m.asset_id=$1").bind(asset).fetch_one(&pool).await.unwrap();
+    sqlx::query("UPDATE learning_dictation_materials SET enabled=false WHERE asset_id=$1")
+        .bind(asset)
+        .execute(&pool)
+        .await
+        .unwrap();
+    register_sentence(&pool, entry, actor, raw, asset).await;
+    let detail = ok(s, &a, "GET", &path, Value::Null).await;
+    let mut input = json!({"after_cycle_id":detail["current_cycle"]["id"],"expected_revision":detail["task"]["revision"],"operation":"refresh_sources"});
+    let preview = ok(
+        s,
+        &a,
+        "POST",
+        &format!("{path}/cycles/preview"),
+        input.clone(),
+    )
+    .await;
+    input["preview_fingerprint"] = preview["preview"]["preview_fingerprint"].clone();
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    ok(s, &a, "POST", &format!("{path}/cycles"), input).await;
+    let run = ok(s, &a, "POST", &format!("{path}/runs"), start_body(None)).await;
+    let url = format!(
+        "/api/v1/me/learning-runs/{}/questions",
+        run["id"].as_str().unwrap()
+    );
+    let page = ok(s, &a, "GET", &url, Value::Null).await;
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    let question = Uuid::parse_str(page["items"][0]["id"].as_str().unwrap()).unwrap();
+    let snapshot: Value = sqlx::query_scalar(
+        "SELECT answer_snapshot->'dictation' FROM learning_questions WHERE id=$1",
+    )
+    .bind(question)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let current: Uuid = sqlx::query_scalar(
+        "SELECT id FROM learning_dictation_materials WHERE enabled AND asset_id=$1",
+    )
+    .bind(asset)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(snapshot["material_id"], json!(current));
+    assert_eq!(snapshot["asset_id"], json!(asset));
 }
 
 #[sqlx::test]

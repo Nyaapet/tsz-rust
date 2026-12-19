@@ -267,7 +267,7 @@ pub(super) async fn candidates(
                         form_ids: vec![form.id],
                         unit_key: format!(
                             "{}:{}:{}:example:{}",
-                            source.entry_id, pos.pos_id, sense.id, m.id
+                            source.entry_id, pos.pos_id, sense.id, m.sentence_id
                         ),
                         prompt: LearningPrompt {
                             definition: blank,
