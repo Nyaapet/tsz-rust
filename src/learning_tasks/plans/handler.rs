@@ -143,6 +143,13 @@ pub async fn preview(
     require_follow_along(&state, &headers, input.follow_along_mode)?;
     if let Some(config) = &mut input.skill_config {
         config.text = has_capability(&headers, "skill-text-v1");
+        if config
+            .question_types
+            .contains(&skills::SkillKind::Dictation)
+            && !skills::dictation_enabled(&state, &headers).await?
+        {
+            return Err(conflict("听写尚未启用或没有可用材料"));
+        }
     }
     require_translation(&state, &headers, input.translation_mode)?;
     crate::question_bank::learning::require_strict(&headers, input.choice_policy.as_deref())?;
@@ -187,6 +194,13 @@ pub async fn create(
     require_follow_along(&state, &headers, input.follow_along_mode)?;
     if let Some(config) = &mut input.skill_config {
         config.text = has_capability(&headers, "skill-text-v1");
+        if config
+            .question_types
+            .contains(&skills::SkillKind::Dictation)
+            && !skills::dictation_enabled(&state, &headers).await?
+        {
+            return Err(conflict("听写尚未启用或没有可用材料"));
+        }
     }
     require_translation(&state, &headers, input.translation_mode)?;
     crate::question_bank::learning::require_strict(&headers, input.choice_policy.as_deref())?;
@@ -267,6 +281,7 @@ pub(super) fn plan_filter(headers: &HeaderMap) -> PlanFilter {
         unsupported_types: unsupported,
         include_adaptive: super::super::adaptive::capable(headers),
         include_text: has_capability(headers, "skill-text-v1"),
+        include_dictation: skills::dictation_capable(headers),
         include_skills: super::super::skills::capable(headers),
         include_mastery: super::super::mastery::capable(headers),
         include_configured: choice::practice_config_capable(headers),

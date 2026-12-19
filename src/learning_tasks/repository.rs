@@ -266,6 +266,7 @@ pub struct CustomSource {
 pub struct SourceAccess {
     pub practice_run: Option<String>,
     denied_multiselect: std::collections::HashSet<Uuid>,
+    dictation: std::collections::HashSet<(Uuid, super::skills::dictation::DictationSnapshot)>,
     pub custom: Vec<CustomSource>,
     pub multi_publications: std::collections::HashSet<(Uuid, Uuid)>,
     pub choice_fingerprints: std::collections::HashSet<String>,
@@ -373,6 +374,7 @@ async fn add_choice_sources(
 ) -> Result<(), AppError> {
     let mut ids = Vec::new();
     let mut multi_ids = Vec::new();
+    let mut dictations = std::collections::BTreeMap::<String, Vec<Uuid>>::new();
     let mut with_context = false;
     let policy = if access.practice_run.is_some() {
         super::question::structured::curated::Policy::load(tx).await?
@@ -380,6 +382,17 @@ async fn add_choice_sources(
         Default::default()
     };
     for q in questions {
+        if let Some(publication) = q.publication_id
+            && let Some(accent) = q
+                .answer_snapshot
+                .pointer("/dictation/accent")
+                .and_then(|a| a.as_str())
+        {
+            dictations
+                .entry(accent.into())
+                .or_default()
+                .push(publication);
+        }
         if let Some(value) = q
             .answer_snapshot
             .get("multi_select")
@@ -413,6 +426,11 @@ async fn add_choice_sources(
                 );
             }
         }
+    }
+    for (accent, publications) in dictations {
+        access
+            .dictation
+            .extend(super::skills::dictation::playable_batch(tx, &publications, &accent).await?);
     }
     if !multi_ids.is_empty() {
         multi_ids.sort_unstable();
@@ -604,6 +622,7 @@ async fn source_access(
         custom,
         multi_publications: Default::default(),
         denied_multiselect: Default::default(),
+        dictation: Default::default(),
         choice_fingerprints: Default::default(),
         lists,
         entries,
@@ -623,6 +642,16 @@ impl SourceAccess {
         self.available(q) && super::question::valid_question(q)
     }
     pub fn available(&self, q: &QuestionRow) -> bool {
+        if let Some(value) = q.answer_snapshot.get("dictation").filter(|v| !v.is_null()) {
+            let (Some(publication), Ok(sound)) =
+                (q.publication_id, serde_json::from_value(value.clone()))
+            else {
+                return false;
+            };
+            if !self.dictation.contains(&(publication, sound)) || q.custom_item_id.is_some() {
+                return false;
+            }
+        }
         if self.denied_multiselect.contains(&q.id) {
             return false;
         }
@@ -700,7 +729,8 @@ impl SourceAccess {
             .and_then(|id| self.entries.get(&id))
             .is_some_and(|p| {
                 Some(p.archive_generation) == q.entry_archive_generation
-                    && (q.answer_snapshot.get("translation").is_none()
+                    && ((q.answer_snapshot.get("translation").is_none()
+                        && q.answer_snapshot.get("dictation").is_none())
                         || (p.is_next && p.teaching_eligible))
             });
         if let Some(generations) = self.grace.get(&q.source_wordlist_id) {
@@ -916,7 +946,10 @@ pub fn question_view(
     Ok(LearningQuestion {
         group_index: None,
         group_size: None,
-        skill_kind: None,
+        skill_kind: snapshot
+            .dictation
+            .as_ref()
+            .map(|_| super::skills::SkillKind::Dictation),
         feedback_pending: pending.then_some(true),
         adaptive_result: q.adaptive_result.clone(),
         follow_along,

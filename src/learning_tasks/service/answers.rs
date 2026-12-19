@@ -129,6 +129,17 @@ pub async fn answer(
     }
     let snapshot: AnswerSnapshot =
         serde_json::from_value(q.answer_snapshot.clone()).map_err(AppError::internal)?;
+    if snapshot.dictation.is_some()
+        && !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM learning_dictation_playbacks WHERE question_id=$1)",
+        )
+        .bind(q.id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(AppError::internal)?
+    {
+        return Err(conflict("请先播放本题录音"));
+    }
     if snapshot.translation.is_some() {
         return Err(invalid("请通过翻译题提交作答"));
     }
@@ -453,7 +464,7 @@ pub(in crate::learning_tasks) async fn record(
                JOIN learning_questions q ON q.run_id=r.id
                JOIN learning_skill_slots s ON s.question_id=q.id
                WHERE q.id=$1 AND t.direct_practice_key IS NULL AND NOT s.exposed
-               AND q.answer_snapshot->>'form_spelling'='true')",
+               AND q.answer_snapshot->>'form_spelling'='true' AND q.answer_snapshot->'dictation' IS NULL)",
             )
             .bind(q.id)
             .fetch_one(&mut **tx)

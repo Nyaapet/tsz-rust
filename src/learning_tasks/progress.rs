@@ -1,8 +1,5 @@
 //! Current word-list targets and the learner's own accepted answer counts.
-use super::{
-    follow_along, mastery, plans::dto::PracticeQuestionType as Kind, question, repository,
-    translation,
-};
+use super::{follow_along, mastery, question, repository, translation};
 use crate::{api::ApiPath, auth::extract::AuthUser, error::AppError, state::AppState};
 use axum::{
     Json,
@@ -39,6 +36,19 @@ pub struct WordlistProgressUnit {
     pub results: Vec<WordlistPracticeResult>,
 }
 
+// Personal skill results include listening even though configured class tasks
+// still only support the five existing practice question types.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WordlistProgressKind {
+    Spelling,
+    SingleChoice,
+    MultiSelect,
+    FollowAlong,
+    Translation,
+    Dictation,
+}
+
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WordlistPracticeResult {
@@ -52,7 +62,7 @@ pub struct WordlistPracticeResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub skill_status: Option<String>,
-    pub question_type: Kind,
+    pub question_type: WordlistProgressKind,
     #[schema(minimum = 1)]
     pub answered: i64,
     #[schema(minimum = 0)]
@@ -166,7 +176,16 @@ pub(crate) async fn wordlist_progress(
     } else {
         vec![]
     };
-    let rows = answer_counts(&mut tx, auth.subject, id, generation, text, &visible).await?;
+    let rows = answer_counts(
+        &mut tx,
+        auth.subject,
+        id,
+        generation,
+        text,
+        text && super::skills::dictation_capable(&client),
+        &visible,
+    )
+    .await?;
     let mut results = HashMap::<_, Vec<_>>::new();
     let mut items = BTreeMap::new();
     for row in rows {
@@ -179,11 +198,12 @@ pub(crate) async fn wordlist_progress(
                 None
             },
             question_type: match row.grading_version.as_str() {
-                follow_along::GRADING_VERSION => Kind::FollowAlong,
-                translation::GRADING => Kind::Translation,
-                mastery::SET_GRADING => Kind::MultiSelect,
-                crate::question_bank::learning::GRADING => Kind::SingleChoice,
-                _ => Kind::Spelling,
+                follow_along::GRADING_VERSION => WordlistProgressKind::FollowAlong,
+                translation::GRADING => WordlistProgressKind::Translation,
+                mastery::SET_GRADING => WordlistProgressKind::MultiSelect,
+                crate::question_bank::learning::GRADING => WordlistProgressKind::SingleChoice,
+                "dictation" => WordlistProgressKind::Dictation,
+                _ => WordlistProgressKind::Spelling,
             },
             answered: row.answered,
             graded: row.graded,
@@ -255,6 +275,7 @@ async fn answer_counts(
     id: Uuid,
     generation: Option<i64>,
     text: bool,
+    dictation: bool,
     visible: &[&str],
 ) -> Result<Vec<ResultRow>, AppError> {
     // Group before transferring history. A retry has its own question, an idempotent
@@ -262,7 +283,7 @@ async fn answer_counts(
     // sense. Mark secondary rows so totals can still count each question once.
     sqlx::query_as::<_, ResultRow>(
         r#"WITH attempts AS (
-            SELECT q.source_membership_id AS membership, coalesce(split_part(k.goal,':list:',1),s.reward_key,q.unit_key) AS unit_key, a.grading_version,
+            SELECT q.source_membership_id AS membership, coalesce(split_part(k.goal,':list:',1),s.reward_key,q.unit_key) AS unit_key, CASE WHEN g.skill='dictation' THEN 'dictation' ELSE a.grading_version END AS grading_version,
                    row_number() OVER(PARTITION BY a.id ORDER BY k.ordinal)>1 AS shared,
                    CASE WHEN s.question_id IS NOT NULL THEN
                       CASE WHEN coalesce(rec.days,u.practice_success_days)=2 THEN 'mastered'
@@ -284,6 +305,7 @@ async fn answer_counts(
             LEFT JOIN unnest($9::text[]) visible(goal) ON visible.goal=split_part(k.goal,':list:',1)
             LEFT JOIN learning_skill_recognition rec ON rec.cycle_id=u.cycle_id AND rec.goal_key=k.goal
             WHERE t.user_id=$1 AND q.source_wordlist_id=$2
+              AND ($10 OR g.skill IS DISTINCT FROM 'dictation')
               AND (k.goal IS NULL OR visible.goal IS NOT NULL)
               AND q.source_public_generation IS NOT DISTINCT FROM $3
               AND (q.custom_item_id IS NULL OR EXISTS (
@@ -328,6 +350,7 @@ async fn answer_counts(
     .bind(crate::question_bank::learning::GRADING)
     .bind(text)
     .bind(visible)
+    .bind(dictation)
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::internal)

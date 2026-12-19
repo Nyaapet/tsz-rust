@@ -35,6 +35,9 @@ pub async fn capabilities(
     {
         question_types.push(crate::learning_tasks::translation::KIND.into());
     }
+    let dictation = crate::learning_tasks::skills::dictation_enabled(&state, &headers)
+        .await
+        .unwrap_or(false);
     Json(LearningCapabilities {
         practice_features: super::learning::practice_config_capable(&headers).then(|| {
             let mut features = vec![
@@ -50,6 +53,9 @@ pub async fn capabilities(
                     .is_some_and(|s| s.split(',').any(|k| k.trim() == "skill-text-v1"))
             {
                 features.push("skill_text_v1".into());
+                if dictation {
+                    features.push("dictation_v1".into());
+                }
             }
             if handwriting_supported {
                 features.push("spelling_handwriting_v1".into());
