@@ -1447,3 +1447,126 @@ async fn study_board_prioritizes_old_active_run_before_pagination(pool: PgPool) 
     .await;
     assert_eq!(status, 400);
 }
+
+#[sqlx::test]
+async fn study_board_skips_lower_ranked_direct_practice(pool: PgPool) {
+    let (state, auth, list) = fixture(&pool, 2).await;
+    let (older, _) = create_plan(&state, &auth, list, None).await;
+    let first = open(&state, &auth, &older).await;
+    let (newer, _) = create_plan(&state, &auth, list, None).await;
+    let second = open(&state, &auth, &newer).await;
+    sqlx::query("UPDATE learning_tasks SET direct_practice_key=uuid_send(id) WHERE user_id=$1")
+        .bind(auth.subject)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // A writer touching a lower priority run must not stall the overview.
+    let mut writer = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM learning_runs WHERE id=$1 FOR UPDATE")
+        .bind(serde_json::from_value::<Uuid>(first["id"].clone()).unwrap())
+        .fetch_one(&mut *writer)
+        .await
+        .unwrap();
+    let read = || {
+        call(
+            &state,
+            &auth,
+            "GET",
+            "/api/v1/me/study-overview",
+            Value::Null,
+        )
+    };
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), read()).await;
+    writer.rollback().await.unwrap();
+    let (status, board) = result.expect("overview loaded an unnecessary direct run");
+    assert_eq!(status, 200, "{board}");
+    assert_eq!(board["featured"]["run_id"], second["id"]);
+    assert_eq!(board["upcoming_total"], 0);
+    answer_n(&state, &auth, &second, 2).await;
+    let (_, board) = read().await;
+    assert_eq!(board["featured"]["run_id"], first["id"]);
+    let (_, page) = call(&state, &auth, "GET", "/api/v1/me/study-tasks", Value::Null).await;
+    assert_eq!(page["pagination"]["total"], 0);
+}
+
+#[sqlx::test]
+async fn study_board_rechecks_membership_after_readding_an_entry(pool: PgPool) {
+    let (state, auth, list) = fixture(&pool, 2).await;
+    let (plan, _) = create_plan(&state, &auth, list, Some(2)).await;
+    let board = || call(&state, &auth, "GET", "/api/v1/me/study-tasks", Value::Null);
+    let (_, before) = board().await;
+    assert_eq!(before["items"][0]["action"], "start");
+    sqlx::query(
+        "UPDATE wordlist_items SET learning_membership_id=gen_random_uuid() WHERE wordlist_id=$1",
+    )
+    .bind(list)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, page) = board().await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["items"][0]["id"], plan["task"]["id"]);
+    assert_eq!(page["items"][0]["blocked"], true);
+    assert_eq!(page["items"][0]["action"], "unavailable");
+    let (_, overview) = call(
+        &state,
+        &auth,
+        "GET",
+        "/api/v1/me/study-overview",
+        Value::Null,
+    )
+    .await;
+    assert!(overview["featured"].is_null());
+}
+
+#[sqlx::test]
+async fn study_board_rechecks_owner_after_waiting_for_publication(pool: PgPool) {
+    use crate::account_deletion_support::{apply, deadline, setup_bound};
+    let timed = controlled_clock(&pool).await;
+    let (owner_state, owner, list) = fixture(&timed, 2).await;
+    let entry = list_entry(&timed, list).await;
+    sqlx::query("UPDATE wordlists SET state='published' WHERE id=$1")
+        .bind(list)
+        .execute(&timed)
+        .await
+        .unwrap();
+    let (state, auth) = setup_bound(&timed).await;
+    sqlx::query(
+        "INSERT INTO student_profiles(user_id,cefr_level,english_variant) VALUES($1,'A1','BrE')",
+    )
+    .bind(auth.subject)
+    .execute(&timed)
+    .await
+    .unwrap();
+    create_plan(&state, &auth, list, None).await;
+    let deletion = apply(&owner_state, &owner, "0").await;
+    deadline(&timed, deletion.id, 1000).await;
+    let mut blocker = timed.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar(
+        "SELECT pg_backend_pid() FROM lexicon_next.entries WHERE id=$1 FOR UPDATE",
+    )
+    .bind(entry)
+    .fetch_one(&mut *blocker)
+    .await
+    .unwrap();
+    let release = async {
+        tokio::time::timeout(std::time::Duration::from_secs(5),async {
+            while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))")
+                .bind(pid).fetch_one(&timed).await.unwrap(){
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        sqlx::query("UPDATE plan_clock.instant SET at=at+interval '2 seconds'")
+            .execute(&timed)
+            .await
+            .unwrap();
+        blocker.commit().await.unwrap();
+    };
+    let ((status, page), ()) = tokio::join!(
+        call(&state, &auth, "GET", "/api/v1/me/study-tasks", Value::Null),
+        release
+    );
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["items"][0]["action"], "unavailable", "{page}");
+    timed.close().await;
+}

@@ -1,6 +1,87 @@
 //! Recompute only the affected multi-select targets, with the same availability
 //! projection as plan cards. Keep grouping metadata, never a new question or answer.
 use super::*;
+use std::collections::HashMap;
+
+pub(super) fn board_groups(candidates: &HashMap<Uuid, Candidate>) -> HashMap<Uuid, Option<Uuid>> {
+    candidates
+        .iter()
+        .map(|(id, candidate)| {
+            (
+                *id,
+                candidate
+                    .answer
+                    .multi_select
+                    .as_ref()
+                    .map(|m| m.structure_id),
+            )
+        })
+        .collect()
+}
+
+// A new distractor can turn an empty result into a usable one. Invalidate
+// both positive and negative results on any catalogue or source revision.
+pub(super) async fn board_version(
+    tx: &mut Tx<'_>,
+    task: &LearningTask,
+    access: &SourceAccess,
+    rows: &[Unit],
+) -> Result<serde_json::Value, AppError> {
+    let lists: Vec<_> = task
+        .wordlist_ids
+        .iter()
+        .map(|id| (id, access.lists.get(id)))
+        .collect();
+    let mut targets: Vec<_> = stale_targets(rows, access).into_values().collect();
+    targets.sort_unstable();
+    // The single-choice catalogue counter does not cover asynchronous
+    // multi-select reviews or the formal evidence and spelling labels.
+    // Scope review material to this cycle and store only its digest.
+    let publications: Vec<_> = rows
+        .iter()
+        .filter_map(|u| u.question.publication_id)
+        .collect();
+    let inputs: String = sqlx::query_scalar(
+        "SELECT encode(sha256(convert_to(jsonb_build_array(
+            (SELECT coalesce(sum(revision),0) FROM learning_source.choice_preview_catalogue_version),
+            (SELECT revision FROM dictionary.multiselect_evidence_release),
+            (SELECT jsonb_build_array(c.input_sha256,c.source_version,c.parser_version)
+               FROM dictionary.content_imports c JOIN dictionary.datasets d ON d.id=c.dataset_id
+              WHERE d.status='active'),
+            (SELECT jsonb_agg(jsonb_build_array(code,name_zh) ORDER BY code) FROM catalog.sub_parts_of_speech),
+            (SELECT jsonb_agg(jsonb_build_array(cache_key,result,pending) ORDER BY cache_key)
+               FROM learning_source.multiselect_review_jobs WHERE publication_id=ANY($1))
+        )::text, 'UTF8')), 'hex')",
+    ).bind(publications).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
+    Ok(serde_json::json!([
+        2,
+        inputs,
+        task.revision,
+        lists,
+        targets
+    ]))
+}
+
+pub(super) async fn cache_groups(
+    tx: &mut Tx<'_>,
+    cycle: Uuid,
+    version: &serde_json::Value,
+    groups: &HashMap<Uuid, Option<Uuid>>,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT INTO study_replacement_cache(cycle_id,version,groups_by_unit)
+         VALUES($1,$2,$3) ON CONFLICT(cycle_id) DO UPDATE SET
+         version=excluded.version,groups_by_unit=excluded.groups_by_unit
+         WHERE study_replacement_cache.version<>excluded.version",
+    )
+    .bind(cycle)
+    .bind(version)
+    .bind(sqlx::types::Json(groups))
+    .execute(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
+    Ok(())
+}
 
 #[derive(sqlx::FromRow)]
 struct Affected {
@@ -38,7 +119,7 @@ pub(crate) async fn refresh_check_in_replacements(
                UNION ALL SELECT task_id FROM check_in_replacements WHERE dependencies @> ARRAY[$1::uuid]
            ) ORDER BY t.id")
         .bind(entry).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
-    project(tx, affected).await
+    project(tx, affected, false).await
 }
 
 // Existing plans may have lost an option before this migration was installed.
@@ -53,7 +134,8 @@ pub(crate) async fn backfill_replacements(pool: &PgPool) -> Result<(), AppError>
              WHERE ($1::uuid IS NULL OR t.id>$1) AND t.task_type='daily' AND t.question_type='multi_select_en_to_zh'
                AND t.state='active' AND (t.ends_at IS NULL OR t.ends_at>clock_timestamp())
                AND NOT EXISTS(SELECT FROM private_practice.grants g WHERE g.wordlist_id=ANY(t.wordlist_ids))
-               AND NOT EXISTS(SELECT FROM check_in_replacements x WHERE x.task_id=t.id AND x.cycle_id=c.id)
+               AND (NOT EXISTS(SELECT FROM check_in_replacements x WHERE x.task_id=t.id AND x.cycle_id=c.id)
+                    OR NOT EXISTS(SELECT FROM study_replacement_cache b WHERE b.cycle_id=c.id))
                AND EXISTS(SELECT FROM learning_cycle_units u WHERE u.cycle_id=c.id
                      AND u.answer_snapshot->>'multi_select' IS NOT NULL
                      AND NOT check_in_available(u.answer_snapshot,true))
@@ -63,12 +145,12 @@ pub(crate) async fn backfill_replacements(pool: &PgPool) -> Result<(), AppError>
             return Ok(());
         };
         cursor = Some(last.task.id);
-        project(&mut tx, batch).await?;
+        project(&mut tx, batch, true).await?;
         tx.commit().await.map_err(AppError::internal)?;
     }
 }
 
-async fn project(tx: &mut Tx<'_>, affected: Vec<Affected>) -> Result<(), AppError> {
+async fn project(tx: &mut Tx<'_>, affected: Vec<Affected>, backfill: bool) -> Result<(), AppError> {
     for Affected {
         user_id,
         task,
@@ -82,9 +164,11 @@ async fn project(tx: &mut Tx<'_>, affected: Vec<Affected>) -> Result<(), AppErro
                 .await
                 .map_err(AppError::internal)?;
         let Some(cycle) = cycle else { continue };
+        let catalogue = preview_cache::catalogue_version(tx).await?;
         let rows = units(tx, cycle.id).await?;
         let questions: Vec<_> = rows.iter().map(|u| &u.question).collect();
         let access = projection_sources(tx, user_id, &task.wordlist_ids, &questions).await?;
+        let version = board_version(tx, &task, &access, &rows).await?;
         let replacements = replacement_options(
             tx,
             &task,
@@ -95,6 +179,14 @@ async fn project(tx: &mut Tx<'_>, affected: Vec<Affected>) -> Result<(), AppErro
             ReplacementUse::Availability,
         )
         .await?;
+        if access.practice_run.is_none()
+            && access.lists.len() == task.wordlist_ids.len()
+            && catalogue == preview_cache::catalogue_version(tx).await?
+        {
+            // Use the pre-computation stamp so later review results cannot
+            // be attributed to a calculation which did not observe them.
+            cache_groups(tx, cycle.id, &version, &board_groups(&replacements)).await?;
+        }
         let mut groups = serde_json::Map::new();
         let mut dependencies = std::collections::BTreeSet::new();
         for (unit, candidate) in replacements {
@@ -114,15 +206,19 @@ async fn project(tx: &mut Tx<'_>, affected: Vec<Affected>) -> Result<(), AppErro
             }
             groups.insert(unit.to_string(), serde_json::json!(group.unwrap_or(unit)));
         }
+        // Warming a missing board cache must not rewrite an existing
+        // calendar or fire its check-in refresh trigger during startup.
         sqlx::query(
             "INSERT INTO check_in_replacements(task_id,cycle_id,groups_by_unit,dependencies)
              VALUES($1,$2,$3,$4) ON CONFLICT(task_id) DO UPDATE SET cycle_id=excluded.cycle_id,
-                groups_by_unit=excluded.groups_by_unit,dependencies=excluded.dependencies",
+                groups_by_unit=excluded.groups_by_unit,dependencies=excluded.dependencies
+             WHERE NOT $5 OR check_in_replacements.cycle_id<>excluded.cycle_id",
         )
         .bind(task.id)
         .bind(cycle.id)
         .bind(sqlx::types::Json(groups))
         .bind(Vec::from_iter(dependencies))
+        .bind(backfill)
         .execute(&mut **tx)
         .await
         .map_err(AppError::internal)?;

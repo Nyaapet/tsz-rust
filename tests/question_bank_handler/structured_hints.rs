@@ -463,12 +463,35 @@ async fn check_in_counts_single_choice_replacements(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::query("DELETE FROM study_replacement_cache WHERE cycle_id IN (SELECT id FROM learning_cycles WHERE task_id=$1)")
+        .bind(tid).execute(&pool).await.unwrap();
+    let board = "/api/v1/me/study-tasks";
+    let live = structured_request(&f, "GET", board, Value::Null).await;
+    assert_eq!(live["items"][0]["total"], 5, "{live}");
     sqlx::query("SELECT check_in_personal($1,check_in_day(now()))")
         .bind(tid)
         .execute(&pool)
         .await
         .unwrap();
     tsz_rust::check_ins::backfill(&pool).await.unwrap();
+    let projected = structured_request(&f, "GET", board, Value::Null).await;
+    assert_eq!(projected, live);
+    let overview = structured_request(&f, "GET", "/api/v1/me/study-overview", Value::Null).await;
+    assert_eq!(overview["featured"], live["items"][0]);
+    sqlx::query("UPDATE dictionary.datasets SET status='retired' WHERE status='active'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let changed = structured_request(&f, "GET", board, Value::Null).await;
+    let detail = structured_request(&f, "GET", &format!("{path}/{tid}"), Value::Null).await;
+    assert_eq!(
+        changed["items"][0]["total"], detail["today_available_count"],
+        "{changed}"
+    );
+    sqlx::query("UPDATE dictionary.datasets SET status='active' WHERE version='choice-fixture'")
+        .execute(&pool)
+        .await
+        .unwrap();
     let (_, m) = call(&f, "GET", "/api/v1/me/check-ins", Value::Null).await;
     let run = structured_request(
         &f,

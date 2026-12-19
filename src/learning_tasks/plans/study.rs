@@ -256,11 +256,11 @@ impl Candidate {
 }
 
 #[derive(sqlx::FromRow)]
-struct Activity {
-    id: Uuid,
+pub(super) struct Activity {
+    pub(super) id: Uuid,
     created_at: DateTime<Utc>,
     last_at: Option<DateTime<Utc>>,
-    direct: bool,
+    pub(super) direct: bool,
 }
 
 async fn candidates(
@@ -316,23 +316,31 @@ async fn candidates(
     let meta = if source == StudyFilter::Class {
         vec![]
     } else {
+        // Direct practice can only win the single resume slot. Order those
+        // candidates like the final sort, before reading any question snapshots.
         sqlx::query_as::<_, Activity>(
             "SELECT t.id,t.created_at,t.direct_practice_key IS NOT NULL AS direct,
-                (SELECT GREATEST(r.started_at,(SELECT max(a.accepted_at) FROM learning_answers a WHERE a.run_id=r.id))
-                 FROM learning_runs r WHERE r.task_id=t.id AND r.user_id=t.user_id ORDER BY r.started_at DESC,r.id DESC LIMIT 1) last_at
-             FROM learning_tasks t WHERE t.user_id=$1 AND t.state=$2 AND ($3 OR t.direct_practice_key IS NULL)",
+                    GREATEST(r.started_at,(SELECT max(a.accepted_at) FROM learning_answers a WHERE a.run_id=r.id)) last_at
+             FROM learning_tasks t
+             LEFT JOIN LATERAL (
+                 SELECT id,started_at,state,expires_at FROM learning_runs
+                 WHERE task_id=t.id AND user_id=t.user_id ORDER BY started_at DESC,id DESC LIMIT 1
+             ) r ON true
+             WHERE t.user_id=$1 AND t.state=$2 AND (t.direct_practice_key IS NULL OR
+                 ($3 AND r.state='active' AND (r.expires_at IS NULL OR r.expires_at>$4)))
+             ORDER BY last_at DESC NULLS LAST,t.end_date ASC NULLS LAST,t.created_at DESC,t.id",
         )
         .bind(auth.subject)
-        .bind(if history{LearningTaskState::Archived}else{LearningTaskState::Active})
+        .bind(if history { LearningTaskState::Archived } else { LearningTaskState::Active })
         .bind(overview)
- .fetch_all(&mut *tx).await.map_err(AppError::internal)?
+        .bind(at)
+        .fetch_all(&mut *tx).await.map_err(AppError::internal)?
     };
     tx.commit().await.map_err(AppError::internal)?;
     if !meta.is_empty() {
-        let by_id: HashMap<_, _> = meta.into_iter().map(|m| (m.id, m)).collect();
         let plans =
-            queries::board_plans(&state.pool, auth, plan_filter(headers), history, overview)
-                .await?;
+            queries::board_plans(&state.pool, auth, plan_filter(headers), history, &meta).await?;
+        let by_id: HashMap<_, _> = meta.into_iter().map(|m| (m.id, m)).collect();
         for p in plans {
             let Some(m) = by_id.get(&p.task.id) else {
                 continue;

@@ -505,7 +505,72 @@ enum SourceScope<'a> {
     All,
     Selected(&'a [Uuid]),
     Projection(&'a [Uuid]),
-    Memberships,
+    Memberships(Option<&'a [Uuid]>),
+}
+
+/// A board only needs membership and generation for plain cycle questions.
+/// Never share run-specific deletion grace or a candidate pool across cycles.
+pub(super) struct BoardSources {
+    access: SourceAccess,
+    generations: HashMap<Uuid, i64>,
+}
+
+impl BoardSources {
+    pub(super) async fn load(
+        tx: &mut Tx<'_>,
+        auth: &AuthUser,
+        lists: &[Uuid],
+        cycles: &[Uuid],
+    ) -> Result<Option<Self>, AppError> {
+        let entries: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT DISTINCT entry_id FROM learning_cycle_units
+             WHERE cycle_id=ANY($1) AND entry_id IS NOT NULL ORDER BY entry_id LIMIT 1001",
+        )
+        .bind(cycles)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+        if entries.is_empty() || entries.len() > 1000 {
+            return Ok(None);
+        }
+        let access = source_access(
+            tx,
+            auth.subject,
+            lists,
+            SourceScope::Memberships(Some(&entries)),
+            None,
+        )
+        .await?;
+        let rows: Vec<(Uuid, i64)> = sqlx::query_as(
+            "SELECT entry_id,wordlist_archive_generation FROM private_practice.current_publications
+             WHERE entry_id=ANY($1) AND is_next AND teaching_eligible",
+        )
+        .bind(&entries)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+        Ok(Some(Self {
+            access,
+            generations: rows.into_iter().collect(),
+        }))
+    }
+
+    pub(super) fn supports(q: &QuestionRow) -> bool {
+        q.custom_item_id.is_none()
+            && ["choice", "multi_select", "dictation"].iter().all(|key| {
+                q.answer_snapshot
+                    .get(key)
+                    .is_none_or(serde_json::Value::is_null)
+            })
+    }
+
+    pub(super) fn can_practice(&self, q: &QuestionRow) -> bool {
+        self.access.has_membership(q)
+            && q.entry_id
+                .and_then(|id| self.generations.get(&id))
+                .is_some_and(|g| Some(*g) == q.entry_archive_generation)
+            && super::question::valid_question(q)
+    }
 }
 
 /// Progress reads the whole list, loading publication snapshots in bounded batches.
@@ -514,7 +579,14 @@ pub(super) async fn progress_memberships(
     auth: &AuthUser,
     id: Uuid,
 ) -> Result<SourceAccess, AppError> {
-    source_access(tx, auth.subject, &[id], SourceScope::Memberships, None).await
+    source_access(
+        tx,
+        auth.subject,
+        &[id],
+        SourceScope::Memberships(None),
+        None,
+    )
+    .await
 }
 
 /// The caller must check teacher ownership and the class sharing policy before projection.
@@ -585,11 +657,12 @@ async fn source_access(
         .collect();
     let fixed_entries = match scope {
         SourceScope::Selected(entries) | SourceScope::Projection(entries) => Some(entries),
-        _ => None,
+        SourceScope::Memberships(entries) => entries,
+        SourceScope::All => None,
     };
     let members:Vec<(Uuid,Uuid,Uuid)>=sqlx::query_as("SELECT wordlist_id,entry_id,learning_membership_id FROM wordlist_items WHERE wordlist_id=ANY($1) AND entry_id IS NOT NULL AND ($2::uuid[] IS NULL OR entry_id=ANY($2)) ORDER BY array_position($1,wordlist_id),position").bind(&visible_ids).bind(fixed_entries).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
     let mut entry_ids: Vec<_> = match scope {
-        SourceScope::Memberships => vec![],
+        SourceScope::Memberships(_) => vec![],
         SourceScope::Selected(entries) | SourceScope::Projection(entries) => entries.to_vec(),
         SourceScope::All => members.iter().map(|(_, e, _)| *e).collect(),
     };
@@ -603,6 +676,9 @@ async fn source_access(
     } else {
         published::read_learning_in(tx, &entry_ids).await?
     };
+    if let SourceScope::Memberships(Some(ids)) = scope {
+        published::lock_learning_entries(tx, ids).await?;
+    }
     // Entry locks may have waited across an owner's deletion deadline or the grace
     // deadline. Project only after rechecking both with the database clock.
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
@@ -742,13 +818,15 @@ impl SourceAccess {
                 .is_none_or(|generation| generations.contains_key(&generation));
             return generation_matches && entry_available;
         }
+        entry_available && self.has_membership(q)
+    }
+    fn has_membership(&self, q: &QuestionRow) -> bool {
         self.lists
             .get(&q.source_wordlist_id)
             .is_some_and(|(_, generation)| *generation == q.source_public_generation)
             && q.entry_id
                 .and_then(|e| self.members.get(&(q.source_wordlist_id, e)))
                 == Some(&q.source_membership_id)
-            && entry_available
     }
     pub fn learning_sources(&self, profile: &str) -> Result<Vec<LearningSource>, AppError> {
         self.ordered
