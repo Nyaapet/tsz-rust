@@ -264,6 +264,22 @@ async fn skill_multiselect_tracks_missing_sense_only(pool: PgPool) {
             .count(),
         1
     );
+    // If the first sense is retired, the remaining one must own the attempt.
+    let entry: Uuid = serde_json::from_value(progress["items"][0]["item_id"].clone()).unwrap();
+    let primary:Uuid=sqlx::query_scalar("SELECT split_part(recognition_keys[1],':',3)::uuid FROM learning_skill_goals WHERE skill='multi_select'").fetch_one(&pool).await.unwrap();
+    wordlists_support::next::republish(&pool, entry, |d| {
+        d["senses"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|s| s["id"] != json!(primary));
+    })
+    .await;
+    let updated = api(&f, "GET", &path, Value::Null).await;
+    let remaining = updated["items"][0]["units"].as_array().unwrap();
+    assert_eq!(remaining.len(), 1, "{updated}");
+    let result = &remaining[0]["results"][0];
+    assert_eq!(result["answered"], 1, "{updated}");
+    assert!(result.get("shared_attempts").is_none(), "{updated}");
 }
 
 #[sqlx::test]
