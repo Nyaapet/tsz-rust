@@ -150,7 +150,8 @@ impl Job {
         if updated.rows_affected() == 0 {
             return Ok(());
         }
-        if let Some(entry) = entry {
+        // Do not hide accepted entries from the Review queue on a transient failure.
+        if let Some(entry) = entry.filter(|_| self.state != Review) {
             sqlx::query(
                 "UPDATE dictation_batch_items SET error=$3 WHERE batch_id=$1 AND entry_id=$2",
             )
@@ -178,7 +179,7 @@ impl Job {
         entry: Uuid,
         old: Uuid,
         items: &[Item],
-    ) -> Result<()> {
+    ) -> Result<Uuid> {
         let mut bindings = Vec::new();
         for item in items {
             let pin = item.verified(tx).await?;
@@ -219,7 +220,7 @@ impl Job {
             json!({"entry":entry,"previous":old,"publication":publication}),
         )
         .await?;
-        Ok(())
+        Ok(publication)
     }
 
     async fn save_machine_review(
@@ -262,9 +263,10 @@ impl Job {
         {
             let mut word = tx.begin().await.map_err(AppError::internal)?;
             let published = async {
-                self.publish_entry(state, &mut word, entry, old, items)
+                let publication = self
+                    .publish_entry(state, &mut word, entry, old, items)
                     .await?;
-                register::import_entry(&mut word, self.id, entry).await
+                register::import_entry(&mut word, self.id, entry, publication).await
             }
             .await;
             if let Err(err) = published {
@@ -329,6 +331,8 @@ impl Job {
             "自动识别已有请求记录，请人工核对"
         } else if speech.is_none() {
             "自动识别服务未配置，请人工核对"
+        } else if !crate::speech::follow_along::dictation_supported_text(&item.candidate.sentence) {
+            "正文含自动识别不支持的符号，请人工核对"
         } else if let Err(err) = item.verified(&mut tx).await {
             if err.status_code().is_server_error() {
                 return Err(err);
@@ -532,7 +536,7 @@ impl Job {
             }
             Publishing => {
                 self.publish_entry(state, &mut tx, entry, old, &items)
-                    .await?
+                    .await?;
             }
             Review => return self.automatic_review(state, tx, entry, old, &items).await,
             _ => return Err(invalid()),

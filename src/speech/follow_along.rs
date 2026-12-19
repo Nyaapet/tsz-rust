@@ -336,6 +336,30 @@ impl AzureResult {
     }
 }
 
+pub(crate) fn dictation_supported_text(text: &str) -> bool {
+    key_v1(text).chars().all(|c| {
+        c.is_alphanumeric()
+            || c.is_whitespace()
+            || matches!(
+                c,
+                '.' | ','
+                    | '?'
+                    | '!'
+                    | ':'
+                    | ';'
+                    | '\''
+                    | '-'
+                    | '"'
+                    | '“'
+                    | '”'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+            )
+    })
+}
+
 fn dictation_tokens(text: &str) -> Vec<String> {
     key_v1(text)
         .split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '-'))
@@ -348,13 +372,13 @@ fn dictation_tokens(text: &str) -> Vec<String> {
 fn dictation_transcript_matches(sentence: &str, result: &AzureResult) -> bool {
     let expected = dictation_tokens(sentence);
     result.recognition_status == RecognitionStatus::Success
+        && dictation_supported_text(sentence)
         && !expected.is_empty()
         && result.nbest.first().is_some_and(|best| {
             best.confidence.is_some_and(|n| (0.85..=1.0).contains(&n))
-                && best
-                    .lexical
-                    .as_deref()
-                    .is_some_and(|text| dictation_tokens(text) == expected)
+                && best.lexical.as_deref().is_some_and(|text| {
+                    dictation_supported_text(text) && dictation_tokens(text) == expected
+                })
         })
 }
 
@@ -844,6 +868,10 @@ mod dictation_policy_tests {
         assert!(dictation_transcript_matches(
             "We’re at the centre!",
             &result("we're at the centre", 0.90)
+        ));
+        assert!(!dictation_transcript_matches(
+            "Use C++ today.",
+            &result("use c today", 0.99)
         ));
         for (text, confidence) in [
             ("we're at the center", 0.99),

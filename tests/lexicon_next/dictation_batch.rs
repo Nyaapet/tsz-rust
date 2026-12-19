@@ -600,6 +600,32 @@ async fn dictation_auto_review_reuses_assets_and_registers_by_entry(pool: PgPool
     assert!(!tsz_rust::dictation_batches::run_once(&state).await.unwrap());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     state.dictation_auto_review_batch = Some(id);
+    for _ in 0..2 {
+        tsz_rust::dictation_batches::run_once(&state).await.unwrap();
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    sqlx::raw_sql(
+        "CREATE FUNCTION fail_dictation_import() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN RAISE EXCEPTION 'isolated transient failure'; END $$;
+         CREATE TRIGGER fixture_import_failure BEFORE INSERT ON learning_dictation_materials
+         FOR EACH ROW EXECUTE FUNCTION fail_dictation_import();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    tsz_rust::dictation_batches::run_once(&state).await.unwrap();
+    let paused = call(&state, "GET", "", Value::Null).await.1;
+    assert_eq!(paused["state"], "paused", "{paused}");
+    assert_eq!(paused["accepted"], 2);
+    assert_eq!(paused["published"], 0);
+    sqlx::query("DROP TRIGGER fixture_import_failure ON learning_dictation_materials")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        call(&state, "POST", "/resume", Value::Null).await.0,
+        StatusCode::OK
+    );
     for _ in 0..8 {
         tsz_rust::dictation_batches::run_once(&state).await.unwrap();
     }
@@ -621,6 +647,25 @@ async fn dictation_auto_review_reuses_assets_and_registers_by_entry(pool: PgPool
         assert_eq!(left["asset_id"], right["asset_id"]);
         assert_eq!(left["sha256"], right["sha256"]);
     }
+    // An already registered entry can leave the current catalogue while
+    // another entry in the same batch is still waiting for a decision.
+    let first: (i64, i64) =
+        sqlx::query_as("SELECT revision,lifecycle_revision FROM lexicon_next.entries WHERE id=$1")
+            .bind(Uuid::parse_str(rows[0]["entry_id"].as_str().unwrap()).unwrap())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let (status, archived) = full_call(
+        &state,
+        actor,
+        "POST",
+        "/workspace/commands",
+        json!({"request_id":Uuid::now_v7(),"action":"archive","items":[{
+            "entry_id":rows[0]["entry_id"],"base_revision":first.0,"base_lifecycle_revision":first.1
+        }]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{archived}");
     state.dictation_auto_review_batch = None;
     let item = &partial["items"][2];
     assert_eq!(
@@ -641,8 +686,15 @@ async fn dictation_auto_review_reuses_assets_and_registers_by_entry(pool: PgPool
     }
     let done = call(&state, "GET", "", Value::Null).await.1;
     assert_eq!(done["state"], "completed", "{done}");
-    assert_eq!(done["imported"], 3);
+    assert_eq!(done["imported"], 1);
     assert_eq!(done["spent_characters"], budget);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM learning_dictation_materials")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        3,
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     server.abort();
 }
