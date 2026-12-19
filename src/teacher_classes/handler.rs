@@ -38,12 +38,20 @@ pub async fn wordlist_selection(
     responses((status=200,body=TeacherClassList),(status=400),(status=401),(status=403),(status=404),(status=422)),security(("bearer_auth"=[])))]
 pub async fn wordlist_matches(
     State(state): State<AppState>,
+    headers: HeaderMap,
     auth: AuthUser,
     ApiQuery(query): ApiQuery<ClassSearch>,
     ApiJson(input): ApiJson<ClassWordlistQuery>,
 ) -> Result<Json<TeacherClassList>, AppError> {
     Ok(Json(
-        service::classes(&state.pool, auth.subject, query, Some(&input.wordlist_ids)).await?,
+        service::classes(
+            &state.pool,
+            auth.subject,
+            query,
+            Some(&input.wordlist_ids),
+            assignment_v2(&headers),
+        )
+        .await?,
     ))
 }
 
@@ -51,11 +59,19 @@ pub async fn wordlist_matches(
     responses((status=200,body=TeacherClassList),(status=401),(status=403),(status=422)),security(("bearer_auth"=[])))]
 pub async fn classes(
     State(state): State<AppState>,
+    headers: HeaderMap,
     auth: AuthUser,
     ApiQuery(query): ApiQuery<ClassSearch>,
 ) -> Result<Json<TeacherClassList>, AppError> {
     Ok(Json(
-        service::classes(&state.pool, auth.subject, query, None).await?,
+        service::classes(
+            &state.pool,
+            auth.subject,
+            query,
+            None,
+            assignment_v2(&headers),
+        )
+        .await?,
     ))
 }
 
@@ -89,10 +105,13 @@ pub async fn create_class(
     responses((status=200,body=TeacherClass),(status=401),(status=403),(status=404)),security(("bearer_auth"=[])))]
 pub async fn class_detail(
     State(state): State<AppState>,
+    headers: HeaderMap,
     auth: AuthUser,
     ApiPath(id): ApiPath<Uuid>,
 ) -> Result<Json<TeacherClass>, AppError> {
-    Ok(Json(service::detail(&state.pool, auth.subject, id).await?))
+    Ok(Json(
+        service::detail(&state.pool, auth.subject, id, assignment_v2(&headers)).await?,
+    ))
 }
 
 #[utoipa::path(patch,path="/api/v1/teacher/classes/{id}",tag="teacher-classes",params(("id"=Uuid,Path)),
@@ -100,12 +119,20 @@ pub async fn class_detail(
     responses((status=200,body=TeacherClass),(status=400),(status=401),(status=403),(status=404),(status=422)),security(("bearer_auth"=[])))]
 pub async fn update_class_campus(
     State(state): State<AppState>,
+    headers: HeaderMap,
     auth: AuthUser,
     ApiPath(id): ApiPath<Uuid>,
     ApiJson(input): ApiJson<UpdateClassCampus>,
 ) -> Result<Json<TeacherClass>, AppError> {
     Ok(Json(
-        service::update_campus(&state.pool, auth.subject, id, input).await?,
+        service::update_campus(
+            &state.pool,
+            auth.subject,
+            id,
+            input,
+            assignment_v2(&headers),
+        )
+        .await?,
     ))
 }
 
@@ -206,7 +233,15 @@ pub async fn study(
     ApiPath((id, member_id)): ApiPath<(Uuid, Uuid)>,
     ApiQuery(query): ApiQuery<StudyQuery>,
 ) -> Result<Json<ClassStudy>, AppError> {
-    let mut study = super::reports::study(&state, auth.subject, id, member_id, query).await?;
+    let mut study = super::reports::study(
+        &state,
+        auth.subject,
+        id,
+        member_id,
+        query,
+        assignment_v2(&headers),
+    )
+    .await?;
     if !question_types_capable(&headers) {
         for unit in study.wordlists.iter_mut().flat_map(|list| &mut list.units) {
             unit.graded = None;
@@ -268,32 +303,45 @@ pub async fn save_sources(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub(crate) fn assignment_v2(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-tsz-class-task-types")
+        .is_some_and(|v| v == "v2")
+}
 pub(super) fn question_types_capable(headers: &HeaderMap) -> bool {
     headers
         .get("x-tsz-class-task-types")
-        .is_some_and(|v| v == "v1")
+        .is_some_and(|v| v == "v1" || v == "v2")
 }
 
 #[utoipa::path(get,path="/api/v1/teacher/task-question-types",tag="teacher-classes",
- responses((status=200,body=ClassTaskQuestionTypes),(status=401),(status=403)),security(("bearer_auth"=[])))]
+ responses((status=200,body=AssignmentCapabilities),(status=401),(status=403)),security(("bearer_auth"=[])))]
 pub async fn task_question_types(
     State(state): State<AppState>,
     auth: AuthUser,
-) -> Result<Json<ClassTaskQuestionTypes>, AppError> {
+    headers: HeaderMap,
+) -> Result<Json<AssignmentCapabilities>, AppError> {
     use crate::learning_tasks::plans::dto::PracticeQuestionType::*;
-    let _tx = super::common::teacher(&state, auth.subject).await?;
-    Ok(Json(ClassTaskQuestionTypes {
-        question_types: [
-            SingleChoice,
-            MultiSelect,
-            Spelling,
-            FollowAlong,
-            Translation,
-        ]
-        .into_iter()
-        .filter(|kind| super::publish::type_available(&state, *kind))
-        .collect(),
-    }))
+    let mut tx = super::common::teacher(&state, auth.subject).await?;
+    if assignment_v2(&headers) {
+        return Ok(Json(AssignmentCapabilities::Current(
+            super::publish::assignment::capabilities(&state, &mut tx).await?,
+        )));
+    }
+    Ok(Json(AssignmentCapabilities::Legacy(
+        ClassTaskQuestionTypes {
+            question_types: [
+                SingleChoice,
+                MultiSelect,
+                Spelling,
+                FollowAlong,
+                Translation,
+            ]
+            .into_iter()
+            .filter(|kind| super::publish::type_available(&state, *kind))
+            .collect(),
+        },
+    )))
 }
 
 #[utoipa::path(get,path="/api/v1/teacher/tasks",tag="teacher-classes",
@@ -305,7 +353,8 @@ pub async fn tasks(
     headers: HeaderMap,
     ApiQuery(query): ApiQuery<TaskQuery>,
 ) -> Result<Json<ClassTasks>, AppError> {
-    let mut tasks = super::reports::tasks(&state, auth.subject, query).await?;
+    let mut tasks =
+        super::reports::tasks(&state, auth.subject, query, assignment_v2(&headers)).await?;
     if !question_types_capable(&headers) {
         for task in &mut tasks.items {
             task.question_types = None;
@@ -324,7 +373,8 @@ pub async fn task(
     ApiPath(id): ApiPath<Uuid>,
     ApiQuery(query): ApiQuery<ClassFilter>,
 ) -> Result<Json<ClassTaskDetail>, AppError> {
-    let mut detail = super::reports::task(&state, auth.subject, id, query).await?;
+    let mut detail =
+        super::reports::task(&state, auth.subject, id, query, assignment_v2(&headers)).await?;
     if !question_types_capable(&headers) {
         detail.task.question_types = None;
     }
@@ -332,29 +382,66 @@ pub async fn task(
 }
 
 #[utoipa::path(post,path="/api/v1/teacher/tasks/preview",tag="teacher-classes",
- request_body=TaskDraft,
- responses((status=200,body=TaskPreview),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
+ request_body=AssignmentPreviewRequest,
+ responses((status=200,body=AssignmentPreviewResponse),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
 pub async fn preview_task(
     State(state): State<AppState>,
     auth: AuthUser,
-    ApiJson(input): ApiJson<TaskDraft>,
-) -> Result<Json<TaskPreview>, AppError> {
+    headers: HeaderMap,
+    ApiJson(input): ApiJson<AssignmentPreviewRequest>,
+) -> Result<Json<AssignmentPreviewResponse>, AppError> {
+    Ok(Json(match input {
+        AssignmentPreviewRequest::Current(d) if assignment_v2(&headers) => {
+            AssignmentPreviewResponse::Current(Box::new(
+                super::publish::assignment::preview(&state, auth.subject, d).await?,
+            ))
+        }
+        AssignmentPreviewRequest::Legacy(d) if !assignment_v2(&headers) => {
+            AssignmentPreviewResponse::Legacy(
+                super::publish::preview_task(&state, auth.subject, d).await?,
+            )
+        }
+        _ => return Err(super::common::invalid("请使用匹配的任务版本")),
+    }))
+}
+
+#[utoipa::path(post,path="/api/v1/teacher/tasks/preview/members",tag="teacher-classes",
+ request_body=TaskPreviewMembersInput,
+ responses((status=200,body=TaskPreviewMembers),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
+pub async fn preview_members(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    ApiJson(input): ApiJson<TaskPreviewMembersInput>,
+) -> Result<Json<TaskPreviewMembers>, AppError> {
+    if !assignment_v2(&headers) {
+        return Err(super::common::changed());
+    }
     Ok(Json(
-        super::publish::preview_task(&state, auth.subject, input).await?,
+        super::publish::assignment::members(&state, auth.subject, input).await?,
     ))
 }
 
 #[utoipa::path(post,path="/api/v1/teacher/tasks",tag="teacher-classes",
- request_body=PublishTask,
+ request_body=PublicationRequest,
  responses((status=201,body=ClassTask),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
 pub async fn publish(
     State(state): State<AppState>,
     auth: AuthUser,
-    ApiJson(input): ApiJson<PublishTask>,
+    headers: HeaderMap,
+    ApiJson(input): ApiJson<PublicationRequest>,
 ) -> Result<(StatusCode, Json<ClassTask>), AppError> {
     Ok((
         StatusCode::CREATED,
-        Json(super::publish::publish(&state, auth.subject, input).await?),
+        Json(match input {
+            PublicationRequest::Current(d) if assignment_v2(&headers) => {
+                super::publish::assignment::publish(&state, auth.subject, d).await?
+            }
+            PublicationRequest::Legacy(d) if !assignment_v2(&headers) => {
+                super::publish::publish(&state, auth.subject, d).await?
+            }
+            _ => return Err(super::common::invalid("请使用匹配的任务版本")),
+        }),
     ))
 }
 
@@ -364,9 +451,12 @@ pub async fn publish(
 pub async fn work(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     ApiQuery(query): ApiQuery<ClassWorkQuery>,
 ) -> Result<Json<ClassWorks>, AppError> {
-    Ok(Json(super::practice::work(&state, &auth, query).await?))
+    Ok(Json(
+        super::practice::work(&state, &auth, query, assignment_v2(&headers)).await?,
+    ))
 }
 
 #[utoipa::path(get,path="/api/v1/me/class-tasks/{id}/next",tag="teacher-classes",
@@ -379,7 +469,14 @@ pub async fn next(
     ApiPath(id): ApiPath<Uuid>,
 ) -> Result<Json<ClassTurn>, AppError> {
     Ok(Json(
-        super::practice::next(&state, &auth, id, question_types_capable(&headers)).await?,
+        super::practice::next(
+            &state,
+            &auth,
+            id,
+            question_types_capable(&headers),
+            assignment_v2(&headers),
+        )
+        .await?,
     ))
 }
 
@@ -390,10 +487,11 @@ pub async fn answer(
     State(state): State<AppState>,
     auth: AuthUser,
     ApiPath(id): ApiPath<Uuid>,
+    headers: HeaderMap,
     ApiJson(input): ApiJson<ClassResponse>,
 ) -> Result<Json<ClassAnswer>, AppError> {
     Ok(Json(
-        super::practice::answer(&state, &auth, id, input).await?,
+        super::practice::answer(&state, &auth, id, input, assignment_v2(&headers)).await?,
     ))
 }
 
@@ -401,9 +499,12 @@ pub async fn answer(
  responses((status=200,body=StudentClasses),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
 pub async fn joined_classes(
     State(state): State<AppState>,
+    headers: HeaderMap,
     auth: AuthUser,
 ) -> Result<Json<StudentClasses>, AppError> {
-    Ok(Json(super::student::joined_classes(&state, &auth).await?))
+    Ok(Json(
+        super::student::joined_classes(&state, &auth, assignment_v2(&headers)).await?,
+    ))
 }
 
 #[utoipa::path(get,path="/api/v1/me/classes/{class_id}",tag="teacher-classes",
@@ -411,11 +512,12 @@ pub async fn joined_classes(
  responses((status=200,body=StudentClass),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
 pub async fn student_class(
     State(state): State<AppState>,
+    headers: HeaderMap,
     auth: AuthUser,
     ApiPath(class_id): ApiPath<Uuid>,
 ) -> Result<Json<StudentClass>, AppError> {
     Ok(Json(
-        super::student::student_class(&state, &auth, class_id).await?,
+        super::student::student_class(&state, &auth, class_id, assignment_v2(&headers)).await?,
     ))
 }
 
@@ -424,12 +526,20 @@ pub async fn student_class(
  responses((status=200,body=StudentClassTasks),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
 pub async fn student_class_tasks(
     State(state): State<AppState>,
+    headers: HeaderMap,
     auth: AuthUser,
     ApiPath(class_id): ApiPath<Uuid>,
     ApiQuery(input): ApiQuery<ClassSearch>,
 ) -> Result<Json<StudentClassTasks>, AppError> {
     Ok(Json(
-        super::student::student_class_tasks(&state, &auth, class_id, input).await?,
+        super::student::student_class_tasks(
+            &state,
+            &auth,
+            class_id,
+            input,
+            assignment_v2(&headers),
+        )
+        .await?,
     ))
 }
 
@@ -438,11 +548,19 @@ pub async fn student_class_tasks(
  responses((status=200,body=StudentClassTask),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
 pub async fn student_class_task(
     State(state): State<AppState>,
+    headers: HeaderMap,
     auth: AuthUser,
     ApiPath((class_id, task_id)): ApiPath<(Uuid, Uuid)>,
 ) -> Result<Json<StudentClassTask>, AppError> {
     Ok(Json(
-        super::student::student_class_task(&state, &auth, class_id, task_id).await?,
+        super::student::student_class_task(
+            &state,
+            &auth,
+            class_id,
+            task_id,
+            assignment_v2(&headers),
+        )
+        .await?,
     ))
 }
 
@@ -499,4 +617,19 @@ pub async fn leave_class(
 ) -> Result<StatusCode, AppError> {
     super::join::leave(&state, auth.subject, class_id, input.membership_id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(post,path="/api/v1/teacher/tasks/{id}/end",tag="teacher-classes",
+ params(("id"=Uuid,Path)), request_body=EndClassTask,
+ responses((status=200,body=ClassTask),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
+pub async fn end_task(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiJson(input): ApiJson<EndClassTask>,
+) -> Result<Json<ClassTask>, AppError> {
+    Ok(Json(
+        super::reports::end(&state, auth.subject, id, input, assignment_v2(&headers)).await?,
+    ))
 }

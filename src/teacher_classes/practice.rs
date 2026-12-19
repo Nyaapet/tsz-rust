@@ -1,5 +1,6 @@
 //! A learner gets a single execution per assignment. Access is the union of the
 //! original, still-active recipient episodes. The browser never submits a score.
+use super::model::ClassQuestionType as Kind;
 use super::{
     common::*,
     model::*,
@@ -12,8 +13,8 @@ use crate::{
     error::AppError,
     learning_tasks::{
         dto::{LearningMeaningChoice, LearningMeaningOption, LearningMultiSelect},
-        plans::dto::PracticeQuestionType as Kind,
         question, repository,
+        skills::{custom, dictation},
     },
     platform::hash_json,
     state::AppState,
@@ -62,6 +63,9 @@ struct WorkView {
     removed: i32,
     closed_progress: Option<sqlx::types::Json<ClassProgress>>,
     closed_revision: Option<i64>,
+    completed_day: Option<chrono::NaiveDate>,
+    invalid_count: i64,
+    has_remedy: bool,
 }
 
 impl WorkView {
@@ -69,7 +73,19 @@ impl WorkView {
         let task = self.task;
         let closed = self.closed_progress.is_some() || self.class_names.is_empty();
         let quota = task.quota(self.total, self.answered, self.today_answered);
+        let v2 = task.assignment_version == 2;
+        let complete = self.total > 0 && self.total == self.answered;
+        let partial =
+            v2 && self.invalid_count > 0 && self.answered + self.invalid_count == self.total;
         let status = if closed {
+            "expired"
+        } else if v2 && complete {
+            "completed"
+        } else if partial {
+            "partial"
+        } else if task.ended_at.is_some() {
+            "ended"
+        } else if v2 && task.expired(day) {
             "expired"
         } else if !self.active || self.source_count == 0 {
             "paused"
@@ -88,15 +104,41 @@ impl WorkView {
         } else {
             "ready"
         };
+        let (done, limit) = if task.kind == "daily" {
+            (self.today_answered, quota)
+        } else {
+            (self.answered, self.total)
+        };
+        let batch_start = (done.min((limit - 1).max(0)) / 20) * 20;
+        let days = task
+            .end_date
+            .or_else(|| self.completed_day.map(|d| d + chrono::Days::new(7)))
+            .map(|end| (end - day).num_days());
+        let active = !closed
+            && self.active
+            && !self.wordlists.is_empty()
+            && task.ended_at.is_none()
+            && !partial
+            && !task.scheduled(day)
+            && days.is_none_or(|n| n >= 0);
         ClassWork {
+            assignment_version: v2.then_some(task.assignment_version),
+            batch_answered: v2.then_some(done - batch_start),
+            batch_total: v2.then_some((limit - batch_start).min(20)),
+            can_remedy: v2.then_some(active && self.has_remedy),
+            remedy_days_left: days.filter(|_| v2 && active),
+            invalid_count: v2.then_some(self.invalid_count),
+            shortfall: v2
+                .then(|| task.shortfall(day, self.total, self.answered, self.today_answered)),
             id: self.work_id,
             name: task.name,
             kind: task.kind,
             class_names: self.class_names,
             status: status.into(),
             blocked: !closed
+                && task.ended_at.is_none()
                 && (self.blocked || (self.answered < self.total && !self.can_continue)),
-            wordlists: if self.active && !closed {
+            wordlists: if self.active && !closed && task.ended_at.is_none() {
                 self.wordlists
             } else {
                 vec![]
@@ -119,7 +161,9 @@ impl WorkView {
 }
 
 pub(crate) enum WorkScope<'a> {
-    Mine,
+    Mine {
+        v2: bool,
+    },
     Filtered {
         ids: &'a [Uuid],
         day: chrono::NaiveDate,
@@ -141,8 +185,9 @@ pub(crate) async fn load(
     limit: i64,
     offset: i64,
 ) -> Result<Vec<ClassWork>> {
+    let include_v2 = !matches!(scope, WorkScope::Mine { v2: false });
     let (work, member, ids, day) = match scope {
-        WorkScope::Mine => (None, None, None, None),
+        WorkScope::Mine { .. } => (None, None, None, None),
         WorkScope::Filtered { ids, day } => (None, None, Some(ids), Some(day)),
         WorkScope::One(id) => (Some(id), None, None, None),
         WorkScope::Class { member, ids } => (None, Some(member), Some(ids), None),
@@ -154,12 +199,21 @@ pub(crate) async fn load(
     };
     let rows:Vec<WorkView>=sqlx::query_as("WITH page AS MATERIALIZED (
         SELECT w.* FROM class_works w JOIN class_tasks filter_task ON filter_task.id=w.task_id
-        WHERE w.student_id=$1 AND ($2::uuid IS NULL OR w.id=$2) AND strpos(lower(filter_task.name),lower($5))>0
+        WHERE w.student_id=$1 AND ($9 OR filter_task.assignment_version=1) AND ($2::uuid IS NULL OR w.id=$2) AND strpos(lower(filter_task.name),lower($5))>0
         AND ($6::uuid[] IS NULL OR w.id=ANY($6))
         AND ($2 IS NOT NULL OR w.closed_progress IS NOT NULL OR EXISTS(SELECT FROM class_sources s WHERE s.task_id=w.task_id)
               OR EXISTS(SELECT FROM class_answers a WHERE a.work_id=w.id))
         ORDER BY w.created_at DESC,w.id DESC LIMIT $3 OFFSET $4)
-        SELECT t.*,w.id work_id,w.added,w.removed,w.closed_progress,w.closed_revision,
+        SELECT t.*,w.id work_id,w.added,w.removed,w.closed_progress,w.closed_revision,w.completed_day,
+        CASE WHEN t.ended_at IS NOT NULL THEN COALESCE((SELECT (f.summary->>'invalid_count')::bigint
+                FROM class_task_reports f WHERE f.task_id=t.id AND f.scope_id=w.id AND f.revision=t.revision),0)
+             WHEN t.assignment_version=2 THEN (SELECT count(*) FROM class_invalid_goals i WHERE i.work_id=w.id) ELSE 0 END AS invalid_count,
+        t.assignment_version=2 AND (
+            EXISTS (SELECT FROM class_remedies r JOIN class_answers a ON a.id=r.answer_id
+                    JOIN class_available_goals g ON g.work_id=r.work_id AND g.goal_id=a.goal_id
+                    WHERE r.work_id=w.id AND r.answered_at IS NULL)
+            OR EXISTS (SELECT FROM class_remedy_targets e JOIN class_available_goals g ON g.work_id=e.work_id AND g.goal_id=e.goal_id WHERE e.work_id=w.id)
+        ) AS has_remedy,
         EXISTS(SELECT FROM teacher_profiles p JOIN users u ON u.id=p.user_id WHERE p.user_id=t.teacher_id
             AND p.verified AND u.status='active' AND NOT EXISTS(SELECT FROM account_deletion_requests d WHERE d.user_id=u.id
                 AND d.status='pending' AND d.effective_at<=CASE WHEN $8 THEN transaction_timestamp() ELSE clock_timestamp() END)) active,
@@ -172,7 +226,7 @@ pub(crate) async fn load(
         CROSS JOIN LATERAL (SELECT count(*) source_count,COALESCE(bool_or(NOT allowed),false) blocked,
             COALESCE(array_agg(name ORDER BY position) FILTER(WHERE allowed),ARRAY[]::text[]) wordlists
             FROM class_work_sources s WHERE s.work_id=w.id) src ORDER BY w.created_at DESC,w.id DESC")
-        .bind(user).bind(work).bind(limit).bind(offset).bind(term).bind(ids).bind(member).bind(filtered).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
+        .bind(user).bind(work).bind(limit).bind(offset).bind(term).bind(ids).bind(member).bind(filtered).bind(include_v2).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
     Ok(rows.into_iter().map(|r| r.project(day)).collect())
 }
 
@@ -186,6 +240,7 @@ pub(super) async fn work(
     state: &AppState,
     auth: &AuthUser,
     query: ClassWorkQuery,
+    v2: bool,
 ) -> Result<ClassWorks> {
     let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
     let settings = repository::learner(&mut tx, auth).await?;
@@ -215,7 +270,7 @@ pub(super) async fn work(
         let mut tx = task_list_snapshot(&state.pool).await?;
         repository::learner(&mut tx, auth).await?;
         let day = today(&mut tx).await?;
-        let ids = task_ids_by_history(&mut tx, auth.subject, term, day, history).await?;
+        let ids = task_ids_by_history(&mut tx, auth.subject, term, day, history, v2).await?;
         let total = ids.len() as i64;
         let page: Vec<_> = ids
             .into_iter()
@@ -234,11 +289,19 @@ pub(super) async fn work(
         tx.commit().await.map_err(AppError::internal)?;
         return Ok(ClassWorks { items, total });
     }
-    let total=sqlx::query_scalar("SELECT count(*) FROM class_works w JOIN class_tasks t ON t.id=w.task_id WHERE w.student_id=$1 AND strpos(lower(t.name),lower($2))>0
+    let total=sqlx::query_scalar("SELECT count(*) FROM class_works w JOIN class_tasks t ON t.id=w.task_id WHERE w.student_id=$1 AND ($3 OR t.assignment_version=1) AND strpos(lower(t.name),lower($2))>0
         AND (w.closed_progress IS NOT NULL OR EXISTS(SELECT FROM class_sources s WHERE s.task_id=w.task_id)
               OR EXISTS(SELECT FROM class_answers a WHERE a.work_id=w.id))")
-        .bind(auth.subject).bind(term).fetch_one(&mut *tx).await.map_err(AppError::internal)?;
-    let items = load(&mut tx, auth.subject, WorkScope::Mine, term, limit, offset).await?;
+        .bind(auth.subject).bind(term).bind(v2).fetch_one(&mut *tx).await.map_err(AppError::internal)?;
+    let items = load(
+        &mut tx,
+        auth.subject,
+        WorkScope::Mine { v2 },
+        term,
+        limit,
+        offset,
+    )
+    .await?;
     tx.commit().await.map_err(AppError::internal)?;
     Ok(ClassWorks { items, total })
 }
@@ -251,13 +314,16 @@ pub(crate) async fn task_ids_by_history(
     term: &str,
     day: chrono::NaiveDate,
     history: bool,
+    v2: bool,
 ) -> Result<Vec<Uuid>> {
     sqlx::query_scalar("SELECT w.id FROM class_works w JOIN class_tasks t ON t.id=w.task_id
-        WHERE w.student_id=$1 AND strpos(lower(t.name),lower($2))>0
+        WHERE w.student_id=$1 AND ($5 OR t.assignment_version=1) AND strpos(lower(t.name),lower($2))>0
         AND (w.closed_progress IS NOT NULL OR EXISTS(SELECT FROM class_sources s WHERE s.task_id=w.task_id)
              OR EXISTS(SELECT FROM class_answers a WHERE a.work_id=w.id))
         AND $4 = (
-            w.closed_progress IS NOT NULL
+            w.closed_progress IS NOT NULL OR t.ended_at IS NOT NULL
+            OR (t.assignment_version=2 AND (w.completed_day IS NOT NULL OR COALESCE(t.end_date<$3,false)
+                 OR EXISTS (SELECT FROM class_partial_works p WHERE p.work_id=w.id)))
             OR NOT EXISTS(SELECT FROM class_recipients r JOIN class_members m ON m.id=r.member_id
                 WHERE r.work_id=w.id AND m.status='approved')
             OR (EXISTS(SELECT FROM class_sources s WHERE s.task_id=w.task_id)
@@ -268,7 +334,7 @@ pub(crate) async fn task_ids_by_history(
                 AND (COALESCE(t.end_date<$3,false) OR EXISTS(SELECT FROM class_coverage v
                     WHERE v.work_id=w.id AND v.total>0 AND v.answered=v.total))))
         ORDER BY w.created_at DESC,w.id DESC")
-        .bind(student).bind(term).bind(day).bind(history)
+        .bind(student).bind(term).bind(day).bind(history).bind(v2)
         .fetch_all(&mut **tx).await.map_err(AppError::internal)
 }
 
@@ -344,7 +410,32 @@ async fn select_candidate(
             Vec::new()
         }
         .into_iter();
+        let clips: Vec<_> = selected
+            .iter()
+            .filter(|g| g.exercise.answer.dictation.is_some())
+            .filter_map(|g| g.exercise.publication_id)
+            .collect();
+        let playable = if !clips.is_empty() {
+            let variant = super::sources::settings(&selected[0].profile)?.english_variant;
+            dictation::playable_batch(tx, &clips, if variant == "BrE" { "uk" } else { "us" })
+                .await?
+        } else {
+            Default::default()
+        };
         for mut goal in selected {
+            if let Some(clip) = &goal.exercise.answer.dictation
+                && (!dictation::valid(&goal.exercise.prompt, &goal.exercise.answer)
+                    || !goal
+                        .exercise
+                        .publication_id
+                        .is_some_and(|p| playable.contains(&(p, clip.clone()))))
+            {
+                if previous.is_some() {
+                    return Ok((None, true));
+                }
+                position = goal.position;
+                continue;
+            }
             let choice_valid =
                 if task.question_types.is_some() && goal.exercise.answer.choice.is_some() {
                     Some(validated.next().expect("validated one result per choice"))
@@ -372,7 +463,9 @@ async fn usable_candidate(
         !publications.get(&id).is_some_and(|p| {
             p.teaching_eligible
                 && Some(p.archive_generation) == g.archive_generation
-                && (g.exercise.answer.translation.is_none() || p.is_next)
+                && ((g.exercise.answer.translation.is_none()
+                    && g.exercise.answer.dictation.is_none())
+                    || p.is_next)
         })
     }) {
         return Ok(false);
@@ -420,12 +513,15 @@ pub(super) fn question_id(
     goal: &Goal,
     day: chrono::NaiveDate,
 ) -> Result<Uuid> {
-    let day = (task.kind == "daily").then_some(day);
+    // A pending translation is not a fresh first attempt after a day change.
+    // Keep its identity while the reviewer is running or a rewrite is due.
+    let translation = task.assignment_version == 2 && goal.exercise.answer.translation.is_some();
+    let day = (task.kind == "daily" && !translation).then_some(day);
     let hash = if task.question_types.is_some() {
         hash_json(&(
             work_id,
             goal.id,
-            goal.exercise.question_type(),
+            goal.exercise.class_question_type(),
             task.scope_revision,
             day,
         ))?
@@ -448,6 +544,8 @@ pub(crate) async fn speech_attempt_context<'a>(
     auth: &AuthUser,
     work_id: Uuid,
     question: Uuid,
+    v2: bool,
+    remedy: bool,
 ) -> Result<(Tx<'a>, crate::follow_along::source::Question, String)> {
     use crate::{error::ErrorCode, follow_along::service::changed as speech_changed};
     let speech_conflict = |error: AppError| {
@@ -457,15 +555,18 @@ pub(crate) async fn speech_attempt_context<'a>(
             error
         }
     };
-    let (mut tx, task, work, day) = begin_answer(state, auth, work_id)
+    let (mut tx, task, work, day) = begin_answer(state, auth, work_id, v2)
         .await
         .map_err(speech_conflict)?;
     if task.question_types.is_none() {
         return Err(speech_changed());
     }
-    let goal = current_goal(&mut tx, &task, &work, day, question)
-        .await
-        .map_err(speech_conflict)?;
+    let goal = if remedy {
+        super::remedies::goal(&mut tx, &task, &work, question, false).await
+    } else {
+        current_goal(&mut tx, &task, &work, day, question).await
+    }
+    .map_err(speech_conflict)?;
     let q = speech_question(&goal, question).map_err(speech_conflict)?;
     let key = crate::follow_along::source::frozen_audio_key(&mut tx, &q)
         .await?
@@ -491,39 +592,57 @@ pub(super) fn speech_question(
     ))
 }
 
-async fn exercise_view(
+pub(super) async fn exercise_view(
     tx: &mut Tx<'_>,
     goal: &Goal,
     work: Uuid,
     id: Uuid,
     configured: bool,
+    can_skip: Option<bool>,
 ) -> Result<ClassExercise> {
     let exercise = &goal.exercise;
     let snapshot = &exercise.answer;
-    let kind = configured.then(|| exercise.question_type());
-    let meaning_choice = snapshot
-        .choice
-        .as_ref()
-        .filter(|_| kind == Some(Kind::SingleChoice))
-        .map(|choice| {
-            Ok::<_, AppError>(LearningMeaningChoice {
-                custom: None,
-                usage: None,
-                spelling: choice.content.target.spelling.clone(),
-                options: choice
-                    .options
-                    .iter()
-                    .map(|o| {
-                        Ok(LearningMeaningOption {
-                            pos_label: None,
-                            option_id: o.option_id.clone(),
-                            definition: choice.definition_for(o)?.into(),
-                        })
-                    })
-                    .collect::<Result<_>>()?,
-            })
+    let kind = configured.then(|| exercise.class_question_type());
+    let meaning_choice = if !snapshot.custom_options.is_empty() {
+        Some(LearningMeaningChoice {
+            custom: Some(true),
+            usage: None,
+            spelling: snapshot.answers.first().ok_or_else(changed)?.clone(),
+            options: snapshot
+                .custom_options
+                .iter()
+                .map(|o| LearningMeaningOption {
+                    pos_label: None,
+                    option_id: o.option_id.clone(),
+                    definition: o.word.definition.clone(),
+                })
+                .collect(),
         })
-        .transpose()?;
+    } else {
+        snapshot
+            .choice
+            .as_ref()
+            .filter(|_| kind == Some(Kind::SingleChoice))
+            .map(|choice| {
+                Ok::<_, AppError>(LearningMeaningChoice {
+                    custom: None,
+                    usage: None,
+                    spelling: choice.content.target.spelling.clone(),
+                    options: choice
+                        .options
+                        .iter()
+                        .map(|o| {
+                            Ok(LearningMeaningOption {
+                                pos_label: None,
+                                option_id: o.option_id.clone(),
+                                definition: choice.definition_for(o)?.into(),
+                            })
+                        })
+                        .collect::<Result<_>>()?,
+                })
+            })
+            .transpose()?
+    };
     let multi_select = snapshot
         .multi_select
         .as_ref()
@@ -558,9 +677,10 @@ async fn exercise_view(
         None
     };
     Ok(ClassExercise {
+        can_skip,
         id,
         question_type: kind,
-        definition: if kind.is_none() || kind == Some(Kind::Spelling) {
+        definition: if kind.is_none() || matches!(kind, Some(Kind::Spelling | Kind::Dictation)) {
             exercise.prompt.definition.clone()
         } else {
             String::new()
@@ -585,10 +705,12 @@ pub(super) async fn next(
     auth: &AuthUser,
     id: Uuid,
     capable: bool,
+    v2: bool,
 ) -> Result<ClassTurn> {
     let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
     repository::learner(&mut tx, auth).await?;
     let task = lock(&mut tx, auth.subject, id, false).await?;
+    require_version(&task, v2)?;
     let day = today(&mut tx).await?;
     let mut work = view(&mut tx, auth.subject, id).await?;
     let mut question = None;
@@ -604,6 +726,12 @@ pub(super) async fn next(
         let (goal, blocked) = select_candidate(&mut tx, &task, id, None).await?;
         work.blocked |= blocked;
         if let Some(g) = goal {
+            let can_skip =
+                if task.assignment_version == 2 && g.exercise.answer.follow_along.is_some() {
+                    Some(skip_allowed(&mut tx, &task, id, g.id).await?)
+                } else {
+                    None
+                };
             question = Some(
                 exercise_view(
                     &mut tx,
@@ -611,6 +739,7 @@ pub(super) async fn next(
                     id,
                     question_id(id, &task, &g, day)?,
                     configured,
+                    can_skip,
                 )
                 .await?,
             );
@@ -632,7 +761,13 @@ pub(super) async fn next(
     Ok(ClassTurn { work, question })
 }
 
-fn result(g: &Goal, configured: bool, correct: bool, graded: bool) -> Result<ClassAnswer> {
+pub(super) fn result(
+    g: &Goal,
+    configured: bool,
+    correct: bool,
+    graded: bool,
+    skipped: Option<bool>,
+) -> Result<ClassAnswer> {
     let a = &g.exercise.answer;
     let answer = match (&a.choice, &a.multi_select) {
         (Some(choice), _) => {
@@ -654,19 +789,69 @@ fn result(g: &Goal, configured: bool, correct: bool, graded: bool) -> Result<Cla
             .map(|o| o.definition.as_str())
             .collect::<Vec<_>>()
             .join(" / "),
+        _ if !a.custom_options.is_empty() => a
+            .custom_word
+            .as_ref()
+            .ok_or_else(changed)?
+            .definition
+            .clone(),
         _ => a.answers.join(" / "),
     };
     Ok(ClassAnswer {
+        skipped,
         correct,
         answer,
         graded: configured.then_some(graded),
     })
 }
 
+pub(super) fn require_version(task: &Task, v2: bool) -> Result<()> {
+    if !v2 && task.assignment_version == 2 {
+        return Err(AppError::conflict(
+            crate::error::ErrorCode::LearningRunUnavailable,
+            None,
+            "请更新客户端后继续班级练习",
+        ));
+    }
+    Ok(())
+}
+
+async fn skip_allowed(tx: &mut Tx<'_>, task: &Task, work: Uuid, current: Uuid) -> Result<bool> {
+    let minimum = task
+        .minimum_counts
+        .get("follow_along")
+        .copied()
+        .unwrap_or(0);
+    if minimum == 0 {
+        return Ok(true);
+    }
+    // A submitted, ungraded but audible attempt counts. Canceled and silent
+    // attempts cannot get into class_answers. A skipped one is never evidence.
+    let available:i64=sqlx::query_scalar(
+        "SELECT count(*) FROM class_works w JOIN class_goals g ON g.task_id=w.task_id AND g.profile=w.profile
+         LEFT JOIN class_answers a ON a.work_id=w.id AND a.goal_id=g.id
+         WHERE w.id=$1 AND g.id<>$2 AND g.exercise->'answer' ? 'follow_along'
+         AND (NOT a.skipped OR (a.id IS NULL AND NOT EXISTS (
+             SELECT FROM class_invalid_goals i WHERE i.work_id=w.id AND i.goal_id=g.id)))")
+        .bind(work).bind(current).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
+    Ok(available >= minimum)
+}
+
 pub(super) async fn begin_answer<'a>(
     state: &'a AppState,
     auth: &AuthUser,
     id: Uuid,
+    v2: bool,
+) -> Result<(Tx<'a>, Task, ClassWork, chrono::NaiveDate)> {
+    begin_submission(state, auth, id, v2, false).await
+}
+
+pub(super) async fn begin_submission<'a>(
+    state: &'a AppState,
+    auth: &AuthUser,
+    id: Uuid,
+    v2: bool,
+    settling: bool,
 ) -> Result<(Tx<'a>, Task, ClassWork, chrono::NaiveDate)> {
     let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
     sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
@@ -676,9 +861,24 @@ pub(super) async fn begin_answer<'a>(
         .map_err(AppError::internal)?;
     repository::learner(&mut tx, auth).await?;
     let task = lock(&mut tx, auth.subject, id, true).await?;
+    require_version(&task, v2)?;
     let day = today(&mut tx).await?;
     let work = view(&mut tx, auth.subject, id).await?;
-    if work.class_names.is_empty() || work.wordlists.is_empty() {
+    // A previously admitted reviewer can settle the exact pending submission
+    // after closure. No request can use this branch to read a question.
+    if settling
+        && task.assignment_version == 2
+        && !work.class_names.is_empty()
+        && (task.ended_at.is_some() || (task.expired(day) && !work.wordlists.is_empty()))
+    {
+        return Ok((tx, task, work, day));
+    }
+    if work.class_names.is_empty()
+        || work.wordlists.is_empty()
+        || task.ended_at.is_some()
+        || (task.assignment_version == 2
+            && (task.expired(day) || task.scheduled(day) || work.status == "partial"))
+    {
         return Err(changed());
     }
     Ok((tx, task, work, day))
@@ -688,19 +888,62 @@ pub(super) async fn answer(
     auth: &AuthUser,
     id: Uuid,
     input: ClassResponse,
+    v2: bool,
 ) -> Result<ClassAnswer> {
-    let (mut tx, task, work, day) = begin_answer(state, auth, id).await?;
+    let (mut tx, task, work, day) = begin_answer(state, auth, id, v2).await?;
     let configured = task.question_types.is_some();
     let hash = hash_json(&input)?;
+    let skipped = (task.assignment_version == 2).then_some(input.skip.unwrap_or(false));
     if let Some((goal,prior,correct,graded))=sqlx::query_as::<_,(Uuid,Vec<u8>,bool,bool)>("SELECT goal_id,request_hash,correct,graded FROM class_answers WHERE work_id=$1 AND request_key=$2")
         .bind(id).bind(input.idempotency_key).fetch_optional(&mut *tx).await.map_err(AppError::internal)?{
         if prior!=hash{return Err(changed())}
         let g=candidate(&mut tx,&task,id,Some(goal)).await?.ok_or_else(changed)?;
-        return result(&g,configured,correct,graded);
+        return result(&g,configured,correct,graded,skipped);
     }
     let g = current_goal(&mut tx, &task, &work, day, input.question_id).await?;
+    let (kind, correct, graded) = grade(&mut tx, &task, &work, &g, &input, false).await?;
+    save_answer(
+        &mut tx,
+        state,
+        auth,
+        &task,
+        &work,
+        &g,
+        AnswerRecord {
+            key: input.idempotency_key,
+            hash,
+            day,
+            kind,
+            correct,
+            graded,
+            skipped: skipped.unwrap_or(false),
+            reviewed: false,
+        },
+    )
+    .await?;
+    tx.commit().await.map_err(AppError::internal)?;
+    result(&g, configured, correct, graded, skipped)
+}
+
+pub(super) async fn grade(
+    tx: &mut Tx<'_>,
+    task: &Task,
+    work: &ClassWork,
+    g: &Goal,
+    input: &ClassResponse,
+    remedy: bool,
+) -> Result<(&'static str, bool, bool)> {
     let snapshot = &g.exercise.answer;
-    let (kind, correct, graded) = match g.exercise.question_type() {
+    let configured = task.question_types.is_some();
+    let skip = input.skip.unwrap_or(false);
+    if skip
+        && (task.assignment_version != 2
+            || snapshot.follow_along.is_none()
+            || input.follow_along_attempt_id.is_some())
+    {
+        return Err(invalid("只能在允许跳过的跟读题中选择跳过"));
+    }
+    Ok(match g.exercise.class_question_type() {
         Kind::MultiSelect if input.answer.is_empty() && input.follow_along_attempt_id.is_none() => {
             (
                 "multi_select",
@@ -718,11 +961,9 @@ pub(super) async fn answer(
                 use crate::follow_along::{
                     dto::FollowAlongOutcome, service::saved_attempt, source::frozen_audio_key,
                 };
-                let question = speech_question(&g, input.question_id)?;
-                frozen_audio_key(&mut tx, &question)
-                    .await?
-                    .ok_or_else(changed)?;
-                let outcome = saved_attempt(&mut tx, question.id, attempt_id)
+                let question = speech_question(g, input.question_id)?;
+                frozen_audio_key(tx, &question).await?.ok_or_else(changed)?;
+                let outcome = saved_attempt(tx, question.id, attempt_id)
                     .await?
                     .filter(|row| !row.canceled)
                     .and_then(|row| row.outcome)
@@ -732,12 +973,28 @@ pub(super) async fn answer(
                     FollowAlongOutcome::Uncertain => {}
                     FollowAlongOutcome::NoSpeech => return Err(changed()),
                 }
+            } else if task.assignment_version == 2
+                && (!skip || remedy || !skip_allowed(tx, task, work.id, g.id).await?)
+            {
+                return Err(AppError::conflict(
+                    crate::error::ErrorCode::RevisionConflict,
+                    None,
+                    "请提交本题的有效跟读录音",
+                ));
             }
             ("follow_along", confirmed, confirmed)
         }
         Kind::SingleChoice
             if input.selected_option_ids.is_none() && input.follow_along_attempt_id.is_none() =>
         {
+            if !snapshot.custom_options.is_empty() {
+                let membership = *g.memberships.first().ok_or_else(changed)?;
+                return Ok((
+                    "choice",
+                    custom::grade_class(snapshot, membership, &input.answer)?,
+                    true,
+                ));
+            }
             let option_id = if configured {
                 input.answer.as_str()
             } else {
@@ -757,6 +1014,33 @@ pub(super) async fn answer(
                 true,
             )
         }
+        Kind::Dictation
+            if input.selected_option_ids.is_none() && input.follow_along_attempt_id.is_none() =>
+        {
+            let permitted: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM class_dictation_playbacks
+                WHERE question_id=$1 AND work_id=$2 AND goal_id=$3 AND (remedy_id IS NOT NULL)=$4)",
+            )
+            .bind(input.question_id)
+            .bind(work.id)
+            .bind(g.id)
+            .bind(remedy)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(AppError::internal)?;
+            if !permitted {
+                return Err(AppError::conflict(
+                    crate::error::ErrorCode::RevisionConflict,
+                    None,
+                    "请先播放本题听写录音",
+                ));
+            }
+            (
+                "dictation",
+                question::grade_spelling(snapshot, &input.answer)?.1,
+                true,
+            )
+        }
         Kind::Spelling
             if input.selected_option_ids.is_none() && input.follow_along_attempt_id.is_none() =>
         {
@@ -767,26 +1051,7 @@ pub(super) async fn answer(
             )
         }
         _ => return Err(invalid("作答格式与当前题型不符")),
-    };
-    save_answer(
-        &mut tx,
-        state,
-        auth,
-        &task,
-        &work,
-        &g,
-        AnswerRecord {
-            key: input.idempotency_key,
-            hash,
-            day,
-            kind,
-            correct,
-            graded,
-        },
-    )
-    .await?;
-    tx.commit().await.map_err(AppError::internal)?;
-    result(&g, configured, correct, graded)
+    })
 }
 
 pub(super) async fn current_goal(
@@ -815,6 +1080,8 @@ pub(super) struct AnswerRecord {
     pub kind: &'static str,
     pub correct: bool,
     pub graded: bool,
+    pub skipped: bool,
+    pub reviewed: bool,
 }
 
 pub(super) async fn save_answer(
@@ -835,11 +1102,13 @@ pub(super) async fn save_answer(
         kind,
         correct,
         graded,
+        skipped,
+        reviewed,
     } = record;
     let answer_id = Uuid::now_v7();
-    sqlx::query("INSERT INTO class_answers(id,work_id,goal_id,unit_key,request_key,request_hash,business_day,correct,question_type,graded)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)").bind(answer_id).bind(id).bind(g.id).bind(&g.unit_key).bind(key)
-        .bind(hash).bind(day).bind(correct).bind(kind).bind(graded).execute(&mut **tx).await.map_err(AppError::internal)?;
+    sqlx::query("INSERT INTO class_answers(id,work_id,goal_id,unit_key,request_key,request_hash,business_day,correct,question_type,graded,skipped)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)").bind(answer_id).bind(id).bind(g.id).bind(&g.unit_key).bind(key)
+        .bind(hash).bind(day).bind(correct).bind(kind).bind(graded).bind(skipped).execute(&mut **tx).await.map_err(AppError::internal)?;
     // Public study facts may contribute to the learner's own wordlist. Private classroom grants never do.
     sqlx::query("INSERT INTO class_progress_sources(answer_id,wordlist_id,membership,public_generation,custom_word)
         SELECT $1,s.wordlist_id,x.membership,CASE WHEN w.owner_user_id=$5 THEN NULL ELSE s.public_generation END,$6
@@ -850,11 +1119,30 @@ pub(super) async fn save_answer(
     if state.learning_memory_enabled && kind == "spelling" && g.entry_id.is_some() {
         remember(tx, auth, answer_id, g).await?;
     }
-    if work.progress.answered + 1 == work.progress.total && task.kind != "fixed" {
-        reports::finish(tx, task.id, id).await?;
+    let finished = work.progress.answered + 1 == work.progress.total && task.kind != "fixed";
+    if finished && task.assignment_version == 2 {
+        sqlx::query("UPDATE class_works SET completed_day=$2 WHERE id=$1")
+            .bind(id)
+            .bind(day)
+            .execute(&mut **tx)
+            .await
+            .map_err(AppError::internal)?;
+    }
+    if finished
+        || task.ended_at.is_some()
+        || (reviewed && task.expired(today(tx).await?))
+        || (task.assignment_version == 2
+            && work.invalid_count.unwrap_or_default() > 0
+            && work.progress.answered + 1 + work.invalid_count.unwrap_or_default()
+                == work.progress.total)
+    {
+        reports::finish(tx, task, id).await?;
     }
     repository::learner(tx, auth).await?;
-    if task.kind == "daily" && today(tx).await? != day {
+    if !reviewed
+        && (task.kind == "daily" || task.assignment_version == 2)
+        && today(tx).await? != day
+    {
         return Err(changed());
     }
     Ok(())

@@ -266,13 +266,20 @@ POST 的游标随查询与草稿范围绑定，切换范围后从首页重新查
 
 ### 班级学习与教学任务
 
+新版创建与回读规则见 Web 仓 `docs/features/teacher-classes/assignment-design.md` 和 `docs/features/practice-by-skill/plan.md` 阶段 8。迁移 `20261220110001` 至 `20261220110004` 分别覆盖接收范围、教师报告、独立补练和听写打卡。先升级支持双版本的 Rust，再升级 Web。旧任务保留原规则，有新版数据时不得回退到不认识它的版本。
+
+- 教师以 `x-tsz-class-task-types: v2` 获取 `GET /teacher/task-question-types`，仅当声明 `assignment_version: 2` 才开启新版。学生使用 `X-TSZ-Learning-Capabilities` 中的 `class-task-v2` 及既有练习配置能力发现 `class_task_v2`。新版使用同一班级版本头读取列表、详情、学情、每日概览、题面、音频和补练。未协商时不返回无法解析的新作业。
+- `POST /teacher/tasks/preview` 接受 `mode=estimate` 或 `confirm`。整班用 `class_ids`，指定学生用 `member_ids`，未用的数组传空。每日题量 1–999，正式确认需要成对日期。长期的日期和每日题量都传 null。题型上限 6，`minimum_counts` 按每人整轮预检。分组以等级和口音为准。确认页用该次预览的 `sources` 展示词表名称、作者、词数、私密状态和自定义词数。用 `POST /teacher/tasks/preview/members` 加原输入和版本分页查看接收与排除名单。
+- 正式确认成功才有可发布指纹。`POST /teacher/tasks` 去掉 mode，提交同一份草稿、指纹、幂等键和 `confirm_partial`、`confirmed_private_class_ids`。重放必须使用原键原请求。名单、来源或学习日变化时，`revision_conflict` 要求重新预览。收到 `idempotency_conflict` 时先核查已发布任务，禁止自动换键重发。未收到定向作业的同班成员不可见简介。教师用 `POST /teacher/tasks/{id}/end` 加报告版本与幂等键提前结束，保留已交成绩。
+- `/me/class-tasks/{work_id}` 下的 `questions/{question_id}/dictation/audio` 按本次执行和当前题授权。`remedies/next` 与 `remedies/{remedy_id}/answers`、翻译、取音及跟读子资源使用独立补练身份。展示批次最多 20 题，不影响老师设置的每日上限。长期任务完成后允许再补练 7 个完整学习日，每日任务以截止日为准，当前授权失效即停止。补练与改写不改首答。
+
 所有路径同样以 `/api/v1` 为前缀，具体字段见本仓 OpenAPI。教师端只读写本人班级，学生侧使用绑定手机号的学生身份。成员 ID 标识一次申请及其获批后的在班期间。教师不能查询学生个人任务。
 
 - `GET /me/classes/lookup?code=…` 核对班级，`POST /me/classes/applications` 显式提交，`GET /me/classes` 查看各班最近状态。查码和提交共用每账号每分钟 20 次限制。待审及在班期间重试返回现状。
 - `GET /teacher/classes/{id}/applications`、`POST /teacher/classes/{id}/applications/{request_id}` 查询和审批，`GET /teacher/classes/{id}/members` 支持姓名搜索和 progress、accuracy、answered、joined 排序。成员路径支持 DELETE 移出和 GET 查看班内学习，传 `task_id` 限定另发作业。
 - Web 主记录 `docs/features/teacher-classes/wordlist-picker-design.md`：`GET /me/wordlist-library/{space}` 可传 `include_descendants=true`，仅正常目录下的文件夹附 `descendant_wordlist_ids`（包含未加载子目录）。`POST /teacher/classes/wordlist-selection` 接收 `expected_version` 和 `node_ids`，仅认证教师本人自建目录，去重后最多 100 份。存在不能新分享的词表时返回 `unshareable_wordlist_ids`，客户端排除班级已有项后整批校验；原个人展开与另发作业仍最多 5 份。`POST /teacher/classes/wordlist-matches` 传 `wordlist_ids`（1–100 份本人词表，不重复），沿用班级搜索分页参数，仅此请求返回各班 `matched_wordlist_count`，只计固定任务。两者只读；添加时按班重读后仅追加缺失 ID，保留原顺序和授权，不刷新旧来源。先 API 后 Web，旧请求不增加响应字段。
 - `GET /teacher/classes/{id}/wordlists` 读取固定长期学习范围，追加 `/{wordlist_id}` 查看班内汇总。向 `/wordlists/preview` 提交完整所选 ID、需同步的 ID 和当前版本，确认后 PUT 到原词表集合。空集合暂停固定任务。本人可分享私密草稿只在本任务授权范围内可练，不能借班级访问作者备注。
-- `GET /teacher/tasks` 和 `GET /teacher/tasks/{id}` 支持 `class_id`。另发作业按 `POST /teacher/tasks/preview` → `POST /teacher/tasks` 发布，包含每日或长期、拼写或混合、目标班级和 1 至 5 份来源。预览后保存操作必须附带预览指纹及唯一请求键。409 版本变化应重新加载，网络不确定时按原键原请求重试。
+- `GET /teacher/tasks` 和 `GET /teacher/tasks/{id}` 支持 `class_id`。旧版另发作业按 `POST /teacher/tasks/preview` → `POST /teacher/tasks` 发布，包含每日或长期、拼写或混合、目标班级和 1 至 5 份来源。预览后保存操作必须附带预览指纹及唯一请求键。409 版本变化应重新加载，网络不确定时按原键原请求重试。
 - `GET /me/class-tasks` 按页读取学生个人执行记录，`GET /me/class-tasks/{id}/next` 按现有授权获取下一题，`POST /me/class-tasks/{id}/answers` 提交题目 ID、答案和唯一请求键。每日沿用北京时间 04:00 边界。跨班重复接收只生成一份执行记录，最后一条来源失效时停止作答。
 - 本批新增 `20261214020000` 迁移，依赖首期班级表。有班级申请或任务后拒绝 down。先发布 API，前端恢复时保留已有任务与作答表。不能用旧二进制直接重启已升级的库。
 
@@ -281,7 +288,7 @@ POST 的游标随查询与草稿范围绑定，切换范围后从首页重新查
 本组路径均以 `/api/v1` 为前缀。读取前核对学生资格、学习设置和本次获批记录，未加入和不存在的班级都返回 404。响应禁止缓存。任务、词表和成员列表接受 `q`、`page`、`page_size`，返回筛选后的 `total`，页签总数取班级详情。
 
 - `GET /me/classes/joined` 返回全部在班记录。`GET /me/classes/{class_id}` 返回单班及本次 `membership_id`。教师资格或账号暂停时 `active=false`，隐藏班级码、校区、教师名和计数，子资源返回 404，保留退班入口。
-- `GET /me/classes/{class_id}/tasks` 和 `…/tasks/{task_id}` 返回目标班级内的作业，包含仍启用的固定任务。仅关联本次收到的执行记录，未分配时 `work` 和 `daily_count` 均为 null。列表按状态、主进度、发布时间和 ID 排序后分页。只读详情不取题，练习继续使用 `work.id`。
+- `GET /me/classes/{class_id}/tasks` 和 `…/tasks/{task_id}` 返回目标班级内的作业，包含仍启用的固定任务。仅关联本次收到的执行记录，整班作业未分配时 `work` 和 `daily_count` 均为 null。定向作业无有效接收关系时不返回记录。列表按状态、主进度、发布时间和 ID 排序后分页。只读详情不取题，练习继续使用 `work.id`。
 - `GET /me/classes/{class_id}/wordlists` 和 `…/wordlists/{wordlist_id}` 读取固定任务授权版本与本人覆盖情况。`interaction` 可为 `none`、`own`、`platform` 或 `public`，互动仍走原词表接口。来源失效时只返回占位，已移除的来源返回 404。
 - `GET /me/classes/{class_id}/members` 按 `sort=progress|accuracy` 对全班固定任务排名，默认按进度。比例使用 0 至 100 整数，无分母时为 null。并列名次和 `my_page` 均基于筛选前的全班顺序。
 - `POST /me/classes/{class_id}/leave` 提交 `membership_id`，成功及同次重试返回 204，旧请求不能结束新入班记录。最后一条授权结束后保留学习历史，其他班仍授权的执行记录可继续。

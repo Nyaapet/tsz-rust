@@ -1,5 +1,6 @@
 //! The preview fingerprint binds both the recipients and the authorised teaching content.
 //! A receipt is checked before the revision so an uncertain response can be retried.
+pub(super) mod assignment;
 use super::{
     common::*,
     model::*,
@@ -19,15 +20,16 @@ pub(super) fn fingerprint(value: &impl Serialize) -> Result<String> {
     Ok(URL_SAFE_NO_PAD.encode(hash_json(value)?))
 }
 
-#[derive(Serialize, sqlx::FromRow)]
+#[derive(Serialize, sqlx::FromRow, PartialEq)]
 struct Recipient {
     member_id: Uuid,
     student_id: Uuid,
     class_id: Uuid,
     profile: Option<String>,
+    student_name: String,
 }
 async fn roster(tx: &mut Tx<'_>, ids: &[Uuid]) -> Result<Vec<Recipient>> {
-    sqlx::query_as("SELECT m.id member_id,m.student_id,m.class_id,s.cefr_level || '/' || s.english_variant AS profile
+    sqlx::query_as("SELECT m.id member_id,m.student_id,m.class_id,COALESCE(u.display_name,'') AS student_name,s.cefr_level || '/' || s.english_variant AS profile
         FROM class_members m JOIN users u ON u.id=m.student_id LEFT JOIN student_profiles s ON s.user_id=u.id
         WHERE m.class_id=ANY($1) AND m.status='approved' AND u.status='active'
         AND NOT EXISTS(SELECT FROM account_deletion_requests d WHERE d.user_id=u.id AND d.status='pending' AND d.effective_at<=clock_timestamp())
@@ -35,7 +37,12 @@ async fn roster(tx: &mut Tx<'_>, ids: &[Uuid]) -> Result<Vec<Recipient>> {
         .bind(ids).fetch_all(&mut **tx).await.map_err(AppError::internal)
 }
 
-async fn receipt(tx: &mut Tx<'_>, owner: Uuid, key: Uuid, hash: &[u8]) -> Result<Option<Uuid>> {
+pub(super) async fn receipt(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    key: Uuid,
+    hash: &[u8],
+) -> Result<Option<Uuid>> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("class/{owner}/{key}"))
         .execute(&mut **tx)
@@ -51,13 +58,23 @@ async fn receipt(tx: &mut Tx<'_>, owner: Uuid, key: Uuid, hash: &[u8]) -> Result
     .map_err(AppError::internal)?
     {
         if hash != prior {
-            return Err(changed());
+            return Err(AppError::conflict(
+                crate::error::ErrorCode::IdempotencyConflict,
+                None,
+                "幂等键已用于其他请求",
+            ));
         }
         return Ok(Some(task));
     }
     Ok(None)
 }
-async fn record(tx: &mut Tx<'_>, owner: Uuid, key: Uuid, hash: Vec<u8>, task: Uuid) -> Result<()> {
+pub(super) async fn record(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    key: Uuid,
+    hash: Vec<u8>,
+    task: Uuid,
+) -> Result<()> {
     sqlx::query(
         "INSERT INTO class_receipts(teacher_id,key,request_hash,task_id) VALUES($1,$2,$3,$4)",
     )
@@ -364,7 +381,7 @@ pub(super) async fn publish(
             .await
             .map_err(AppError::internal)?;
         sources::store(&mut tx, id, &scope).await?;
-        distribute(&mut tx, id, &people).await?;
+        distribute_eligible(&mut tx, id, people, &scope).await?;
         record(&mut tx, owner, input.idempotency_key, hash, id).await?;
         id
     };
@@ -376,4 +393,36 @@ pub(super) async fn publish(
     }
     tx.commit().await.map_err(AppError::internal)?;
     Ok(summary)
+}
+
+fn exclusion(person: &Recipient, sizes: &BTreeMap<String, i64>) -> Option<&'static str> {
+    match person.profile.as_ref() {
+        None => Some("missing_settings"),
+        Some(p) if !sizes.contains_key(p) => Some("no_questions"),
+        _ => None,
+    }
+}
+
+async fn distribute_eligible(
+    tx: &mut Tx<'_>,
+    task: Uuid,
+    people: Vec<Recipient>,
+    scope: &Scope,
+) -> Result<()> {
+    let sizes = counts(scope);
+    let mut eligible = Vec::new();
+    let mut excluded = Vec::new();
+    for person in people {
+        if let Some(reason) = exclusion(&person, &sizes) {
+            excluded.push(serde_json::json!({"member_id":person.member_id,"student_id":person.student_id,"class_id":person.class_id,"reason":reason}));
+        } else {
+            eligible.push(person)
+        }
+    }
+    if !excluded.is_empty() {
+        sqlx::query("INSERT INTO class_task_exclusions(task_id,class_id,member_id,student_id,reason)
+            SELECT $1,x.class_id,x.member_id,x.student_id,x.reason FROM jsonb_to_recordset($2) AS x(class_id uuid,member_id uuid,student_id uuid,reason text)")
+            .bind(task).bind(sqlx::types::Json(excluded)).execute(&mut **tx).await.map_err(AppError::internal)?;
+    }
+    distribute(tx, task, &eligible).await
 }

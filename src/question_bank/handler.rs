@@ -57,6 +57,13 @@ pub async fn capabilities(
                     features.push("dictation_v1".into());
                 }
             }
+            if headers
+                .get("x-tsz-learning-capabilities")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.split(',').any(|k| k.trim() == "class-task-v2"))
+            {
+                features.push("class_task_v2".into());
+            }
             if handwriting_supported {
                 features.push("spelling_handwriting_v1".into());
             }

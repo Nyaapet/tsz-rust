@@ -11,6 +11,13 @@ pub(super) fn missing() -> AppError {
 pub(super) fn invalid(msg: &str) -> AppError {
     AppError::unprocessable(ErrorCode::InvalidRequestBody, msg)
 }
+pub(super) fn upgrade() -> AppError {
+    AppError::conflict(
+        ErrorCode::RevisionConflict,
+        None,
+        "请更新客户端后查看此作业",
+    )
+}
 pub(super) fn changed() -> AppError {
     AppError::conflict(
         ErrorCode::RevisionConflict,

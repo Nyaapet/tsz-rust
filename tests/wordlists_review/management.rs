@@ -404,6 +404,14 @@ async fn author_controls_publication_and_admin_cannot_author_even_with_legacy_gr
 async fn management_permissions_and_migration_rollback_guard(pool: PgPool) {
     // Empty migration rollback and reapply preserve the prior schema.
     sqlx::raw_sql(concat!(
+        include_str!("../../migrations/20261220110004_class_dictation_check_ins.down.sql"),
+        "\n",
+        include_str!("../../migrations/20261220110003_class_skill_practice.down.sql"),
+        "\n",
+        include_str!("../../migrations/20261220110002_assignment_reports.down.sql"),
+        "\n",
+        include_str!("../../migrations/20261220110001_class_assignments.down.sql"),
+        "\n",
         include_str!("../../migrations/20261218100000_student_check_ins.down.sql"),
         "\n",
         include_str!("../../migrations/20261214060000_private_recommendations.down.sql"),
@@ -483,6 +491,14 @@ async fn management_permissions_and_migration_rollback_guard(pool: PgPool) {
         include_str!("../../migrations/20261217131100_class_task_question_types.up.sql"),
         "\n",
         include_str!("../../migrations/20261218100000_student_check_ins.up.sql"),
+        "\n",
+        include_str!("../../migrations/20261220110001_class_assignments.up.sql"),
+        "\n",
+        include_str!("../../migrations/20261220110002_assignment_reports.up.sql"),
+        "\n",
+        include_str!("../../migrations/20261220110003_class_skill_practice.up.sql"),
+        "\n",
+        include_str!("../../migrations/20261220110004_class_dictation_check_ins.up.sql"),
     ))
     .execute(&pool)
     .await

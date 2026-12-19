@@ -1942,3 +1942,12 @@ async fn check_in_stops_unanswered_work_when_teacher_is_deleted(pool: PgPool) {
         "rest"
     );
 }
+
+#[path = "assignment_v2.rs"]
+mod assignment_v2;
+
+#[path = "assignment_practice.rs"]
+mod assignment_practice;
+
+#[path = "assignment_reports.rs"]
+mod assignment_reports;

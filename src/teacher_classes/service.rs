@@ -65,11 +65,19 @@ pub async fn verify(conn: &mut PgConnection, owner: Uuid) -> Result<(), AppError
     Ok(())
 }
 
+const PROJECT_CLASS: &str =
+    "t.id,t.name,t.code,t.campus_name,t.created_at,t.member_count,t.pending_count,
+    t.wordlist_count,t.missing_settings, CASE WHEN versions.v2 THEN t.task_count ELSE
+    (SELECT count(*) FROM class_targets x JOIN class_tasks a ON a.id=x.task_id
+        WHERE x.class_id=t.id AND a.assignment_version=1
+          AND EXISTS(SELECT FROM class_sources s WHERE s.task_id=x.task_id)) END AS task_count";
+
 pub async fn classes(
     pool: &PgPool,
     owner: Uuid,
     query: ClassSearch,
     ids: Option<&[Uuid]>,
+    v2: bool,
 ) -> Result<TeacherClassList, AppError> {
     let (q, limit, offset) = query.params()?;
     let mut conn = pool.begin().await.map_err(AppError::internal)?;
@@ -84,12 +92,11 @@ pub async fn classes(
             return Err(AppError::not_found("词表不存在"));
         }
     }
-    const FILTER: &str = " FROM teacher_class_counts t
-        WHERE t.teacher_id=$1 AND (strpos(lower(t.name),lower($2))>0
+    const FILTER: &str = " WHERE t.teacher_id=$1 AND (strpos(lower(t.name),lower($2))>0
         OR strpos(t.code,upper($2))>0 OR strpos(lower(t.campus_name),lower($2))>0)";
     let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT t.*, CASE WHEN $5::uuid[] IS NOT NULL THEN
-        (SELECT count(*) FROM class_sources s WHERE s.task_id=t.id AND s.wordlist_id=ANY($5)) END AS matched_wordlist_count {FILTER}
+        "SELECT {PROJECT_CLASS}, CASE WHEN $5::uuid[] IS NOT NULL THEN
+        (SELECT count(*) FROM class_sources s WHERE s.task_id=t.id AND s.wordlist_id=ANY($5)) END AS matched_wordlist_count FROM (SELECT $6::boolean v2) versions, teacher_class_counts t{FILTER}
         ORDER BY t.created_at DESC,t.id DESC LIMIT $3 OFFSET $4"
     )))
     .bind(owner)
@@ -97,36 +104,46 @@ pub async fn classes(
     .bind(limit)
     .bind(offset)
     .bind(ids)
+    .bind(v2)
     .fetch_all(&mut *conn)
     .await
     .map_err(AppError::internal)?;
-    let total = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {FILTER}")))
-        .bind(owner)
-        .bind(q)
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(AppError::internal)?;
+    let total = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM teacher_class_counts t {FILTER}"
+    )))
+    .bind(owner)
+    .bind(q)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(AppError::internal)?;
     conn.commit().await.map_err(AppError::internal)?;
     Ok(TeacherClassList { items, total })
 }
 
-pub async fn detail(pool: &PgPool, owner: Uuid, id: Uuid) -> Result<TeacherClass, AppError> {
+pub async fn detail(
+    pool: &PgPool,
+    owner: Uuid,
+    id: Uuid,
+    v2: bool,
+) -> Result<TeacherClass, AppError> {
     let mut conn = pool.acquire().await.map_err(AppError::internal)?;
     verify(&mut conn, owner).await?;
-    owned_detail(&mut conn, owner, id).await
+    owned_detail(&mut conn, owner, id, v2).await
 }
 
 async fn owned_detail(
     conn: &mut PgConnection,
     owner: Uuid,
     id: Uuid,
+    v2: bool,
 ) -> Result<TeacherClass, AppError> {
-    sqlx::query_as(
-        "SELECT t.*
-        FROM teacher_class_counts t WHERE t.teacher_id=$1 AND t.id=$2",
-    )
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {PROJECT_CLASS} FROM (SELECT $3::boolean v2) versions, teacher_class_counts t
+        WHERE t.teacher_id=$1 AND t.id=$2"
+    )))
     .bind(owner)
     .bind(id)
+    .bind(v2)
     .fetch_optional(conn)
     .await
     .map_err(AppError::internal)?
@@ -179,6 +196,7 @@ pub async fn update_campus(
     owner: Uuid,
     id: Uuid,
     input: UpdateClassCampus,
+    v2: bool,
 ) -> Result<TeacherClass, AppError> {
     let mut tx = pool.begin().await.map_err(AppError::internal)?;
     verify(&mut tx, owner).await?;
@@ -200,7 +218,7 @@ pub async fn update_campus(
         .execute(&mut *tx)
         .await
         .map_err(AppError::internal)?;
-    let class = owned_detail(&mut tx, owner, id).await?;
+    let class = owned_detail(&mut tx, owner, id, v2).await?;
     tx.commit().await.map_err(AppError::internal)?;
     Ok(class)
 }
