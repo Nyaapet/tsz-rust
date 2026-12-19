@@ -28,6 +28,7 @@ use utoipa::{
     ),
     modifiers(
         &SecurityAddon,
+        &AssignmentSchemaAddon,
         &ProblemDetailsAddon,
         &DetectionSnapshotSchemaAddon,
         &SmartLexiconV3SchemaAddon
@@ -243,6 +244,17 @@ use utoipa::{
         crate::teacher_classes::handler::task_question_types,
         crate::teacher_classes::handler::task,
         crate::teacher_classes::handler::preview_task,
+        crate::teacher_classes::handler::preview_members,
+        crate::teacher_classes::handler::end_task,
+        crate::teacher_classes::remedies::next,
+        crate::teacher_classes::remedies::submit,
+        crate::teacher_classes::remedies::dictation_audio,
+        crate::teacher_classes::remedies::remedy_audio,
+        crate::teacher_classes::translation::get_remedy,
+        crate::teacher_classes::translation::submit_remedy,
+        crate::follow_along::class_remedy_audio,
+        crate::follow_along::class_remedy_assess,
+        crate::follow_along::class_remedy_cancel,
         crate::teacher_classes::handler::publish,
         crate::teacher_classes::handler::work,
         crate::teacher_classes::handler::next,
@@ -571,7 +583,25 @@ use utoipa::{
             crate::teacher_classes::model::ClassTarget,
             crate::teacher_classes::model::ClassTask,
             crate::teacher_classes::model::ClassTaskDetail,
+            crate::teacher_classes::remedies::ClassRemedy,
             crate::teacher_classes::model::TaskDraft,
+            crate::teacher_classes::model::EndClassTask,
+            crate::teacher_classes::model::ClassTypeReport,
+            crate::teacher_classes::model::AssignmentReport,
+            crate::teacher_classes::model::MemberAssignmentReport,
+            crate::teacher_classes::model::TaskDraftV2,
+            crate::teacher_classes::model::AssignmentDraft,
+            crate::teacher_classes::model::ClassQuestionType,
+            crate::teacher_classes::model::ClassTaskQuestionTypes,
+            crate::teacher_classes::model::TaskPreviewV2,
+            crate::teacher_classes::model::TaskPreviewMembersInput,
+            crate::teacher_classes::model::TaskPreviewMembers,
+            crate::teacher_classes::model::AssignmentCapabilities,
+            crate::teacher_classes::model::ClassTaskQuestionTypesV2,
+            crate::teacher_classes::model::PublicationRequest,
+            crate::teacher_classes::model::PublishTaskV2,
+            crate::teacher_classes::model::AssignmentPreviewRequest,
+            crate::teacher_classes::model::AssignmentPreviewResponse,
             crate::teacher_classes::model::TaskPreview,
             crate::teacher_classes::model::SourcePreview,
             crate::teacher_classes::model::SourceEdit,
@@ -945,6 +975,42 @@ use utoipa::{
     )
 )]
 pub struct ApiDoc;
+
+// Serde flattens the strict draft. In an allOf, additionalProperties=false on
+// the draft alone would reject the sibling mode / publication confirmation.
+struct AssignmentSchemaAddon;
+impl Modify for AssignmentSchemaAddon {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let components = openapi.components.as_mut().expect("derived components");
+        for name in ["TaskDraftV2", "PublishTaskV2"] {
+            let mut generated = component_schema_json(components, name);
+            let mut base = generated["allOf"][0].take();
+            let extra = &generated["allOf"][1];
+            base["properties"]
+                .as_object_mut()
+                .expect("draft properties")
+                .extend(
+                    extra["properties"]
+                        .as_object()
+                        .expect("confirmation properties")
+                        .clone(),
+                );
+            base["required"]
+                .as_array_mut()
+                .expect("draft fields")
+                .extend(
+                    extra["required"]
+                        .as_array()
+                        .expect("confirmation fields")
+                        .clone(),
+                );
+            components.schemas.insert(
+                name.to_owned(),
+                serde_json::from_value(base).expect("flattened assignment"),
+            );
+        }
+    }
+}
 
 /// Utoipa can emit strict enum branches as open objects. Close the affected
 /// wire unions so OpenAPI matches Serde validation.

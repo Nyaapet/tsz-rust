@@ -5,9 +5,10 @@ pub(crate) mod steps;
 
 pub(crate) use review::{ReviewAdmission, Reviewer};
 pub(super) use source::{
-    candidates, chinese_clue, choice_example, prompt, rotate_remedy, rotate_review_examples,
+    candidates, chinese_clue, choice_example, prompt, rotate_review_examples,
     rotate_skill_examples, skill_candidates,
 };
+pub(crate) use source::{project as scoped_candidates, rotate_remedy};
 pub use steps::submit;
 
 use crate::lexicon_next::sentence_model::NextSentenceTranslationStyle;
@@ -194,6 +195,42 @@ impl TranslationProgress {
             independent_use: first.is_some_and(TranslationAssessment::independent_use),
             assisted_use: rewrite.is_some_and(TranslationAssessment::independent_use),
         }
+    }
+
+    pub(crate) fn settle_assignment_review(
+        &mut self,
+        assessment: Option<TranslationAssessment>,
+        closed: bool,
+    ) {
+        self.accept_review(assessment);
+        // A learner cannot request a rewrite or reveal after early closure.
+        // Preserve the accepted submission, including an inconclusive review.
+        self.completed |= closed;
+    }
+
+    pub(crate) fn assignment_grade(&self, remedy: bool) -> Option<(bool, bool)> {
+        // A rewrite is feedback. Freeze the first accepted evaluation before
+        // exposing the target, even when the learner leaves at this point.
+        if !self.completed {
+            let check = self.first.as_ref()?;
+            let assessment = check.assessment.as_ref()?;
+            if remedy || check.retryable {
+                return None;
+            }
+            let graded = assessment.meaning == TranslationJudgment::NeedsWork
+                || (assessment.meaning == TranslationJudgment::Correct
+                    && assessment.target_usage != TranslationJudgment::Uncertain);
+            return Some((assessment.independent_use(), graded));
+        }
+        if remedy {
+            let grade = self.remedy_grade();
+            return Some((grade.unwrap_or(false), grade.is_some()));
+        }
+        let grade = self.skill_grade();
+        Some((
+            grade.independent_use,
+            grade.graded && !grade.unresolved_usage,
+        ))
     }
 
     fn remedy_grade(&self) -> Option<bool> {

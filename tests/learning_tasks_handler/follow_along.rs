@@ -89,8 +89,7 @@ use tower::ServiceExt;
 use tsz_rust::{
     auth::extract::AuthUser,
     platform::storage::{
-        MemoryAdapter, ObjectContentType, ObjectKey, ObjectStore, PutOptions, StoragePolicy,
-        StoragePrivacy, StorageRegistry, StorageSpace,
+        MemoryAdapter, StoragePolicy, StoragePrivacy, StorageRegistry, StorageSpace,
     },
     speech::{AzureSpeechConfig, follow_along::ASSESSMENT_VERSION},
     state::AppState,
@@ -621,51 +620,7 @@ async fn published_short_phrase_with_matching_demo_is_available_in_both_follow_a
     assert_eq!(page.1["items"][0]["follow_along"]["word"], "seed coat");
 }
 
-async fn with_demo(
-    pool: &PgPool,
-    store: &dyn ObjectStore,
-    entry: Uuid,
-    locale: &str,
-    side: &str,
-) -> String {
-    let mut tx = pool.begin().await.unwrap();
-    let mut snapshot: Value = sqlx::query_scalar(
-        "SELECT snapshot FROM lexicon_next.dictionary_publications WHERE entry_id=$1",
-    )
-    .bind(entry)
-    .fetch_one(&mut *tx)
-    .await
-    .unwrap();
-    let (revision, lifecycle, actor): (i64,i64,Uuid) = sqlx::query_as(
-        "UPDATE lexicon_next.entries SET revision=revision+1,lifecycle_revision=lifecycle_revision+1 WHERE id=$1 RETURNING revision,lifecycle_revision,owner_id",
-    ).bind(entry).fetch_one(&mut *tx).await.unwrap();
-    let asset = Uuid::now_v7();
-    let key = format!("fixtures/{asset}.mp3");
-    sqlx::query("INSERT INTO lexicon.audio_assets(id,object_key,source_key,content_type,size_bytes,locale,gender,original_name,created_by_admin_id) VALUES($1,$2,$2,'audio/mpeg',3,$3,'female','fixture.mp3',$4)")
-        .bind(asset).bind(&key).bind(locale).bind(actor).execute(&mut *tx).await.unwrap();
-    snapshot["draft"]["form_editor"]["contents"][0]["regional_variants"][side]["pronunciations"]
-        [0]["audio_assets"] = json!([{
-        "id":asset,"locale":locale,"gender":"female","content_type":"audio/mpeg","size_bytes":3,
-        "duration_ms":null,"original_name":"fixture.mp3","created_at":"2026-11-01T00:00:00Z"
-    }]);
-    sqlx::query("INSERT INTO lexicon_next.draft_revisions(entry_id,revision,actor_id,document) VALUES($1,$2,$3,$4)")
-        .bind(entry).bind(revision).bind(actor).bind(&snapshot["draft"]).execute(&mut *tx).await.unwrap();
-    let publication = Uuid::now_v7();
-    sqlx::query("INSERT INTO lexicon_next.publications(id,entry_id,revision,lifecycle_revision,published_by_admin_id,snapshot) VALUES($1,$2,$3,$4,$5,$6)")
-        .bind(publication).bind(entry).bind(revision).bind(lifecycle).bind(actor).bind(&snapshot).execute(&mut *tx).await.unwrap();
-    sqlx::query("INSERT INTO lexicon_next.publication_audio_references(publication_id,asset_id,resource_id) VALUES($1,$2,$3)")
-        .bind(publication).bind(asset).bind(entry).execute(&mut *tx).await.unwrap();
-    tx.commit().await.unwrap();
-    store
-        .put(
-            &ObjectKey::parse(key.clone()).unwrap(),
-            vec![1, 2, 3],
-            PutOptions::new(Some(ObjectContentType::parse("audio/mpeg").unwrap())),
-        )
-        .await
-        .unwrap();
-    key
-}
+use crate::wordlists_support::classroom::with_demo;
 
 const SILENCE_WAV: &[u8] = b"RIFF\x26\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\x02\x00\x00\x00\x00\x00";
 
@@ -1298,4 +1253,95 @@ async fn adaptive_wordlist_keeps_custom_spelling_when_no_demo_exists(pool: PgPoo
         assert_eq!(status, 200, "{p}");
         assert_eq!(p["can_create"], expected, "{p}");
     }
+}
+
+#[sqlx::test]
+async fn class_v2_follow_along_minimum_requires_an_accepted_recording(pool: PgPool) {
+    use wordlists_support::classroom::{assignment_v2, versioned};
+    let (state, learner, list, _, _) = equipped(&pool).await;
+    tsz_rust::lexicon_next::backfill_learning_publications(&pool)
+        .await
+        .unwrap();
+    publish_list(&pool, list).await;
+    let (task, work) = assignment_v2(
+        &state,
+        &learner,
+        &[json!(list)],
+        &["follow_along"],
+        json!({"follow_along":2}),
+    )
+    .await;
+    let (status, turn) = versioned(
+        &state,
+        &learner,
+        "GET",
+        &format!("{work}/next"),
+        Value::Null,
+        "v2",
+    )
+    .await;
+    assert_eq!(status, 200, "{turn}");
+    assert_eq!(turn["question"]["can_skip"], false);
+    let id = turn["question"]["id"].as_str().unwrap();
+    let path = format!("{work}/questions/{id}/follow-along/audio");
+    assert_eq!(
+        versioned(&state, &learner, "GET", &path, Value::Null, "v1")
+            .await
+            .0,
+        409
+    );
+    assert_eq!(
+        versioned(&state, &learner, "GET", &path, Value::Null, "v2")
+            .await
+            .0,
+        200
+    );
+    let submission =
+        json!({"question_id":id,"answer":"","skip":true,"idempotency_key":Uuid::now_v7()});
+    let path = format!("{work}/answers");
+    let (status, body) = versioned(&state, &learner, "POST", &path, submission.clone(), "v2").await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM class_answers")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    sqlx::query(
+        "UPDATE class_tasks SET minimum_counts='{\"follow_along\":1}'::jsonb WHERE id=$1::uuid",
+    )
+    .bind(&task)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, turn) = versioned(
+        &state,
+        &learner,
+        "GET",
+        &format!("{work}/next"),
+        Value::Null,
+        "v2",
+    )
+    .await;
+    assert_eq!(turn["question"]["can_skip"], true);
+    for _ in 0..2 {
+        let (status, body) =
+            versioned(&state, &learner, "POST", &path, submission.clone(), "v2").await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["skipped"], true);
+        assert_eq!(body["graded"], false);
+    }
+    let (_, turn) = versioned(
+        &state,
+        &learner,
+        "GET",
+        &format!("{work}/next"),
+        Value::Null,
+        "v2",
+    )
+    .await;
+    assert_eq!(turn["question"]["can_skip"], false);
+    assert_eq!(turn["work"]["progress"]["answered"], 1);
+    assert_eq!(turn["work"]["progress"]["graded"], 0);
 }

@@ -376,6 +376,7 @@ pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> a
         smart_lexicon_v3_flags: config.smart_lexicon_v3_flags,
         notification_hub: Default::default(),
         lexicon_probe: Default::default(),
+        board_reads: Default::default(),
         choice_preview_cache: Default::default(),
         vocabulary_agent: services.agent,
         multiselect_review_enabled: config.multiselect_review_enabled,

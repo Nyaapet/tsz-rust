@@ -3913,7 +3913,24 @@ async fn active_choice_practice_does_not_resume_an_unanswerable_legacy_batch(poo
     let old = begin_configured_practice(&f, input.clone(), ACTIVE_CHOICE_CAPS).await;
     let run = open_configured_practice(&f, &old).await;
     assert_eq!(run["target_count"], 1);
+    let board = || {
+        call_with_capabilities(
+            &f,
+            "GET",
+            "/api/v1/me/study-overview",
+            Value::Null,
+            ACTIVE_CHOICE_CAPS,
+        )
+    };
+    for _ in 0..2 {
+        let (status, page) = board().await;
+        assert_eq!(status, 200, "{page}");
+        assert_eq!(page["featured"]["run_id"], run["id"], "{page}");
+    }
     wordlists_support::next::set_archived(&pool, f.entries[1], true).await;
+    let (status, page) = board().await;
+    assert_eq!(status, 200, "{page}");
+    assert!(page["featured"].is_null(), "{page}");
     let path = format!(
         "/api/v1/me/learning-runs/{}/questions",
         run["id"].as_str().unwrap()

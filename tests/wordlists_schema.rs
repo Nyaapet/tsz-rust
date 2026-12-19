@@ -7,6 +7,14 @@ const DOWN: &str = include_str!("../migrations/20261006040000_wordlists.down.sql
 async fn empty_roundtrip_and_content_prevents_destructive_down(pool: PgPool) {
     let mut tx = pool.begin().await.unwrap();
     sqlx::raw_sql(concat!(
+        include_str!("../migrations/20261220110004_class_dictation_check_ins.down.sql"),
+        "\n",
+        include_str!("../migrations/20261220110003_class_skill_practice.down.sql"),
+        "\n",
+        include_str!("../migrations/20261220110002_assignment_reports.down.sql"),
+        "\n",
+        include_str!("../migrations/20261220110001_class_assignments.down.sql"),
+        "\n",
         include_str!("../migrations/20261218100000_student_check_ins.down.sql"),
         "\n",
         include_str!("../migrations/20261216110000_choice_preview_catalogue_version.down.sql"),

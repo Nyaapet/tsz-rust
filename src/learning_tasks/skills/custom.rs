@@ -19,7 +19,7 @@ pub(crate) struct OptionSnapshot {
     pub option_id: String,
 }
 
-pub(super) fn custom_choice(target: &Candidate, peers: &[Candidate]) -> Option<Candidate> {
+pub(crate) fn custom_choice(target: &Candidate, peers: &[Candidate]) -> Option<Candidate> {
     draw(target, peers, 0)
 }
 fn draw(target: &Candidate, peers: &[Candidate], offset: usize) -> Option<Candidate> {
@@ -119,7 +119,7 @@ pub(super) fn rotate(
     Ok(())
 }
 
-pub(super) fn shuffle(a: &mut AnswerSnapshot) {
+pub(crate) fn shuffle(a: &mut AnswerSnapshot) {
     a.custom_options.shuffle(&mut rand::rng());
     for o in &mut a.custom_options {
         o.option_id = Uuid::now_v7().to_string();
@@ -134,10 +134,32 @@ pub(crate) fn grade(
     q: &QuestionRow,
     id: &str,
 ) -> Result<(String, bool), AppError> {
+    grade_item(a, q.custom_item_id, id)
+}
+
+/// A class goal retains the membership that was frozen alongside the options.
+pub(crate) fn grade_class(
+    a: &AnswerSnapshot,
+    membership: Uuid,
+    id: &str,
+) -> Result<bool, AppError> {
+    let target = a
+        .custom_options
+        .iter()
+        .find(|o| o.membership == membership)
+        .ok_or_else(|| invalid("本题选项不可用"))?;
+    Ok(grade_item(a, Some(target.item_id), id)?.1)
+}
+
+fn grade_item(
+    a: &AnswerSnapshot,
+    target: Option<Uuid>,
+    id: &str,
+) -> Result<(String, bool), AppError> {
     let item = a
         .custom_options
         .iter()
         .find(|o| !id.is_empty() && o.option_id == id)
         .ok_or_else(|| invalid("请选择本题的选项"))?;
-    Ok((id.into(), Some(item.item_id) == q.custom_item_id))
+    Ok((id.into(), Some(item.item_id) == target))
 }

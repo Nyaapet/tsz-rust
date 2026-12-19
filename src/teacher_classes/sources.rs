@@ -36,6 +36,21 @@ pub(super) struct Exercise {
     pub sense_id: Option<Uuid>,
 }
 impl Exercise {
+    pub(super) fn class_question_type(&self) -> ClassQuestionType {
+        if self.answer.dictation.is_some() {
+            return ClassQuestionType::Dictation;
+        }
+        if !self.answer.custom_options.is_empty() {
+            return ClassQuestionType::SingleChoice;
+        }
+        match self.question_type() {
+            PracticeQuestionType::SingleChoice => ClassQuestionType::SingleChoice,
+            PracticeQuestionType::MultiSelect => ClassQuestionType::MultiSelect,
+            PracticeQuestionType::Spelling => ClassQuestionType::Spelling,
+            PracticeQuestionType::Translation => ClassQuestionType::Translation,
+            PracticeQuestionType::FollowAlong => ClassQuestionType::FollowAlong,
+        }
+    }
     pub(super) fn question_type(&self) -> PracticeQuestionType {
         let answer = &self.answer;
         if answer.translation.is_some() {
@@ -146,7 +161,7 @@ pub(super) async fn unshareable_ids(
     .map_err(AppError::internal)
 }
 
-async fn grant(tx: &mut Tx<'_>, owner: Uuid, id: Uuid) -> Result<Grant> {
+pub(super) async fn grant(tx: &mut Tx<'_>, owner: Uuid, id: Uuid) -> Result<Grant> {
     let grant: Grant = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT w.id AS wordlist_id,w.revision,w.classroom_generation grant_generation,
         CASE WHEN w.state='published' THEN w.learning_public_generation END AS public_generation,
         items.* FROM wordlists w CROSS JOIN LATERAL (
@@ -162,7 +177,7 @@ async fn grant(tx: &mut Tx<'_>, owner: Uuid, id: Uuid) -> Result<Grant> {
     Ok(grant)
 }
 
-fn add_goal(goals: &mut BTreeMap<(String, String), Goal>, profile: &str, c: Candidate) {
+pub(super) fn add_goal(goals: &mut BTreeMap<(String, String), Goal>, profile: &str, c: Candidate) {
     let index = goals.len() as i32;
     let key = (profile.to_owned(), c.unit_key.clone());
     // A publication from a previous archive generation is never a grant for the new one.

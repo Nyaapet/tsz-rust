@@ -57,7 +57,7 @@ pub(in crate::learning_tasks) async fn skill_candidates(
     Ok(slots)
 }
 
-async fn project(
+pub(crate) async fn project(
     tx: &mut Tx<'_>,
     access: &SourceAccess,
     context: &LearningContext,
@@ -606,7 +606,7 @@ pub(in crate::learning_tasks) fn prompt(example: &TranslationExample) -> Learnin
     }
 }
 
-pub(in crate::learning_tasks) fn rotate_remedy(snapshot: &mut AnswerSnapshot, prior: usize) {
+pub(crate) fn rotate_remedy(snapshot: &mut AnswerSnapshot, prior: usize) {
     let n = snapshot.translation_variants.len();
     if let Some(current) = snapshot.translation.as_mut()
         && n > 0

@@ -938,7 +938,7 @@ async fn zero_answer_restart_can_start_today_and_cannot_reset_used_quota(pool: P
     assert!(preview.1["earliest_day"].as_str().unwrap() > p["business_day"].as_str().unwrap());
 }
 
-async fn controlled_clock(pool: &PgPool) -> PgPool {
+pub(crate) async fn controlled_clock(pool: &PgPool) -> PgPool {
     sqlx::raw_sql("CREATE SCHEMA plan_clock; CREATE TABLE plan_clock.instant(at timestamptz NOT NULL); INSERT INTO plan_clock.instant VALUES('2026-10-17T06:00:00Z'); CREATE FUNCTION plan_clock.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE AS 'SELECT at FROM plan_clock.instant';").execute(pool).await.unwrap();
     sqlx::postgres::PgPoolOptions::new()
         .max_connections(6)
@@ -1569,4 +1569,53 @@ async fn study_board_rechecks_owner_after_waiting_for_publication(pool: PgPool) 
     assert_eq!(status, 200, "{page}");
     assert_eq!(page["items"][0]["action"], "unavailable", "{page}");
     timed.close().await;
+}
+
+#[sqlx::test]
+async fn study_board_parallel_reads_share_the_locked_batch(pool: PgPool) {
+    let (state, auth, list) = fixture(&pool, 3).await;
+    let (plan, _) = create_plan(&state, &auth, list, Some(2)).await;
+    let entry = list_entry(&pool, list).await;
+    let mut blocker = pool.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar(
+        "SELECT pg_backend_pid() FROM lexicon_next.entries WHERE id=$1 FOR UPDATE",
+    )
+    .bind(entry)
+    .fetch_one(&mut *blocker)
+    .await
+    .unwrap();
+    let release = async {
+        let waiting = || {
+            sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))",
+        ).bind(pid).fetch_one(&pool)
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while waiting().await.unwrap() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        // Allow the second handler to reach the same batch while the writer holds the entry.
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let readers = waiting().await.unwrap();
+        blocker.commit().await.unwrap();
+        readers
+    };
+    let ((a, overview), (b, page), readers) = tokio::join!(
+        call(
+            &state,
+            &auth,
+            "GET",
+            "/api/v1/me/study-overview",
+            Value::Null
+        ),
+        call(&state, &auth, "GET", "/api/v1/me/study-tasks", Value::Null),
+        release
+    );
+    assert_eq!((a.as_u16(), b.as_u16()), (200, 200));
+    assert_eq!(overview["featured"]["id"], plan["task"]["id"]);
+    assert_eq!(overview["featured"], page["items"][0]);
+    assert_eq!(readers, 1);
 }
