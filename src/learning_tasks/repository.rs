@@ -541,7 +541,6 @@ impl BoardSources {
             None,
         )
         .await?;
-        published::lock_learning_entries(tx, &entries).await?;
         let rows: Vec<(Uuid, i64)> = sqlx::query_as(
             "SELECT entry_id,wordlist_archive_generation FROM private_practice.current_publications
              WHERE entry_id=ANY($1) AND is_next AND teaching_eligible",
@@ -677,6 +676,9 @@ async fn source_access(
     } else {
         published::read_learning_in(tx, &entry_ids).await?
     };
+    if let SourceScope::Memberships(Some(ids)) = scope {
+        published::lock_learning_entries(tx, ids).await?;
+    }
     // Entry locks may have waited across an owner's deletion deadline or the grace
     // deadline. Project only after rechecking both with the database clock.
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")

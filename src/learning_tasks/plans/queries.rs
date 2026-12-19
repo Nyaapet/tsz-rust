@@ -56,7 +56,7 @@ pub(super) async fn summarize(
     current: Option<&RunRow>,
 ) -> Result<LearningCycle, AppError> {
     let plan_meta = meta(tx, t.id).await?;
-    let view = CycleView::load(tx, auth, t, c, rows, &plan_meta, None).await?;
+    let view = CycleView::load(tx, auth, t, c, rows, &plan_meta, false).await?;
     let current = if let Some(r) = current.filter(|r| r.state == LearningRunState::Active) {
         Some((r, run_sources(tx, auth, &t.wordlist_ids, r).await?))
     } else {
@@ -80,40 +80,50 @@ impl CycleView {
         c: &CycleRow,
         rows: &[Unit],
         plan_meta: &PlanMeta,
-        projected: Option<&HashMap<Uuid, Uuid>>,
+        board: bool,
     ) -> Result<Self, AppError> {
         let start = Instant::now();
         let refs: Vec<_> = rows.iter().map(|u| &u.question).collect();
         let access = sources_for_units(tx, auth, &t.wordlist_ids, &refs).await?;
         let sources_ms = start.elapsed().as_millis() as u64;
         let replacement_start = Instant::now();
-        // Only the board consumes the check-in projection. Keep the same
-        // current target, membership and grant checks as fresh generation.
-        // An empty projection is a result; a missing one needs live resolution.
-        let replacements: HashMap<_, _> =
-            if let Some(groups) = projected.filter(|_| access.practice_run.is_none()) {
-                super::stale_targets(rows, &access)
-                    .into_values()
-                    .filter_map(|id| {
-                        let group = *groups.get(&id)?;
-                        Some((id, (group != id).then_some(group)))
-                    })
-                    .collect()
-            } else {
-                super::replacement_options(
-                    tx,
-                    t,
-                    c,
-                    plan_meta,
-                    rows,
-                    &access,
-                    super::ReplacementUse::Availability,
-                )
-                .await?
-                .into_iter()
-                .map(|(id, candidate)| (id, candidate.answer.multi_select.map(|m| m.structure_id)))
-                .collect()
-            };
+        let version = if board
+            && t.question_type.as_deref() == Some(crate::question_bank::learning::MULTI_SELECT)
+            && access.practice_run.is_none()
+            && access.lists.len() == t.wordlist_ids.len()
+            && !super::stale_targets(rows, &access).is_empty()
+        {
+            let catalogue = super::preview_cache::catalogue_version(tx).await?;
+            Some(super::check_in::board_version(catalogue, t, &access, rows))
+        } else {
+            None
+        };
+        let cached = if let Some(version) = &version {
+            sqlx::query_scalar::<_, sqlx::types::Json<HashMap<Uuid, Option<Uuid>>>>(
+                "SELECT groups_by_unit FROM study_replacement_cache WHERE cycle_id=$1 AND version=$2",
+            ).bind(c.id).bind(version).fetch_optional(&mut **tx).await.map_err(AppError::internal)?
+        } else {
+            None
+        };
+        let replacements = if let Some(groups) = cached {
+            groups.0
+        } else {
+            let candidates = super::replacement_options(
+                tx,
+                t,
+                c,
+                plan_meta,
+                rows,
+                &access,
+                super::ReplacementUse::Availability,
+            )
+            .await?;
+            let groups = super::check_in::board_groups(&candidates);
+            if let Some(version) = version {
+                super::check_in::cache_groups(tx, c.id, &version, &groups).await?;
+            }
+            groups
+        };
         if start.elapsed().as_millis() >= 100 {
             tracing::info!(
                 event = "plan_cycle_sources",
@@ -243,7 +253,7 @@ async fn plan_view(
                 replacements: HashMap::new(),
             }
         } else {
-            CycleView::load(tx, auth, &t, c, &rows, &m, row.groups.as_deref()).await?
+            CycleView::load(tx, auth, &t, c, &rows, &m, row.board).await?
         };
         Some((c, rows, view))
     } else {

@@ -12,7 +12,7 @@ pub(super) struct PlanRow {
 
 #[derive(sqlx::FromRow)]
 pub(super) struct TaskCycle {
-    pub groups: Option<sqlx::types::Json<HashMap<Uuid, Uuid>>>,
+    pub board: bool,
     task_id: Uuid,
     #[sqlx(flatten)]
     pub cycle: CycleRow,
@@ -64,8 +64,7 @@ pub(super) async fn load(
         .map(|plan| plan.task.id)
         .collect();
     let cycles: Vec<TaskCycle> = sqlx::query_as(
-        "SELECT c.*, (SELECT groups_by_unit FROM check_in_replacements x
-                        WHERE $2 AND x.task_id=t.id AND x.cycle_id=c.id) AS groups
+        "SELECT c.*, $2::boolean AS board
          FROM unnest($1::uuid[]) AS t(id)
          CROSS JOIN LATERAL (
             SELECT * FROM learning_cycles WHERE task_id=t.id

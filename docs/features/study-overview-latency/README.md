@@ -9,7 +9,7 @@
 
 ## 2026-12-19 本地验收
 
-基于 Rust `b53921b8` 和 Web `58c5cef1` 的两个 `codex/study-overview-latency` 工作树。未改变接口、迁移或实际开练逻辑。测试服未发布。
+基于 Rust `b53921b8` 和 Web `58c5cef1` 的两个 `codex/study-overview-latency` 工作树。首次验收时未改变接口、迁移或实际开练逻辑。测试服未发布。
 
 - 使用目标账号的活跃学习数据和关联发布题源，在专属 PostgreSQL 16、Redis 上回放。包含 4 个普通计划、16 个直练、690 个学习单元、24 个轮次和 432 道轮次题。登录身份使用本地测试联系方式。未复制线上登录凭据、原始作答文本或整个测试库。词典和无关后台数据未全量复制。
 - 原版 debug 首次直连耗时分别为 1481.6 和 250.2 ms，复现 3 个失效目标、2 个替补。该基线用于功能对照，不用于计算相对 release 的加速倍数。
@@ -25,3 +25,12 @@
 内置浏览器登录后首页仅请求概览。从首页打开「查看全部任务」，两请求并行且各发一次，分别 26.3 和 18.0 ms。刷新页面分别为 25.7 和 16.0 ms。推荐续练、4 条待办和 4 条普通任务均显示，切换个人筛选只请求列表。已退出并移除专用数据和服务。
 
 回归可用 `cargo test --locked --test learning_runs_handler --test learning_tasks_handler`、`cargo test --locked --test question_bank_handler check_in_counts_single_choice_replacements` 和 `pnpm --filter @tsz/web test src/features/task/components/LearningTasks.test.tsx`。在专用库运行，预期无失败。发布后在目标账号的练习页用 Network 复测 `GET /api/v1/me/study-overview` 和 `GET /api/v1/me/study-tasks?source=all&view=current&page=1&page_size=12`，各请求含网络须低于 200 ms。缺失或不适用替补投影时仍执行原实时校验，本次耗时不覆盖这些路径。
+
+## 交付审查修正
+
+[Web #1221](https://github.com/Nyaapet/tsz/pull/1221) 同步至 `09c39dd9` 并补充概览失败时的列表缓存清理。上述浏览器与耗时记录对应首次验收。后端复现了两项边界，等待词条锁期间跨过词表所有者注销截止时间，以及词典停用后列表仍显示 5 题而实时详情仅剩 4 题。现在先等词条锁再复核资格，并在获取题源后验证替补版本。
+
+- 迁移 `20261220110000` 增加独立的 `study_replacement_cache` 派生表。每个周期至多一条记录，包含版本、失效目标和替补分组，不存题目或作答内容。启动时随打卡回填预热活跃每日多选，已有打卡记录不因补缓存而重写。
+- 只有候选库、任务、词表版本和失效目标匹配时才复用结果。未命中时两个读取接口可在事务内重算并更新派生表，首次重算可能超过延迟目标。私有练习不使用该缓存。开练仍实时校验。
+- 隔离库已运行 `sqlx migrate run`、`sqlx migrate revert`、`sqlx migrate run`。新 API 依赖新增表，旧 API 不引用它。回退代码须遵守部署控制器的迁移限制，测试服自动发布为 forward_only。仅在隔离库验证 down，丢失的缓存可重建，不影响学习记录。
+- 建议先发布后端再发布 Web，减少旧 API 同时承担两次实时计算的压力。无接口字段、客户端契约或开关变更。
