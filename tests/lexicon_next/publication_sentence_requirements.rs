@@ -472,3 +472,6 @@ async fn origin_migration_does_not_promote_unverified_historical_uploads(pool: P
         "audio_assets",
     );
 }
+
+#[path = "dictation_batch.rs"]
+mod dictation_batch;

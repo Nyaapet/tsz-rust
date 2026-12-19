@@ -33,6 +33,15 @@ use utoipa::{
         &SmartLexiconV3SchemaAddon
     ),
     paths(
+        crate::dictation_batches::handler::create,
+        crate::dictation_batches::handler::list,
+        crate::dictation_batches::handler::get,
+        crate::dictation_batches::handler::preflight,
+        crate::dictation_batches::handler::approve,
+        crate::dictation_batches::handler::pause,
+        crate::dictation_batches::handler::resume,
+        crate::dictation_batches::handler::revoke,
+        crate::dictation_batches::handler::review,
         crate::i18n::capabilities,
         crate::user::preferences::get,
         crate::user::preferences::update,
@@ -479,6 +488,15 @@ use utoipa::{
     ),
     components(
         schemas(
+            crate::dictation_batches::model::DictationBatch,
+            crate::dictation_batches::model::DictationBatchItem,
+            crate::dictation_batches::model::DictationCandidate,
+            crate::dictation_batches::model::DictationAccent,
+            crate::dictation_batches::model::DictationBatchState,
+            crate::dictation_batches::model::CreateDictationBatch,
+            crate::dictation_batches::model::ApproveDictationBatch,
+            crate::dictation_batches::model::ReviewDictationBatch,
+            crate::dictation_batches::model::DictationReviewItem,
             crate::admin::ai_ledger::AiLedgerPage,
             crate::admin::ai_models::AiProbeStatus,
             crate::admin::ai_models::AiProbeState,

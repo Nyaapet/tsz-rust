@@ -1,4 +1,6 @@
 //! Single-entry publication. See tsz/docs/features/lexicon-next-publishing/README.md.
+pub(crate) mod batch_publication;
+
 use super::{
     form_audio_preparation::{self, Job, Status},
     language,
@@ -1502,9 +1504,28 @@ pub async fn publish(
         }
         break (tx, access, request, prepared);
     };
+    let row = persist(&mut tx, &state, auth.subject, &input, request, prepared).await?;
+    tx.commit().await.map_err(AppError::internal)?;
+    Ok(Json(for_reader(
+        decode(row, &headers)?,
+        access.has("sentences.access"),
+        &headers,
+    )))
+}
+
+/// Keep all publication side effects inside the caller's transaction.
+async fn persist(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    state: &AppState,
+    actor: Uuid,
+    input: &NextPublishInput,
+    request: Value,
+    prepared: Prepared,
+) -> Result<sqlx::postgres::PgRow, AppError> {
+    let id = prepared.preview.entry_id;
     let publication = Uuid::now_v7();
-    sqlx::query("UPDATE lexicon_next.entries SET status='published',lifecycle_revision=lifecycle_revision+1 WHERE id=$1").bind(id).execute(&mut *tx).await.map_err(AppError::internal)?;
-    let row = sqlx::query("INSERT INTO lexicon_next.publications(id,entry_id,revision,lifecycle_revision,published_by_admin_id,snapshot) VALUES($1,$2,$3,$4,$5,$6) RETURNING *").bind(publication).bind(id).bind(input.base_revision).bind(input.base_lifecycle_revision + 1).bind(auth.subject).bind(serde_json::to_value(&prepared.snapshot).map_err(AppError::internal)?).fetch_one(&mut *tx).await.map_err(AppError::internal)?;
+    sqlx::query("UPDATE lexicon_next.entries SET status='published',lifecycle_revision=lifecycle_revision+1 WHERE id=$1").bind(id).execute(&mut **tx).await.map_err(AppError::internal)?;
+    let row = sqlx::query("INSERT INTO lexicon_next.publications(id,entry_id,revision,lifecycle_revision,published_by_admin_id,snapshot) VALUES($1,$2,$3,$4,$5,$6) RETURNING *").bind(publication).bind(id).bind(input.base_revision).bind(input.base_lifecycle_revision + 1).bind(actor).bind(serde_json::to_value(&prepared.snapshot).map_err(AppError::internal)?).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
     if !prepared.assets.is_empty() {
         let (asset_ids, resource_ids): (Vec<_>, Vec<_>) = prepared.assets.into_iter().unzip();
         sqlx::query(
@@ -1514,11 +1535,11 @@ pub async fn publish(
         .bind(publication)
         .bind(asset_ids)
         .bind(resource_ids)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(AppError::internal)?;
     }
-    if let Some(run) = crate::test_resources::entry_run(&mut tx, id).await? {
+    if let Some(run) = crate::test_resources::entry_run(tx, id).await? {
         if state.test_resource_purge_enabled
             && prepared.snapshot.draft.form_editor.is_some()
             && sqlx::query_scalar::<_, bool>(
@@ -1526,12 +1547,12 @@ pub async fn publish(
             )
             .bind(&run)
             .bind(id)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await
             .map_err(AppError::internal)?
         {
             super::learning_publication::project_private(
-                &mut tx,
+                tx,
                 id,
                 publication,
                 &run,
@@ -1540,7 +1561,7 @@ pub async fn publish(
             .await?;
         }
     } else {
-        super::learning_publication::project_current(&mut tx, id).await?;
+        super::learning_publication::project_current(tx, id).await?;
     }
     if state.multiselect_review_enabled
         && state.vocabulary_agent.is_some()
@@ -1553,7 +1574,7 @@ pub async fn publish(
             .is_some_and(|rows| (1..=4).contains(&rows.len()))
     {
         crate::learning_tasks::question::structured::schedule_multiselect_preparation(
-            &mut tx,
+            tx,
             id,
             publication,
         )
@@ -1562,20 +1583,15 @@ pub async fn publish(
     // The immutable snapshot owns the successful bindings after this commit.
     sqlx::query("DELETE FROM lexicon_next.form_audio_preparations WHERE entry_id=$1")
         .bind(id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(AppError::internal)?;
     for taxonomy in prepared.taxonomies {
         sqlx::query("INSERT INTO lexicon_next.publication_taxonomy_refs(publication_id,taxonomy_id) VALUES($1,$2)")
-            .bind(publication).bind(taxonomy).execute(&mut *tx).await.map_err(AppError::internal)?;
+            .bind(publication).bind(taxonomy).execute(&mut **tx).await.map_err(AppError::internal)?;
     }
-    sqlx::query("INSERT INTO lexicon_next.publication_commands(actor_id,request_id,request,publication_id) VALUES($1,$2,$3,$4)").bind(auth.subject).bind(input.request_id).bind(request).bind(publication).execute(&mut *tx).await.map_err(AppError::internal)?;
-    tx.commit().await.map_err(AppError::internal)?;
-    Ok(Json(for_reader(
-        decode(row, &headers)?,
-        access.has("sentences.access"),
-        &headers,
-    )))
+    sqlx::query("INSERT INTO lexicon_next.publication_commands(actor_id,request_id,request,publication_id) VALUES($1,$2,$3,$4)").bind(actor).bind(input.request_id).bind(request).bind(publication).execute(&mut **tx).await.map_err(AppError::internal)?;
+    Ok(row)
 }
 
 #[cfg(test)]

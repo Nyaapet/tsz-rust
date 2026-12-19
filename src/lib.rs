@@ -11,6 +11,7 @@ pub mod constant;
 pub mod dashboard;
 pub mod deployment_migrations;
 mod deployment_workers;
+pub mod dictation_batches;
 pub mod dictionary;
 pub mod error;
 mod follow_along;

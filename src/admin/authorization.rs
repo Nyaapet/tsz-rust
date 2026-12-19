@@ -70,6 +70,39 @@ pub enum RoutePolicy {
 }
 
 pub const ROUTE_POLICIES: &[(&str, &str, RoutePolicy)] = &[
+    ("POST", "/dictation-batches", RoutePolicy::SuperAdmin),
+    ("GET", "/dictation-batches", RoutePolicy::SuperAdmin),
+    ("GET", "/dictation-batches/{id}", RoutePolicy::SuperAdmin),
+    (
+        "POST",
+        "/dictation-batches/{id}/preflight",
+        RoutePolicy::SuperAdmin,
+    ),
+    (
+        "POST",
+        "/dictation-batches/{id}/approve",
+        RoutePolicy::SuperAdmin,
+    ),
+    (
+        "POST",
+        "/dictation-batches/{id}/pause",
+        RoutePolicy::SuperAdmin,
+    ),
+    (
+        "POST",
+        "/dictation-batches/{id}/resume",
+        RoutePolicy::SuperAdmin,
+    ),
+    (
+        "POST",
+        "/dictation-batches/{id}/revoke",
+        RoutePolicy::SuperAdmin,
+    ),
+    (
+        "POST",
+        "/dictation-batches/{id}/review",
+        RoutePolicy::SuperAdmin,
+    ),
     (
         "GET",
         "/lexicon-next/entries/{id}/assessment",
