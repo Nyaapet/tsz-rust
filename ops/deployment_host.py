@@ -1384,6 +1384,34 @@ def download_archive(archive, download):
     require(digest.hexdigest() == download["archive_sha256"], "artifact_pull_digest_mismatch")
 
 
+def reuse_aborted_upload(plan, owner, size):
+    # Only consider the specific stale transaction released by this runner.
+    if not owner or owner == plan["deployment_id"]:
+        return False
+    folder = transaction({"deployment_id": owner})
+    incoming = folder / "incoming"
+    try:
+        if folder.is_symlink() or incoming.is_symlink() or not incoming.is_file():
+            return False
+        previous = json.loads((folder / "plan.json").read_text())
+        if previous["deployment_id"] != owner or any(
+            previous[key] != plan[key] for key in ("environment", "source", "ci", "artifact_sha256")
+        ):
+            return False
+        record = state(previous)
+        if (record.get("status") != "blocked" or record.get("failed_stage") != "stale_unmutated_transaction"
+                or record.get("mutation_started") is not False or record.get("completed") != ["backup", "upload"]
+                or (folder / "released-lock/owner").read_text().strip() != owner
+                or incoming.stat().st_size != size or sha(incoming) != plan["artifact_sha256"]):
+            return False
+    except (OSError, ValueError, KeyError, TypeError, HostError):
+        return False
+    # Copy into the new transaction and recheck the destination digest.
+    with incoming.open("rb") as source:
+        write_incoming(plan, source)
+    return True
+
+
 def pull_artifact(plan, download):
     url = urllib.parse.urlsplit(download["url"])
     require(url.scheme == "https" and re.fullmatch(r"productionresultssa[0-9]+\.blob\.core\.windows\.net",
@@ -1400,6 +1428,10 @@ def pull_artifact(plan, download):
             return {"done": "upload"}
         value["pending"] = "upload"
         atomic(state_path(plan), value)
+        if reuse_aborted_upload(plan, download.get("aborted_owner"), binary_bytes):
+            value["upload_reused_from"] = download["aborted_owner"]
+            complete_upload(plan, value)
+            return {"done": "upload", "reused": True}
         try:
             with tempfile.TemporaryFile(dir=output.parent) as archive:
                 download_archive(archive, download)

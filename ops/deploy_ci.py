@@ -20,8 +20,10 @@ import zipfile
 from artifact_test_runtime import IsolatedRuntime, NoRedirect, VerificationError, digest
 from cutover_rehearsal_stage import failure_reason as rehearsal_failure_reason
 from deploy_test import Controller, DeploymentError, atomic_json, build_plan, measured_phase
+from deployment_host import STALE_TRANSACTION_SECONDS
 from deployment_manifest import validate_manifest as validate_deployment
-from deployment_transport import GithubGate, REPOSITORY, SshHost
+from deployment_transport import (GithubGate, REMOTE_PULL_KILL_GRACE_SECONDS, REMOTE_PULL_TIMEOUT_SECONDS,
+                                  REPOSITORY, SshHost)
 from migration_compatibility import migration_interval, rehearse
 from release_artifact_manifest import ArtifactManifestError, verify_manifest
 from release_artifact_smoke import verify_artifact_record
@@ -210,6 +212,19 @@ def prepare_bundle(repo, candidate, directory):
     return bundle
 
 
+def wait_for_frontend_read(read):
+    deadline = time.monotonic() + 300
+    while True:
+        try:
+            return read()
+        except DeploymentError as error:
+            remaining = deadline - time.monotonic()
+            if str(error) != "frontend_deployment_busy" or remaining <= 0:
+                raise
+            print(json.dumps({"status": "waiting", "reason": str(error)}), file=sys.stderr, flush=True)
+            time.sleep(min(10, remaining))
+
+
 def download_baseline(repo, host, directory, baseline):
     previous = directory / "baseline-artifact"
     ci = baseline["deployment_manifest"]["ci"]
@@ -220,7 +235,7 @@ def download_baseline(repo, host, directory, baseline):
         metadata = {"expired": True}
     deployed = metadata.get("expired") is not False
     if deployed:
-        host.download_baseline(baseline, previous)
+        wait_for_frontend_read(lambda: host.download_baseline(baseline, previous))
     else:
         repo.download(metadata, previous, {"tsz-rust", "tsz-rust.sha256", "tsz-rust.manifest.json"})
         atomic_json(previous / "artifact.json", metadata)
@@ -329,9 +344,13 @@ def prepare_runtime_images():
         require(result.returncode == 0, "migration_runtime_image_unavailable")
 
 
-def wait_for_baseline(host, *, seconds=15 * 60):
+def wait_for_baseline(host, *, seconds=15 * 60, still_current=None):
     deadline = time.monotonic() + seconds
-    stale_abort_attempted = False
+    next_check = 0
+    # An interrupted transfer can finish after this job starts waiting. Its
+    # completion resets the host's idle clock, not this job's queue clock.
+    pull_budget = REMOTE_PULL_TIMEOUT_SECONDS + REMOTE_PULL_KILL_GRACE_SECONDS
+    upload_deadline = deadline + max(0, pull_budget - seconds) + STALE_TRANSACTION_SECONDS + 10
     while True:
         try:
             baseline = host.baseline()
@@ -346,39 +365,33 @@ def wait_for_baseline(host, *, seconds=15 * 60):
             if str(error) not in {"remote_deployment_busy", "frontend_deployment_busy", "deployment_in_progress"}:
                 raise
             inspection = host.inspect()
-            print(json.dumps({"status": "waiting", "reason": str(error),
-                              "deployment": inspection}), file=sys.stderr, flush=True)
-            # The host has already proved that this transaction is old, idle, and
-            # has not crossed the mutation boundary. Abort it immediately instead
-            # of waiting for the full queue timeout before the first safe cleanup.
+            now = time.monotonic()
+            if still_current and (now >= next_check or inspection.get("safe_abort") is True):
+                if not still_current():
+                    return None
+                next_check = now + 60
+            staging = (inspection.get("active") and inspection.get("owner")
+                       and inspection.get("mutation_started") is False
+                       and (inspection.get("pending") == "upload"
+                            or inspection.get("completed") == ["backup", "upload"])
+                       and inspection.get("candidate_pid") is None and not inspection.get("candidate_pid_invalid"))
+            limit = upload_deadline if staging else deadline
+            print(json.dumps({"status": "waiting", "reason": str(error), "deployment": inspection,
+                              "queue_seconds_left": max(0, round(limit - now))}), file=sys.stderr, flush=True)
+            # Only the host can authorize cleanup. A queue timeout never can.
             if inspection.get("safe_abort") is True:
                 try:
                     aborted = host.abort_stale()
                 except DeploymentError as error:
                     if str(error) != "remote_operation_busy":
                         raise
-                    stale_abort_attempted = False
-                    time.sleep(10)
-                    continue
-                if aborted.get("aborted"):
-                    deadline = time.monotonic() + seconds
-                    continue
-            if time.monotonic() >= deadline:
-                if not stale_abort_attempted:
-                    stale_abort_attempted = True
-                    try:
-                        aborted = host.abort_stale()
-                    except DeploymentError as error:
-                        if str(error) != "remote_operation_busy":
-                            raise
-                        stale_abort_attempted = False
-                        deadline = time.monotonic() + seconds
-                        time.sleep(10)
+                    # The operation lock changed between inspection and abort.
+                    limit = max(limit, deadline + 10)
+                else:
+                    if aborted.get("aborted") is True:
+                        print(json.dumps(aborted), file=sys.stderr, flush=True)
                         continue
-                    if aborted.get("aborted"):
-                        deadline = time.monotonic() + seconds
-                        continue
-                require(False, "deployment_queue_timeout")
+            require(now < limit, "deployment_queue_timeout")
             time.sleep(10)
 
 
@@ -404,6 +417,12 @@ def transfer_retry(plan, state):
 
 def controller_result(plan, state):
     sha = plan["source"]["git_sha"]
+    if (state["status"] == "blocked" and state.get("failed_stage") == "main_advanced"
+            and state.get("mutation_started") is False and state.get("pending") is None
+            and not state.get("recovery_error")):
+        return {"status": "superseded", "reason": "main_advanced", "controller_status": "blocked",
+                "candidate_sha": sha, "deployment_id": plan["deployment_id"], "accepted_sha": None,
+                "retry_action": None, "server_build": 0}
     return {"status": state["status"], "candidate_sha": sha, "deployment_id": plan["deployment_id"],
             "accepted_sha": sha if state["status"] == "accepted" else None,
             "failed_stage": state.get("failed_stage"), "recovery_error": state.get("recovery_error"),
@@ -414,7 +433,15 @@ def deploy(repo, host, sha, run_id, attempt, directory, *, public_transfer=False
     candidate = repo.candidate(sha, run_id, attempt)
     if candidate["status"] != "current":
         return candidate
-    baseline = wait_for_baseline(host)
+
+    def still_current():
+        nonlocal candidate
+        candidate = repo.candidate(sha, run_id, attempt)
+        return candidate["status"] == "current"
+
+    baseline = wait_for_baseline(host, still_current=still_current)
+    if baseline is None:
+        return candidate
     accepted_sha = baseline["deployment_manifest"]["source"]["git_sha"]
     if not inputs_changed(accepted_sha, sha):
         return {**candidate, "status": "skipped", "reason": "verified_inputs_unchanged",
@@ -429,9 +456,14 @@ def deploy(repo, host, sha, run_id, attempt, directory, *, public_transfer=False
     if overlap:
         options["overlap_from"] = overlap
         options["overlap_evidence"] = json.loads((bundle / "overlap-receipt.json").read_text())
-    plan = build_plan(bundle, repo, host, **options)
+    try:
+        plan = wait_for_frontend_read(lambda: build_plan(bundle, repo, host, **options))
+    except DeploymentError as error:
+        if str(error) != "main_advanced":
+            raise
+        return {**candidate, "status": "superseded", "reason": "main_advanced"}
     atomic_json(Path(directory) / "plan.json", plan)
-    controller = Controller(Path(directory) / "state", repo, host)
+    controller = Controller(Path(directory) / "state", repo, host, frontend_wait_seconds=300)
     result = controller.apply(plan, public_transfer=public_transfer)
     return {**candidate, **controller_result(plan, result)}
 
