@@ -72,6 +72,8 @@ pub enum RoutePolicy {
 pub const ROUTE_POLICIES: &[(&str, &str, RoutePolicy)] = &[
     ("POST", "/dictation-batches", RoutePolicy::SuperAdmin),
     ("GET", "/dictation-batches", RoutePolicy::SuperAdmin),
+    ("GET", "/dictation-bulk-approval", RoutePolicy::SuperAdmin),
+    ("POST", "/dictation-bulk-approval", RoutePolicy::SuperAdmin),
     ("GET", "/dictation-batches/{id}", RoutePolicy::SuperAdmin),
     (
         "POST",

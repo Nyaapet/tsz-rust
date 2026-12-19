@@ -18,6 +18,10 @@ pub fn router(_state: AppState) -> Router<AppState> {
                 .post(batches::create)
                 .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)),
         )
+        .route(
+            "/dictation-bulk-approval",
+            get(batches::bulk_plan).post(batches::bulk_approve),
+        )
         .route("/dictation-batches/{id}", get(batches::get))
         .route(
             "/dictation-batches/{id}/preflight",

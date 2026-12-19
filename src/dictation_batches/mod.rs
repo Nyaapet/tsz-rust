@@ -1,5 +1,6 @@
 //! One approval grants one server-side job. No session credentials are persisted.
 mod audio;
+mod bulk;
 mod plan;
 mod register;
 mod worker;

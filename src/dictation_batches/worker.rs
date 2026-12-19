@@ -9,15 +9,15 @@ use sqlx::Acquire;
 use std::time::Duration;
 
 macro_rules! next_review_entry {
-    () => {
-        "SELECT i.entry_id FROM dictation_batch_items i
-         WHERE i.batch_id=$1
+    ($id:literal) => {
+        concat!("SELECT i.entry_id FROM dictation_batch_items i
+         WHERE i.batch_id=", $id, "
          GROUP BY i.entry_id
          HAVING bool_and(i.publication_id IS NULL AND i.asset_id IS NOT NULL AND i.sha256 IS NOT NULL)
            AND bool_and(i.accepted IS DISTINCT FROM false)
            AND (bool_and(i.accepted IS TRUE AND i.error IS NULL)
                 OR bool_or(i.accepted IS NULL AND i.error IS NULL))
-         ORDER BY min(i.position) LIMIT 1"
+         ORDER BY min(i.position) LIMIT 1")
     };
 }
 
@@ -56,14 +56,24 @@ impl Job {
         let selected: Option<Uuid> = sqlx::query_scalar(concat!(
             "SELECT b.id FROM dictation_batches b
              WHERE ((b.state IN ('checking','generating','publishing','importing')
-                    OR (b.state='review' AND b.id=$1 AND EXISTS (",
-            next_review_entry!(),
+                    OR (b.state='review' AND (b.id=$1 OR
+                        (b.id=ANY($2) AND EXISTS (
+                            SELECT FROM dictation_batch_events e
+                            WHERE e.batch_id=b.id AND e.kind='bulk_approved'
+                        ))) AND EXISTS (",
+            next_review_entry!("b.id"),
             "))) AND (b.lease_until IS NULL OR b.lease_until<=clock_timestamp()))
              OR (b.state IN ('generating','review','publishing','importing','paused') AND
                  b.expires_at<=clock_timestamp())
              ORDER BY b.created_at FOR UPDATE SKIP LOCKED LIMIT 1",
         ))
         .bind(state.dictation_auto_review_batch)
+        .bind(
+            state
+                .dictation_bulk_approval
+                .as_ref()
+                .map_or(&[][..], |scope| scope.batch_ids.as_slice()),
+        )
         .fetch_optional(&mut *tx)
         .await
         .map_err(AppError::internal)?;
@@ -254,7 +264,12 @@ impl Job {
         old: Uuid,
         items: &[Item],
     ) -> Result<()> {
-        if state.dictation_auto_review_batch != Some(self.id) {
+        if state.dictation_auto_review_batch != Some(self.id)
+            && !state
+                .dictation_bulk_approval
+                .as_ref()
+                .is_some_and(|scope| scope.batch_ids.contains(&self.id))
+        {
             return Err(conflict("测试服自动验收未授权此批次"));
         }
         if items
@@ -395,7 +410,7 @@ impl Job {
             return self.finish(tx, Completed).await;
         }
         let entry: Option<Uuid> = if self.state == Review {
-            sqlx::query_scalar(next_review_entry!())
+            sqlx::query_scalar(next_review_entry!("$1"))
                 .bind(self.id)
                 .fetch_optional(&mut *tx)
                 .await
