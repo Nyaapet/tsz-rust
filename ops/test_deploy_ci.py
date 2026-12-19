@@ -277,6 +277,57 @@ class DeploymentTests(unittest.TestCase):
                 self.assertEqual(host.actions.count("install"), 1)
                 self.assertFalse((root / "deployment/state/active").exists())
 
+    def test_ci_rechecks_source_after_frontend_wins_acquire_race(self):
+        for advanced in (False, True):
+            with self.subTest(advanced=advanced), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                plan, host, repo = plan_fixture(root)
+                sha = plan["source"]["git_sha"]
+                old = plan["baseline"]["deployment_manifest"]["source"]["git_sha"]
+                host.verify_existing = Mock(return_value={"verified": True, "git_sha": old})
+                repo.candidate = Mock(return_value={"status": "current", "candidate_sha": sha})
+                acquire = host.acquire
+                attempts = []
+
+                def contend(candidate):
+                    attempts.append(candidate["deployment_id"])
+                    if len(attempts) == 1:
+                        if advanced:
+                            repo.fail_call = repo.calls + 1
+                        raise DeploymentError("frontend_deployment_busy")
+                    acquire(candidate)
+
+                host.acquire = contend
+                with patch.object(ci, "inputs_changed", return_value=True), \
+                     patch.object(ci, "prepare_bundle", return_value=root), patch.object(ci, "migration_evidence"), \
+                     patch.object(ci.time, "sleep"):
+                    result = ci.deploy(repo, host, sha, 17, 2, root / "deployment")
+                self.assertEqual(result["status"], "superseded" if advanced else "accepted")
+                self.assertEqual(attempts, [result["deployment_id"]] * (1 if advanced else 2))
+                self.assertEqual(host.actions.count("install"), 0 if advanced else 1)
+                self.assertIsNone(host.owner)
+
+    def test_advanced_main_is_superseded_only_after_confirmed_pre_cutover_abort(self):
+        for lost in (False, True):
+            with self.subTest(lost=lost), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                plan, host, repo = plan_fixture(root)
+                repo.fail_call = repo.calls + 2  # Last gate, after upload.
+                if lost:
+                    host.abort_unmutated = Mock(side_effect=DeploymentError("transport_failed"))
+                state = ci.Controller(root / "state", repo, host).apply(plan)
+                result = ci.controller_result(plan, state)
+                self.assertEqual(host.actions, ["backup", "upload"])
+                self.assertIsNone(result["accepted_sha"])
+                self.assertEqual(state["status"], "manual_required" if lost else "blocked")
+                if lost:
+                    self.assertEqual(result["status"], "manual_required")
+                    self.assertEqual(host.owner, plan["deployment_id"])
+                else:
+                    self.assertEqual(result["status"], "superseded")
+                    self.assertEqual(result["reason"], "main_advanced")
+                    self.assertIsNone(host.owner)
+
     def test_ci_resumes_only_an_unmutated_upload_after_a_busy_observation(self):
         for remote_mutated in (False, True):
             with self.subTest(remote_mutated=remote_mutated), tempfile.TemporaryDirectory() as directory:
@@ -384,6 +435,17 @@ class DeploymentTests(unittest.TestCase):
             ci.wait_for_baseline(host)
         sleep.assert_not_called()
 
+    def test_superseded_queued_job_leaves_previous_owner_alone(self):
+        host, repo = Mock(), Mock()
+        host.baseline.side_effect = [DeploymentError("deployment_in_progress"), AssertionError("still waiting")]
+        host.inspect.return_value = {"owner": "previous", "safe_abort": True}
+        host.abort_stale.side_effect = AssertionError("obsolete job tried to abort previous owner")
+        repo.candidate.side_effect = [{"status": "current"}, {"status": "superseded", "reason": "main_advanced"}]
+        with tempfile.TemporaryDirectory() as directory:
+            result = ci.deploy(repo, host, "a" * 40, 17, 2, directory)
+        self.assertEqual(result["status"], "superseded")
+        host.abort_stale.assert_not_called()
+
     def test_wait_for_baseline_aborts_a_stale_unmutated_transaction_once(self):
         host = Mock()
         baseline = {"deployment_manifest": {"source": {"git_sha": "a" * 40}}}
@@ -407,6 +469,44 @@ class DeploymentTests(unittest.TestCase):
             result = ci.wait_for_baseline(host, seconds=15 * 60)
         self.assertEqual(result, baseline)
         host.abort_stale.assert_called_once_with()
+
+    def test_wait_allows_upload_to_finish_after_queue_start_before_safe_abort(self):
+        host = Mock()
+        baseline = {"deployment_manifest": {"source": {"git_sha": "a" * 40}}}
+        busy = DeploymentError("deployment_in_progress")
+        host.baseline.side_effect = [busy, busy, busy, baseline]
+        host.verify_existing.return_value = {"verified": True, "git_sha": "a" * 40}
+        previous = {"active": True, "owner": "old", "mutation_started": False,
+                    "candidate_pid": None, "candidate_pid_invalid": False, "safe_abort": False}
+        uploaded = dict(previous, completed=["backup", "upload"], pending=None, operation_busy=False)
+        host.inspect.side_effect = [
+            dict(previous, completed=["backup"], pending="upload", operation_busy=True, age_seconds=500),
+            dict(uploaded, age_seconds=895),
+            dict(uploaded, age_seconds=905, safe_abort=True),
+        ]
+        clock = [0]
+        def abort():
+            if clock[0] < 905:
+                raise DeploymentError("stale_recovery_not_safe")
+            return {"aborted": True, "owner": "old"}
+        host.abort_stale.side_effect = abort
+        with patch.object(ci, "validate_deployment"), patch.object(ci.time, "monotonic", lambda: clock[0]), \
+             patch.object(ci.time, "sleep", side_effect=lambda _: clock.__setitem__(0, clock[0] + (900 if not clock[0] else 10))):
+            self.assertEqual(ci.wait_for_baseline(host), baseline)
+        host.abort_stale.assert_called_once_with()
+
+    def test_queue_timeout_never_tries_to_abort_an_unsafe_transaction(self):
+        for snapshot in ({"active": False}, {"active": True, "mutation_started": True},
+                         {"active": True, "owner": "busy", "mutation_started": False,
+                          "pending": "upload", "operation_busy": True}):
+            host = Mock()
+            host.baseline.side_effect = DeploymentError("deployment_in_progress")
+            host.inspect.return_value = dict(snapshot, safe_abort=False)
+            host.abort_stale.side_effect = DeploymentError("stale_recovery_not_safe")
+            with self.subTest(snapshot=snapshot), patch.object(ci.time, "monotonic", side_effect=[0, 9999]), \
+                 self.assertRaisesRegex(DeploymentError, "^deployment_queue_timeout$"):
+                ci.wait_for_baseline(host)
+            host.abort_stale.assert_not_called()
 
     def test_wait_for_baseline_retries_when_stale_abort_is_still_busy(self):
         host = Mock()

@@ -130,11 +130,15 @@ class SshHost:
 
     def __init__(self, *, artifact_pull=None, public_ssh_fallback=False):
         self.artifact_pull = artifact_pull
+        self.aborted_owner = None
         self.upload_timeout = PUBLIC_TRANSFER_TIMEOUT_SECONDS if public_ssh_fallback else REMOTE_UPLOAD_TIMEOUT_SECONDS
 
     def _upload_once(self, plan):
         if self.artifact_pull is not None:
-            self.request("pull_artifact", plan, download=self.artifact_pull(plan))
+            download = self.artifact_pull(plan)
+            if self.aborted_owner:
+                download = {**download, "aborted_owner": self.aborted_owner}
+            self.request("pull_artifact", plan, download=download)
             return
         artifact = Path(plan["artifact_path"])
         modules = {name: (ROOT / (name + ".py")).read_text() for name in MODULES}
@@ -229,7 +233,10 @@ class SshHost:
         return self.request("inspect", None)
 
     def abort_stale(self):
-        return self.request("abort_stale", None)
+        result = self.request("abort_stale", None)
+        if result.get("aborted") is True:
+            self.aborted_owner = result["owner"]
+        return result
 
     def baseline(self):
         # Reuse the standalone read-only stage-B collector; it does not create remote files.

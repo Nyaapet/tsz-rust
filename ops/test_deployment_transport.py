@@ -146,6 +146,14 @@ class GateTests(unittest.TestCase):
         self.assertEqual(payload["download"], {"url": url})
         self.assertEqual(payload["plan"], plan)
 
+    def test_pull_carries_only_the_owner_confirmed_aborted_by_this_runner(self):
+        host = transport.SshHost(artifact_pull=lambda plan: {"url": "https://example.invalid"})
+        replies = ['{"ok":true,"result":{"aborted":true,"owner":"old"}}', '{"ok":true}']
+        with patch.object(transport, "command", side_effect=replies) as command:
+            host.abort_stale()
+            host.action("upload", {})
+        self.assertEqual(json.loads(command.call_args.kwargs["data"])["download"]["aborted_owner"], "old")
+
     def test_pull_timeout_reply_reaches_the_controller_as_retryable_failure(self):
         host = transport.SshHost(artifact_pull=Mock(return_value={"url": "https://example.invalid"}))
         response = subprocess.CompletedProcess([], 0, '{"ok":false,"stage":"artifact_pull_failed"}', "")

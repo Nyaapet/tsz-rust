@@ -245,6 +245,37 @@ class HostOperationTests(unittest.TestCase):
                     host.receive(plan, io.BytesIO(gzip.compress(payload, mtime=0)), "gzip")
                 self.assertEqual(host.sha(host.transaction(plan) / "incoming"), plan["artifact_sha256"])
 
+    def test_retry_reuses_only_verified_upload_from_the_aborted_owner(self):
+        for change in ("none", "corrupt", "different_ci"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory, self.environment(Path(directory)):
+                old = self.prepare(Path(directory))
+                self.acquire(old)
+                host.dispatch("backup", old, None)
+                binary = Path(old["artifact_path"]).read_bytes()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    host.receive(old, io.BytesIO(binary))
+                os.utime(host.state_path(old), (time.time() - 901,) * 2)
+                aborted = host.abort_stale_deployment()
+                plan = dict(old, deployment_id=str(uuid.uuid4()))
+                if change == "different_ci":
+                    plan["ci"] = dict(old["ci"], artifact_id=987)
+                if change == "corrupt":
+                    (host.transaction(old) / "incoming").write_bytes(b"x" * len(binary))
+                self.acquire(plan)
+                host.dispatch("backup", plan, None)
+                download = {"url": "https://productionresultssa9.blob.core.windows.net/a?sig=fixture",
+                            "archive_bytes": 100, "binary_bytes": len(binary), "archive_sha256": "a" * 64,
+                            "aborted_owner": aborted["owner"]}
+                with patch.object(host, "download_archive", side_effect=host.HostError("network_called")):
+                    if change == "none":
+                        host.pull_artifact(plan, download)
+                        self.assertEqual((host.transaction(plan) / "incoming").read_bytes(), binary)
+                        self.assertEqual(host.state(plan)["completed"], ["backup", "upload"])
+                    else:
+                        with self.assertRaisesRegex(host.HostError, "network_called"):
+                            host.pull_artifact(plan, download)
+                        self.assertEqual(host.state(plan)["completed"], ["backup"])
+
     def test_github_pull_verifies_archive_and_binary_before_marking_upload_complete(self):
         for failure in (None, "url", "network", "disk", "size", "archive_digest", "binary_digest", "completion_reply"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:

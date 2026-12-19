@@ -264,10 +264,11 @@ def measured_phase(name, timings, *, heartbeat_seconds=30):
 
 
 class Controller:
-    def __init__(self, directory, gate, host):
+    def __init__(self, directory, gate, host, *, frontend_wait_seconds=0):
         self.directory = Path(directory).resolve()
         self.gate = gate
         self.host = host
+        self.frontend_wait_seconds = frontend_wait_seconds
 
     def path(self, deployment_id):
         if str(uuid.UUID(deployment_id)) != deployment_id:
@@ -340,7 +341,21 @@ class Controller:
                 print(json.dumps({"scheduled_backup": state["scheduled_backup"]}), file=sys.stderr, flush=True)
             state["pending"] = "acquire"
             self.save(state, "intent")
-            self.host.acquire(plan)
+            # Only this explicit refusal is known to precede remote creation.
+            # A lost response must still go through observe/recover.
+            until = min(deadline, time.monotonic() + self.frontend_wait_seconds) if self.frontend_wait_seconds else None
+            while True:
+                try:
+                    self.host.acquire(plan)
+                    break
+                except DeploymentError as error:
+                    if str(error) != "frontend_deployment_busy" or until is None or time.monotonic() >= until:
+                        raise
+                    print(json.dumps({"status": "waiting", "reason": str(error)}), file=sys.stderr, flush=True)
+                    time.sleep(min(10, max(0, until - time.monotonic())))
+                    self.gate.check(plan)
+                    if time.monotonic() >= until:
+                        raise
             state.update(phase="locked", pending=None)
             self.save(state, "locked")
             forward_actions = (*BEFORE_CUTOVER, "cutover", "unlock") if plan.get("overlap_from") else FORWARD_ACTIONS
