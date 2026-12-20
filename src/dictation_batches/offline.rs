@@ -1,6 +1,7 @@
 //! Accept evidence from a trusted test-host operation. The standard worker still
 //! validates the generated audio and atomically publishes and registers each word.
 mod grouped;
+mod recheck;
 
 use super::*;
 use crate::speech::follow_along::{dictation_supported_text, dictation_tokens};
@@ -345,7 +346,8 @@ pub(super) async fn reject_publication(
              JOIN dictation_batches b ON b.id=i.batch_id
              JOIN dictation_batch_events e ON e.batch_id=i.batch_id AND e.kind=$4
               AND e.detail->>'target'=i.id::text AND e.detail->>'passed'='true'
-              AND e.detail->>'policy' IN ('zipformer_whisper_dictation_v1','zipformer_whisper_dictation_group_v2')
+              AND e.detail->>'policy' IN ('zipformer_whisper_dictation_v1','zipformer_whisper_dictation_group_v2',
+                  'parakeet_whisper_turbo_dictation_recheck_v3')
               AND e.detail->>'authorization'=b.authorization_id::text
               AND e.detail#>>'{target_evidence,asset_id}'=i.asset_id::text
               AND e.detail#>>'{target_evidence,sha256}'=i.sha256
@@ -441,7 +443,17 @@ pub async fn run_offline_review(
     let header: Header = serde_json::from_slice(input)
         .map_err(|_| anyhow::anyhow!("invalid offline review evidence header"))?;
     let pool = crate::platform::connect_db(&config.database_url).await?;
-    let receipts = if header.policy == grouped::GROUPED_POLICY {
+    let receipts = if header.policy == recheck::RECHECK_POLICY {
+        recheck::stage_recheck(
+            &pool,
+            scope,
+            config.dictation_auto_review_batch,
+            input,
+            expected_sha,
+            apply,
+        )
+        .await?
+    } else if header.policy == grouped::GROUPED_POLICY {
         grouped::stage_grouped(
             &pool,
             scope,
@@ -830,5 +842,139 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(counts, (5, 2, 0));
+    }
+
+    #[sqlx::test]
+    async fn dictation_offline_recheck_replays_exact_prior_failures_once(pool: PgPool) {
+        let (actor, batch, auth) = review_batch(&pool, true).await;
+        let recovered = word(&pool, batch, auth, actor, 1, true).await;
+        let linked = word(&pool, batch, auth, actor, 3, false).await;
+        let superseded = word(&pool, batch, auth, actor, 5, true).await;
+
+        async fn failed_result(pool: &PgPool, word: &Entry) -> i64 {
+            sqlx::query(
+                "UPDATE dictation_batch_items SET accepted=false,error='原离线未通过' WHERE id=$1",
+            )
+            .bind(word.target.id)
+            .execute(pool)
+            .await
+            .unwrap();
+            sqlx::query_scalar(
+                "INSERT INTO dictation_batch_events(batch_id,kind,detail)
+                 VALUES($1,'offline_review_result',$2) RETURNING id",
+            )
+            .bind(word.batch_id)
+            .bind(
+                json!({"policy":POLICY,"entry":word.entry_id,"target":word.target.id,
+                         "authorization":word.authorization_id,"passed":false,
+                         "target_evidence":word.target,"peer_evidence":word.peer}),
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        }
+        let first = failed_result(&pool, &recovered).await;
+        let second = failed_result(&pool, &linked).await;
+        let third = failed_result(&pool, &superseded).await;
+        sqlx::query(
+            "INSERT INTO dictation_batch_events(batch_id,kind,detail)
+                     VALUES($1,'reviewed',$2)",
+        )
+        .bind(batch)
+        .bind(json!([{"item_id":superseded.target.id,"accepted":false}]))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let proof = |word: &Entry, previous: i64, peer_text: &str| {
+            json!({
+                "batch_id":batch,"authorization_id":auth,"entry_id":word.entry_id,
+                "tracks":[
+                    {"id":word.target.id,"asset_id":word.target.asset_id,"sha256":word.target.sha256,
+                     "parakeet":"READ THE REPORT","whisper_turbo":"Read the report.","previous_result_id":previous},
+                    {"id":word.peer.id,"asset_id":word.peer.asset_id,"sha256":word.peer.sha256,
+                     "parakeet":peer_text,"whisper_turbo":peer_text}
+                ]
+            })
+        };
+        let raw=serde_json::to_vec(&json!({
+            "policy":recheck::RECHECK_POLICY,
+            "parakeet_model_sha256":"a".repeat(64),
+            "whisper_turbo_model_sha256":"b".repeat(64),
+            "entries":[proof(&recovered,first,"Read the report."),proof(&linked,second,"Read the reports."),proof(&superseded,third,"Read the report.")]
+        })).unwrap();
+        let stamp = digest(&raw);
+        let scope = DictationBulkScope::new(vec![batch, Uuid::now_v7()], 100).unwrap();
+        let positions = [recovered.target.id, linked.target.id, superseded.target.id];
+        let states = || async {
+            sqlx::query_scalar::<_, Option<bool>>(
+                "SELECT accepted FROM dictation_batch_items
+                 WHERE id=ANY($1) ORDER BY position",
+            )
+            .bind(&positions[..])
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        };
+        let preview = recheck::stage_recheck(&pool, &scope, None, &raw, &stamp, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            preview.iter().map(|r| r.outcome).collect::<Vec<_>>(),
+            [
+                "would_queue",
+                "linked_group_unregistered",
+                "prior_automatic_result_changed"
+            ]
+        );
+        assert_eq!(states().await, vec![Some(false); 3]);
+
+        let applied = recheck::stage_recheck(&pool, &scope, None, &raw, &stamp, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            applied.iter().map(|r| r.outcome).collect::<Vec<_>>(),
+            [
+                "queued_for_publication",
+                "linked_group_unregistered",
+                "prior_automatic_result_changed"
+            ]
+        );
+        assert_eq!(states().await, vec![Some(true), Some(false), Some(false)]);
+        let repeated = recheck::stage_recheck(&pool, &scope, None, &raw, &stamp, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            repeated.iter().map(|r| r.outcome).collect::<Vec<_>>(),
+            [
+                "already_rechecked",
+                "already_rechecked",
+                "prior_automatic_result_changed"
+            ]
+        );
+        let audit: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT detail->>'classification',(detail->>'passed')::boolean
+             FROM dictation_batch_events WHERE batch_id=$1 AND kind='offline_review_result'
+               AND detail->>'policy'=$2 ORDER BY id",
+        )
+        .bind(batch)
+        .bind(recheck::RECHECK_POLICY)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            audit,
+            vec![
+                ("recognition_false_negative".into(), true),
+                ("linked_group_unregistered".into(), false)
+            ]
+        );
+        let mut publication = pool.begin().await.unwrap();
+        assert!(
+            reject_publication(&mut publication, batch, recovered.entry_id, "发布冲突")
+                .await
+                .unwrap()
+        );
+        publication.commit().await.unwrap();
+        assert_eq!(states().await, vec![Some(false); 3]);
     }
 }
