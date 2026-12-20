@@ -618,6 +618,26 @@ async fn teaching_lifecycle(pool: PgPool) {
     let work = board["items"][0]["id"].as_str().unwrap();
     let fixed_path = format!("{first_class}/tasks/{}", classes[0]);
     let reading_path = format!("{first_class}/wordlists/{}", lists[0]);
+    assert_eq!(
+        get(
+            state.clone(),
+            &format!("{reading_path}/items"),
+            Some(peer.clone())
+        )
+        .await
+        .0,
+        404
+    );
+    assert_eq!(
+        get(
+            state.clone(),
+            &format!("{sources}/{}/items", lists[0]),
+            Some(peer.clone())
+        )
+        .await
+        .0,
+        404
+    );
     let observed = student_read(&state, &learner, &fixed_path).await;
     assert_eq!(observed["work"]["id"], work);
     assert!(observed.get("question").is_none());
@@ -628,6 +648,35 @@ async fn teaching_lifecycle(pool: PgPool) {
         .await
         .unwrap();
     let reading = student_read(&state, &learner, &reading_path).await;
+    for (path, token) in [
+        (format!("{reading_path}/items"), &learner),
+        (
+            format!("{CLASSES}/{}/wordlists/{}/items", classes[0], lists[0]),
+            &teacher,
+        ),
+    ] {
+        assert_eq!(
+            get(
+                state.clone(),
+                &format!("{path}?sort=unknown"),
+                Some(token.clone())
+            )
+            .await
+            .0,
+            400
+        );
+        let page = student_read(&state, token, &format!("{path}?q=RED&sort=label_asc")).await;
+        assert_eq!(
+            page["items"][0]["custom_word"],
+            json!({"word":"red","definition":"颜色"})
+        );
+        assert_eq!(page["pagination"]["total"], 1);
+        assert!(page["items"][0].get("private_note").is_none());
+        assert_eq!(
+            student_read(&state, token, &format!("{path}?q=new")).await["items"],
+            json!([])
+        );
+    }
     assert_eq!(
         reading["units"],
         json!([{"word":"red","definition":"颜色","covered":false}])
@@ -1151,6 +1200,9 @@ async fn shared_senses_and_revised_grants(pool: PgPool) {
         )
         .await
         .1;
+        assert!(stats["source"].get("interaction").is_none());
+        let items = student_read(&state, &teacher, &format!("{url}/{list}/items")).await;
+        assert_eq!(items["items"][0]["entry"]["label"], "apple");
         assert_eq!(stats["progress"]["covered"], 1, "{stats}");
         assert_eq!(stats["progress"]["total"], 2);
         let own = student_read(
@@ -1218,6 +1270,18 @@ async fn shared_senses_and_revised_grants(pool: PgPool) {
             .0,
         404
     );
+    for (route, token) in [(&base, &student), (&url, &teacher)] {
+        assert_eq!(
+            get(
+                state.clone(),
+                &format!("{route}/{b}/items"),
+                Some(token.clone())
+            )
+            .await
+            .0,
+            404
+        );
+    }
     let hidden = student_read(&state, &student, &format!("{base}/{b}")).await;
     assert_eq!(hidden["source"]["available"], false);
     assert_eq!(hidden["source"]["interaction"], "none");

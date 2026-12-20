@@ -5,6 +5,7 @@ mod join;
 pub mod model;
 pub(crate) mod practice;
 mod publish;
+mod reading;
 pub(crate) mod remedies;
 mod reports;
 mod service;
@@ -39,6 +40,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/me/classes/{class_id}/wordlists/{wordlist_id}",
             get(handler::student_class_reading),
+        )
+        .route(
+            "/api/v1/me/classes/{class_id}/wordlists/{wordlist_id}/items",
+            get(handler::student_source_items),
         )
         .route(
             "/api/v1/me/classes/{class_id}/members",
@@ -91,6 +96,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/teacher/classes/{id}/wordlists/{wordlist_id}",
             get(handler::source),
+        )
+        .route(
+            "/api/v1/teacher/classes/{id}/wordlists/{wordlist_id}/items",
+            get(handler::source_items),
         )
         .route(
             "/api/v1/teacher/classes/{id}/wordlists/preview",

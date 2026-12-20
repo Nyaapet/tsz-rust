@@ -141,6 +141,9 @@ pub struct ClassMember {
 #[derive(Clone, Serialize, Deserialize, ToSchema, FromRow)]
 #[serde(deny_unknown_fields)]
 pub struct ClassSource {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub interaction: Option<String>,
     pub id: Uuid,
     pub name: String,
     pub author_name: String,
