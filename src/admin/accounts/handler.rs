@@ -216,7 +216,7 @@ pub async fn list_users(
     authorization.require("users.access")?;
 
     let response = user_service(&state)
-        .user_list(query, &authorization)
+        .user_list(query, &authorization, state.notification_hub.online_ids())
         .await
         .map_err(map_user_list_error)?;
     Ok((StatusCode::OK, Json(response)))

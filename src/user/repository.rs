@@ -417,12 +417,15 @@ impl UserRepository {
                   )
               AND ($3::timestamptz IS NULL OR u.created_at >= $3)
               AND ($4::timestamptz IS NULL OR u.created_at < $4)
+              AND ($5::boolean IS NULL OR (u.id = ANY($6::uuid[])) = $5)
             "#,
         )
         .bind(role)
         .bind(query_pattern)
         .bind(filter.registered_from)
         .bind(filter.registered_to)
+        .bind(filter.is_online)
+        .bind(filter.online_ids.as_deref())
         .fetch_one(&mut *tx)
         .await
         .map_err(UserError::Db)?;
@@ -468,14 +471,17 @@ impl UserRepository {
                   )
               AND ($3::timestamptz IS NULL OR a.created_at >= $3)
               AND ($4::timestamptz IS NULL OR a.created_at < $4)
+              AND ($5::boolean IS NULL OR (a.id = ANY($6::uuid[])) = $5)
             ORDER BY a.created_at DESC, a.id DESC
-            LIMIT $5 OFFSET $6
+            LIMIT $7 OFFSET $8
             "#,
         )
         .bind(role)
         .bind(query_pattern)
         .bind(filter.registered_from)
         .bind(filter.registered_to)
+        .bind(filter.is_online)
+        .bind(filter.online_ids.as_deref())
         .bind(filter.limit)
         .bind(filter.offset)
         .fetch_all(&mut *tx)

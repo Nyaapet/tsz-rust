@@ -557,3 +557,44 @@ async fn registration_region_distinguishes_missing_ip_from_unknown_city(pool: Pg
         );
     }
 }
+
+#[sqlx::test]
+async fn presence_filters_before_paging_with_both_contact_scopes(pool: PgPool) {
+    let state = AppState::for_test(pool.clone());
+    let admin = seed_admin(&pool).await;
+    let bearer = admin_token(&state, admin);
+    let online = seed_user(&pool, "Alice", &["student"]).await;
+    seed_user(&pool, "Alan", &["student"]).await;
+    let token = state.token_manager.generate(online, "student").unwrap();
+    let stream = tsz_rust::router(state.clone())
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/me/notifications/events")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stream.status(), StatusCode::OK);
+    for sensitive in [true, false] {
+        if !sensitive {
+            sqlx::query("DELETE FROM admin_permission_grants WHERE admin_id=$1 AND permission_key='users.read_sensitive'").bind(admin).execute(&pool).await.unwrap();
+        }
+        for (flag, name) in [(true, "Alice"), (false, "Alan")] {
+            let (status, body) = get(
+                &state,
+                &format!("/api/v1/admin/users?is_online={flag}&page_size=1&role=student&q=Al"),
+                &bearer,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let data: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(data["online_count"], 1);
+            assert_eq!(data["page"]["total"], 1);
+            assert_eq!(data["items"][0]["display_name"], name);
+            assert_eq!(data["items"][0]["is_online"], flag);
+            assert_eq!(data["items"][0]["phone"].is_string(), sensitive);
+        }
+    }
+}
