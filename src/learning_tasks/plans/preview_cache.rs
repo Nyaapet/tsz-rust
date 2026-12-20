@@ -5,15 +5,15 @@ use crate::{
     auth::extract::AuthUser,
     error::AppError,
     learning_tasks::{
-        dto::{LearningContext, LearningTaskType},
+        dto::LearningContext,
         mastery,
         question::{Candidate, business_window},
         repository::{SourceAccess, Tx, learner, now, sources},
     },
 };
 use std::{
-    collections::{BTreeSet, VecDeque},
-    sync::Mutex,
+    collections::{BTreeSet, HashMap, VecDeque},
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -23,6 +23,7 @@ pub(super) struct Stamp {
     user: Uuid,
     configuration: Vec<u8>,
     list_revision: i64,
+    generation: Option<i64>,
     level: String,
     accent: String,
     catalogue: String,
@@ -33,14 +34,73 @@ type Prepared = (LearningPlanPreview, Vec<Candidate>);
 struct Entry {
     stamp: Stamp,
     expires: Instant,
-    prepared: Prepared,
-    cycle: Option<Uuid>,
+    prepared: Arc<Prepared>,
+    bytes: usize,
+    cycles: VecDeque<Uuid>,
 }
 
 #[derive(Default)]
-pub(crate) struct PreviewCache(Mutex<VecDeque<Entry>>);
+pub(crate) struct PreviewCache {
+    entries: Mutex<VecDeque<Entry>>,
+    catalogues: Mutex<HashMap<PublicKey, Arc<crate::question_bank::learning::Draws>>>,
+    pending: Mutex<HashMap<Vec<u8>, Weak<tokio::sync::Mutex<()>>>>,
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct PublicKey {
+    catalogue: String,
+    level: String,
+    accent: String,
+    meaning: bool,
+}
 
 impl PreviewCache {
+    pub(super) async fn draws(
+        &self,
+        tx: &mut Tx<'_>,
+        stamp: &Stamp,
+        input: &PreviewLearningPlan,
+    ) -> Result<Arc<crate::question_bank::learning::Draws>, AppError> {
+        // Establish the repeatable-read snapshot before publishing any shared
+        // results. A catalogue write during generation advances the next key.
+        if !unchanged(tx, stamp).await? {
+            return Err(super::conflict("题库已变化，请重新预览"));
+        }
+        let key = PublicKey {
+            catalogue: stamp.catalogue.clone(),
+            level: stamp.level.clone(),
+            accent: stamp.accent.clone(),
+            meaning: input.question_type.as_deref()
+                == Some(crate::question_bank::learning::CHOICE_EN_TO_ZH),
+        };
+        let mut catalogues = self.catalogues.lock().expect("choice catalogues");
+        if let Some(draws) = catalogues.get(&key) {
+            return Ok(draws.clone());
+        }
+        catalogues.retain(|k, _| k.catalogue == key.catalogue);
+        if catalogues.len() >= 4 {
+            catalogues.clear();
+        }
+        Ok(catalogues.entry(key).or_default().clone())
+    }
+
+    // Never wait for another preparer with a pool connection or row lock.
+    pub(super) fn flight(
+        &self,
+        auth: &AuthUser,
+        input: &PreviewLearningPlan,
+    ) -> Result<Arc<tokio::sync::Mutex<()>>, AppError> {
+        let key = crate::platform::hash_json(&(auth.subject, input))?;
+        let mut pending = self.pending.lock().expect("choice preview flights");
+        pending.retain(|_, v| v.strong_count() > 0);
+        if let Some(lock) = pending.get(&key).and_then(Weak::upgrade) {
+            return Ok(lock);
+        }
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        pending.insert(key, Arc::downgrade(&lock));
+        Ok(lock)
+    }
+
     pub(super) fn store(
         &self,
         stamp: Stamp,
@@ -48,20 +108,40 @@ impl PreviewCache {
         candidates: Vec<Candidate>,
         cycle: Option<Uuid>,
     ) {
-        // Bound memory by count and by size of each eligible list.
-        if !preview.can_create || preview.entry_count > 50 || candidates.len() > 100 {
+        const BUDGET: usize = 64 * 1024 * 1024;
+        if !preview.can_create {
             return;
         }
-        let mut entries = self.0.lock().expect("choice preview cache");
-        entries.retain(|entry| entry.stamp != stamp && entry.expires > Instant::now());
-        if entries.len() >= 32 {
+        // Budget serialized weight, including nested option evidence.
+        let Ok(bytes) = serde_json::to_vec(&(preview, &candidates)).map(|v| v.len()) else {
+            return;
+        };
+        if bytes > BUDGET / 2 {
+            return;
+        }
+        let mut entries = self.entries.lock().expect("choice preview cache");
+        entries.retain(|entry| entry.expires > Instant::now());
+        let mut cycles = entries
+            .iter()
+            .position(|e| e.stamp == stamp)
+            .and_then(|i| entries.remove(i))
+            .filter(|e| e.prepared.0.preview_fingerprint == preview.preview_fingerprint)
+            .map(|e| e.cycles)
+            .unwrap_or_default();
+        if let Some(id) = cycle {
+            cycles.push_front(id);
+            cycles.truncate(100);
+        }
+        while entries.len() >= 32 || entries.iter().map(|e| e.bytes).sum::<usize>() + bytes > BUDGET
+        {
             entries.pop_front();
         }
         entries.push_back(Entry {
             stamp,
             expires: Instant::now() + Duration::from_secs(60),
-            prepared: (preview.clone(), candidates),
-            cycle,
+            prepared: Arc::new((preview.clone(), candidates)),
+            bytes,
+            cycles,
         });
     }
 
@@ -74,7 +154,7 @@ impl PreviewCache {
         stamp: &Stamp,
     ) -> Result<Option<Prepared>, AppError> {
         let hit = self
-            .0
+            .entries
             .lock()
             .expect("choice preview cache")
             .iter()
@@ -84,22 +164,41 @@ impl PreviewCache {
                     && fingerprint.is_none_or(|value| entry.prepared.0.preview_fingerprint == value)
             })
             .map(|entry| entry.prepared.clone());
-        let Some((mut preview, candidates)) = hit else {
+        let Some(hit) = hit else {
             return Ok(None);
         };
 
+        let mut preview = hit.0.clone();
+        let candidates = &hit.1;
         // Keep the original permission and source locks. A concurrent catalogue
         // write while taking them turns the hit into an ordinary recomputation.
-        let access = sources(tx, auth, &input.wordlist_ids).await?;
-        if access.lists.len() != 1 || access.practice_run.is_some() {
+        if fingerprint.is_some() {
+            let access = sources(tx, auth, &input.wordlist_ids).await?;
+            if access.lists.get(&input.wordlist_ids[0])
+                != Some(&(stamp.list_revision, stamp.generation))
+                || access.practice_run.is_some()
+            {
+                return Ok(None);
+            }
+            lock_choice_dependencies(tx, candidates).await?;
+        } else if crate::private_practice::authorize(tx, auth.subject, &input.wordlist_ids)
+            .await?
+            .is_some()
+        {
             return Ok(None);
         }
-        lock_choice_dependencies(tx, &candidates).await?;
         if !unchanged(tx, stamp).await? {
             return Ok(None);
         }
         preview.server_time = now(tx).await?;
-        preview.business_day = business_window(preview.server_time).0;
+        if preview.business_day != business_window(preview.server_time).0 {
+            return Ok(None);
+        }
+        let candidates = if fingerprint.is_some() {
+            candidates.clone()
+        } else {
+            Vec::new()
+        };
         Ok(Some((preview, candidates)))
     }
 
@@ -112,30 +211,41 @@ impl PreviewCache {
         cycle: Uuid,
         settings: &LearningContext,
         access: &SourceAccess,
+        selected: &[&super::QuestionRow],
     ) -> Result<Vec<Candidate>, AppError> {
         if access.practice_run.is_some() || access.lists.len() != 1 {
             return Ok(Vec::new());
         }
         let hit = self
-            .0
+            .entries
             .lock()
             .expect("choice preview cache")
             .iter()
             .find(|entry| {
-                entry.cycle == Some(cycle)
+                entry.cycles.contains(&cycle)
                     && entry.stamp.user == user
                     && entry.expires > Instant::now()
                     && entry.stamp.level == settings.cefr_level
                     && entry.stamp.accent == settings.english_variant
                     && entry.prepared.1.iter().all(|c| {
                         access.lists.get(&c.source_wordlist_id)
-                            == Some(&(entry.stamp.list_revision, None))
+                            == Some(&(entry.stamp.list_revision, entry.stamp.generation))
                     })
             })
-            .map(|entry| (entry.stamp.clone(), entry.prepared.1.clone()));
-        let Some((stamp, candidates)) = hit else {
+            .map(|entry| (entry.stamp.clone(), entry.prepared.clone()));
+        let Some((stamp, snapshot)) = hit else {
             return Ok(Vec::new());
         };
+        let memberships: BTreeSet<_> = selected
+            .iter()
+            .map(|unit| unit.source_membership_id)
+            .collect();
+        let candidates: Vec<_> = snapshot
+            .1
+            .iter()
+            .filter(|c| memberships.contains(&c.source_membership_id))
+            .cloned()
+            .collect();
         lock_choice_dependencies(tx, &candidates).await?;
         if !unchanged(tx, &stamp).await? {
             return Ok(Vec::new());
@@ -146,7 +256,7 @@ impl PreviewCache {
 
 // Keep the evidence for the selected options stable until the create commits,
 // but do not load full evidence or search the catalogue again.
-async fn lock_choice_dependencies(
+pub(super) async fn lock_choice_dependencies(
     tx: &mut Tx<'_>,
     candidates: &[Candidate],
 ) -> Result<(), AppError> {
@@ -184,32 +294,38 @@ async fn lock_choice_dependencies(
     Ok(())
 }
 
+pub(super) fn eligible(input: &PreviewLearningPlan) -> bool {
+    use crate::question_bank::learning::{CHOICE, CHOICE_EN_TO_ZH, STRICT_POLICY};
+    input.wordlist_ids.len() == 1
+        && matches!(
+            input.question_type.as_deref(),
+            Some(CHOICE_EN_TO_ZH | CHOICE)
+        )
+        && input.choice_policy.as_deref() == Some(STRICT_POLICY)
+        && input.practice_mode.as_deref() == Some(mastery::MODE)
+        && input.follow_along_mode.is_none()
+        && input.translation_mode.is_none()
+        && input.skill_config.is_none()
+}
+
 pub(super) async fn stamp(
     tx: &mut Tx<'_>,
     auth: &AuthUser,
     input: &PreviewLearningPlan,
 ) -> Result<Option<Stamp>, AppError> {
-    use crate::question_bank::learning::{CHOICE_EN_TO_ZH, STRICT_POLICY};
-    if input.task_type != LearningTaskType::Longterm
-        || input.wordlist_ids.len() != 1
-        || input.question_type.as_deref() != Some(CHOICE_EN_TO_ZH)
-        || input.choice_policy.as_deref() != Some(STRICT_POLICY)
-        || input.practice_mode.as_deref() != Some(mastery::MODE)
-        || input.schedule.is_some()
-        || input.follow_along_mode.is_some()
-        || input.translation_mode.is_some()
-    {
+    if !eligible(input) {
         return Ok(None);
     }
     // Private practice grants and explicitly selected meanings can run a
     // different, potentially stateful question selection path.
-    let revision: Option<i64> = sqlx::query_scalar(
-        "SELECT revision FROM wordlists w WHERE id=$1 AND owner_user_id=$2 AND deleted_at IS NULL
+    let revision: Option<(i64, Option<i64>)> = sqlx::query_as(
+        "SELECT revision, CASE WHEN owner_user_id IS DISTINCT FROM $2 THEN learning_public_generation END
+         FROM wordlists w WHERE id=$1 AND (owner_user_id=$2 OR (owner_user_id IS NULL AND state='published')) AND deleted_at IS NULL
          AND NOT EXISTS (SELECT FROM private_practice.grants g WHERE g.wordlist_id=w.id)
          AND NOT EXISTS (SELECT FROM wordlist_items i WHERE i.wordlist_id=w.id AND i.meaning_selection IS NOT NULL)
          FOR SHARE OF w",
     ).bind(input.wordlist_ids[0]).bind(auth.subject).fetch_optional(&mut **tx).await.map_err(AppError::internal)?;
-    let Some(list_revision) = revision else {
+    let Some((list_revision, generation)) = revision else {
         return Ok(None);
     };
     let settings = learner(tx, auth).await?;
@@ -217,6 +333,7 @@ pub(super) async fn stamp(
         user: auth.subject,
         configuration: crate::platform::hash_json(input)?,
         list_revision,
+        generation,
         level: settings.cefr_level,
         accent: settings.english_variant,
         catalogue: catalogue_version(tx).await?,

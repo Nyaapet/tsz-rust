@@ -454,23 +454,98 @@ pub async fn build_pool(
             source::candidates(tx, chunk, &settings.cefr_level, &settings.english_variant).await?,
         );
     }
-    let mut algorithm =
+    let algorithm =
         algorithm::Pool::load(tx, &settings.cefr_level, &settings.english_variant).await?;
-    algorithm
-        .load_equivalents(
-            tx,
-            targets.iter().map(|target| target.source.publication_id),
-        )
-        .await?;
-    let mut eligible = Vec::new();
-    use super::list_choices::{Direction, Pool};
-    let mut list = if let Some(prepare) = prepare {
-        let mut list = Pool::for_sources(tx, sources, settings).await?;
+    let list = if let Some(prepare) = prepare {
+        let mut list = super::list_choices::Pool::for_sources(tx, sources, settings).await?;
         list.prepare = prepare;
         list
     } else {
-        Pool::default()
+        Default::default()
     };
+    select(
+        tx,
+        pool,
+        settings,
+        strict,
+        meaning_choice,
+        Selection {
+            draws: None,
+            algorithm,
+            list,
+            targets,
+        },
+    )
+    .await
+}
+
+mod draws;
+pub(crate) use draws::Draws;
+
+struct Selection {
+    draws: Option<std::sync::Arc<Draws>>,
+    algorithm: algorithm::Pool,
+    list: super::list_choices::Pool,
+    targets: Vec<super::dto::QuestionCandidate>,
+}
+
+/// Only ordinary strict choice without private grants or list-specific selections.
+/// Targets were frozen in the initial short read. All supplemental evidence is
+/// read from one read-only snapshot and checked against the catalogue on return.
+pub(crate) async fn preview_snapshot(
+    tx: &mut Tx<'_>,
+    access: &crate::learning_tasks::repository::SourceAccess,
+    settings: &LearningContext,
+    meaning_choice: bool,
+    draws: std::sync::Arc<Draws>,
+) -> Result<CandidatePool, AppError> {
+    let sources = access.learning_sources(&settings.english_variant)?;
+    let pool = crate::learning_tasks::question::build_candidates(&sources, settings)?;
+    let mut docs: Vec<_> = sources
+        .iter()
+        .filter_map(|s| access.new_learning_publication(&s.entry_id))
+        .collect();
+    docs.sort_unstable_by_key(|p| p.entry_id);
+    let targets = source::project_documents(
+        docs,
+        &settings.cefr_level,
+        &settings.english_variant,
+        &HashSet::new(),
+    )?
+    .regular;
+    let algorithm = algorithm::Pool::snapshot(&settings.cefr_level, &settings.english_variant)?;
+    select(
+        tx,
+        pool,
+        settings,
+        true,
+        meaning_choice,
+        Selection {
+            draws: Some(draws),
+            algorithm,
+            list: Default::default(),
+            targets,
+        },
+    )
+    .await
+}
+
+async fn select(
+    tx: &mut Tx<'_>,
+    mut pool: CandidatePool,
+    settings: &LearningContext,
+    strict: bool,
+    meaning_choice: bool,
+    selection: Selection,
+) -> Result<CandidatePool, AppError> {
+    use super::list_choices::Direction;
+    let Selection {
+        draws,
+        mut algorithm,
+        mut list,
+        targets,
+    } = selection;
+    let mut eligible = Vec::new();
     // Preserve the first projected form in source order for each unit.
     let mut by_entry = std::collections::HashMap::<_, Vec<_>>::new();
     for target in &targets {
@@ -498,8 +573,19 @@ pub async fn build_pool(
                 })
         })
         .collect();
-    let batch: Vec<_> = matched.iter().flatten().copied().collect();
-    if batch.len() > 1 {
+    let cached: Vec<_> = matched
+        .iter()
+        .map(|target| target.and_then(|t| draws.as_ref()?.get(t)))
+        .collect();
+    let batch: Vec<_> = matched
+        .iter()
+        .zip(&cached)
+        .filter_map(|(target, known)| if known.is_none() { *target } else { None })
+        .collect();
+    algorithm
+        .load_equivalents(tx, batch.iter().map(|t| t.source.publication_id))
+        .await?;
+    if batch.len() > 1 || (draws.is_some() && !batch.is_empty()) {
         algorithm.prepare_targets(tx, &batch).await?;
     }
     for (index, (mut candidate, target)) in pool.candidates.into_iter().zip(matched).enumerate() {
@@ -531,17 +617,31 @@ pub async fn build_pool(
                 .insert(candidate.unit_key.clone(), "target_ineligible".into());
             continue;
         };
+        if let Some(known) = &cached[index] {
+            match known {
+                Ok(choice) => {
+                    candidate.answer.choice = Some(choice.as_ref().clone());
+                    eligible.push(candidate);
+                }
+                Err(reason) => {
+                    pool.choice_failures
+                        .insert(candidate.unit_key, (*reason).into());
+                }
+            }
+            continue;
+        }
         let Some(content) = algorithm
             .content(tx, target, &settings.cefr_level, strict, meaning_choice)
             .await?
         else {
-            pool.choice_failures.insert(
-                candidate.unit_key.clone(),
-                algorithm
-                    .failure_reason
-                    .unwrap_or("insufficient_distractors")
-                    .into(),
-            );
+            let reason = algorithm
+                .failure_reason
+                .unwrap_or("insufficient_distractors");
+            if let Some(draws) = &draws {
+                draws.insert(target, Err(reason));
+            }
+            pool.choice_failures
+                .insert(candidate.unit_key, reason.into());
             continue;
         };
         if content.prompt.chars().count() > 2000 || content.explanation.chars().count() > 2000 {
@@ -571,6 +671,9 @@ pub async fn build_pool(
             strategy_version: strict.then(|| STRATEGY_VERSION.into()),
             supplemental_entries: algorithm.supplemental_entries.clone(),
         });
+        if let (Some(draws), Some(choice)) = (&draws, &candidate.answer.choice) {
+            draws.insert(target, Ok(std::sync::Arc::new(choice.clone())));
+        }
         eligible.push(candidate);
     }
     list.queue.flush(tx).await?;

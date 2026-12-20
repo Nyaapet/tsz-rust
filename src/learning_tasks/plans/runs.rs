@@ -280,11 +280,21 @@ pub(super) async fn start_with_cache(
                 serde_json::from_value(c.settings_snapshot.clone()).map_err(AppError::internal)?;
             let prepared = if let Some(cache) = cache.filter(|_| {
                 last.is_none()
-                    && t.question_type.as_deref() == Some(choice_learning::CHOICE_EN_TO_ZH)
+                    && matches!(
+                        t.question_type.as_deref(),
+                        Some(choice_learning::CHOICE_EN_TO_ZH | choice_learning::CHOICE)
+                    )
                     && choice_learning::is_strict(m.choice_policy.as_deref())
             }) {
                 cache
-                    .first_batch(&mut tx, auth.subject, c.id, &settings, &access)
+                    .first_batch(
+                        &mut tx,
+                        auth.subject,
+                        c.id,
+                        &settings,
+                        &access,
+                        &selected_units,
+                    )
                     .await?
             } else {
                 Vec::new()

@@ -11,6 +11,8 @@ use std::sync::Arc;
 type Quality = (u16, Reverse<usize>, Reverse<usize>);
 use uuid::Uuid;
 
+mod catalogue;
+
 const PAGE_SIZE: usize = 64;
 #[derive(Default)]
 struct Features {
@@ -33,7 +35,7 @@ struct IndexedCandidate {
 }
 #[derive(Default)]
 struct PageCache {
-    rows: Vec<IndexedCandidate>,
+    rows: Vec<Arc<IndexedCandidate>>,
     after: Option<[Uuid; 5]>,
     exhausted: bool,
 }
@@ -58,9 +60,12 @@ fn aliases(row: &QuestionCandidate) -> Vec<String> {
 }
 
 pub struct Pool {
+    snapshot: bool,
+    public_index: bool,
     pub supplemental_entries: Vec<Uuid>,
     pub failure_reason: Option<&'static str>,
     pages: HashMap<Recall, PageCache>,
+    catalogue: Option<catalogue::Catalogue>,
     evidence: HashMap<Vec<String>, Arc<Evidence>>,
     incoming: HashMap<String, HashMap<String, Vec<String>>>,
     distractors: HashMap<QuestionSource, Distractor>,
@@ -81,10 +86,28 @@ impl Pool {
         .fetch_all(&mut **tx)
         .await
         .map_err(AppError::internal)?;
-        Ok(Self {
+        let public_index: bool = sqlx::query_scalar(
+            "SELECT nullif(current_setting('tsz.practice_run',true),'') IS NULL",
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+        Ok(Self::new(level, profile, false, public_index))
+    }
+
+    pub(super) fn snapshot(level: &str, profile: &str) -> Result<Self, AppError> {
+        source::validate_context(level, profile)?;
+        Ok(Self::new(level, profile, true, true))
+    }
+
+    fn new(level: &str, profile: &str, snapshot: bool, public_index: bool) -> Self {
+        Self {
+            snapshot,
+            public_index,
             supplemental_entries: vec![],
             failure_reason: None,
             pages: HashMap::new(),
+            catalogue: None,
             evidence: HashMap::new(),
             incoming: HashMap::new(),
             distractors: HashMap::new(),
@@ -95,7 +118,7 @@ impl Pool {
             equivalent_publications: HashSet::new(),
             level: level.into(),
             profile: profile.into(),
-        })
+        }
     }
     pub(super) async fn load_equivalents(
         &mut self,
@@ -121,6 +144,9 @@ impl Pool {
         tx: &mut Tx<'_>,
         targets: &[&QuestionCandidate],
     ) -> Result<(), AppError> {
+        if self.public_index && targets.len() >= PAGE_SIZE {
+            self.catalogue = catalogue::Catalogue::load(tx, &self.level, &self.profile).await?;
+        }
         for page in targets.chunks(PAGE_SIZE) {
             let ids: Vec<_> = page
                 .iter()
@@ -128,14 +154,20 @@ impl Pool {
                 .filter(|id| !self.synonyms.contains_key(id))
                 .collect();
             if !ids.is_empty() {
-                let docs = crate::lexicon::published::read_learning_in(tx, &ids).await?;
+                let docs = if self.snapshot {
+                    crate::lexicon::published::read_learning_snapshot(tx, &ids).await?
+                } else {
+                    crate::lexicon::published::read_learning_in(tx, &ids).await?
+                };
                 for id in ids {
                     self.synonyms
                         .insert(id, source::published_synonyms(docs.get(&id))?);
                 }
             }
             let groups = page.iter().map(|t| t.accepted_spellings.clone()).collect();
-            for (spellings, evidence) in Evidence::load_bank_groups(tx, groups).await? {
+            for (spellings, evidence) in
+                Evidence::load_bank_groups(tx, groups, self.snapshot).await?
+            {
                 self.evidence
                     .insert(spellings.iter().map(|s| key_v1(s)).collect(), evidence);
             }
@@ -177,10 +209,30 @@ impl Pool {
     }
 
     async fn load_next(&mut self, tx: &mut Tx<'_>, key: &Recall) -> Result<(), AppError> {
+        if let Some(catalogue) = &self.catalogue {
+            catalogue.extend(key, self.pages.entry(key.clone()).or_default());
+            return Ok(());
+        }
         let after = self.pages.get(key).and_then(|p| p.after);
         let mut query = sqlx::QueryBuilder::new(
-            "SELECT c.entry_id,c.publication_id,c.pos_id,c.sense_id,c.definition_id,c.form_id,c.spelling,c.accepted_keys,c.definition_keys,c.level FROM private_practice.choice_candidates c WHERE c.archived_at IS NULL AND c.teaching_eligible AND EXISTS (SELECT 1 FROM learning_source.identities i WHERE i.next_id=c.entry_id) AND c.answer_profile=",
+            "SELECT c.entry_id,c.publication_id,c.pos_id,c.sense_id,c.definition_id,c.form_id,
+                    c.spelling,c.accepted_keys,c.definition_keys,c.level FROM ",
         );
+        if self.public_index {
+            // The old UNION view excludes legacy rows via identities.next_id.
+            // Keep the ordered index as the outer scan. OFFSET 0 prevents the
+            // planner from expanding every publication before applying LIMIT.
+            query.push("learning_source.next_choice_candidates c
+              WHERE nullif(current_setting('tsz.practice_run',true),'') IS NULL
+                AND EXISTS (SELECT FROM learning_source.next_entries n
+                     WHERE n.id=c.entry_id AND n.current_publication_id=c.publication_id
+                       AND n.archived_at IS NULL AND n.teaching_eligible OFFSET 0)
+                AND EXISTS (SELECT FROM learning_source.identities i WHERE i.next_id=c.entry_id OFFSET 0)");
+        } else {
+            query.push("private_practice.choice_candidates c WHERE c.archived_at IS NULL
+               AND c.teaching_eligible AND EXISTS (SELECT FROM learning_source.identities i WHERE i.next_id=c.entry_id)");
+        }
+        query.push(" AND c.answer_profile=");
         query
             .push_bind(&self.profile)
             .push(" AND c.level<=")
@@ -205,7 +257,7 @@ impl Pool {
                 .push_bind(&key.related)
                 .push("::text[])");
         } else if !key.domains.is_empty() {
-            query.push(" AND (nullif(current_setting('tsz.practice_run',true),'') IS NOT NULL OR EXISTS(SELECT 1 FROM dictionary.choice_semantics sem JOIN dictionary.datasets d ON d.id=sem.dataset_id WHERE d.status='active' AND sem.normalized_term=lexicon.question_candidate_key_v1(c.spelling) AND sem.pos=c.part_of_speech AND sem.domains && ").push_bind(&key.domains).push("::text[]))");
+            query.push(" AND (nullif(current_setting('tsz.practice_run',true),'') IS NOT NULL OR EXISTS(SELECT 1 FROM dictionary.choice_semantics sem JOIN dictionary.datasets d ON d.id=sem.dataset_id WHERE d.status='active' AND sem.normalized_term=lexicon.question_candidate_key_v1(c.spelling) AND sem.pos=c.part_of_speech AND sem.domains && ").push_bind(&key.domains).push("::text[] OFFSET 0))");
         }
         query
             .push(" ORDER BY c.entry_id,c.pos_id,c.sense_id,c.definition_id,c.form_id LIMIT ")
@@ -232,7 +284,7 @@ impl Pool {
             ]);
         }
         page.exhausted = exhausted;
-        page.rows.extend(rows);
+        page.rows.extend(rows.into_iter().map(Arc::new));
         Ok(())
     }
     pub async fn content(
@@ -271,7 +323,9 @@ impl Pool {
         if !self.evidence.contains_key(&evidence_key) {
             self.evidence.insert(
                 evidence_key.clone(),
-                Arc::new(Evidence::load(tx, &target.accepted_spellings).await?),
+                Arc::new(
+                    Evidence::bank_evidence(tx, &target.accepted_spellings, self.snapshot).await?,
+                ),
             );
         }
         let target_evidence = self.evidence[&evidence_key].clone();
@@ -398,7 +452,11 @@ impl Pool {
                     .collect();
                 missing.dedup();
                 if !missing.is_empty() {
-                    let docs = crate::lexicon::published::read_learning_in(tx, &missing).await?;
+                    let docs = if self.snapshot {
+                        crate::lexicon::published::read_learning_snapshot(tx, &missing).await?
+                    } else {
+                        crate::lexicon::published::read_learning_in(tx, &missing).await?
+                    };
                     for id in missing {
                         let doc = docs.get(&id);
                         let rows = if let Some(p) = doc.filter(|p| {
@@ -470,11 +528,16 @@ impl Pool {
                                 std::collections::hash_map::Entry::Occupied(e) => {
                                     Arc::clone(e.get())
                                 }
-                                std::collections::hash_map::Entry::Vacant(e) => {
-                                    Arc::clone(e.insert(Arc::new(
-                                        Evidence::load(tx, &c.accepted_spellings).await?,
-                                    )))
-                                }
+                                std::collections::hash_map::Entry::Vacant(e) => Arc::clone(
+                                    e.insert(Arc::new(
+                                        Evidence::bank_evidence(
+                                            tx,
+                                            &c.accepted_spellings,
+                                            self.snapshot,
+                                        )
+                                        .await?,
+                                    )),
+                                ),
                             };
                             let spelling = key_v1(&c.spelling);
                             e.insert(Distractor {

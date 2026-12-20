@@ -433,22 +433,26 @@ impl Evidence {
             untranslated_motion,
         }
     }
-    pub async fn load(tx: &mut Tx<'_>, spellings: &[String]) -> Result<Self, AppError> {
-        Self::load_evidence(tx, spellings, false, false).await
-    }
-
     pub(crate) async fn load_for_structure(
         tx: &mut Tx<'_>,
         spellings: &[String],
     ) -> Result<Self, AppError> {
-        Self::load_evidence(tx, spellings, true, true).await
+        Self::load_evidence(tx, spellings, true, true, false).await
     }
 
     pub(crate) async fn load_structured_distractor(
         tx: &mut Tx<'_>,
         spellings: &[String],
     ) -> Result<Self, AppError> {
-        Self::load_evidence(tx, spellings, false, true).await
+        Self::load_evidence(tx, spellings, false, true, false).await
+    }
+
+    pub(super) async fn bank_evidence(
+        tx: &mut Tx<'_>,
+        spellings: &[String],
+        snapshot: bool,
+    ) -> Result<Self, AppError> {
+        Self::load_evidence(tx, spellings, false, false, snapshot).await
     }
 
     async fn load_evidence(
@@ -456,16 +460,21 @@ impl Evidence {
         spellings: &[String],
         allow_unindexed: bool,
         include_topics: bool,
+        snapshot: bool,
     ) -> Result<Self, AppError> {
         // A missing/oversized projection invalidates the whole spelling: never ignore an unknown sense.
         let keys: Vec<_> = spellings.iter().map(|s| key_v1(s)).collect();
-        let records: Vec<Record> = sqlx::query_as(include_str!("evidence.sql"))
-            .bind(&keys)
-            .bind(allow_unindexed)
-            .bind(include_topics)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(AppError::internal)?;
+        let records: Vec<Record> = sqlx::query_as(if snapshot {
+            include_str!("evidence.sql")
+        } else {
+            concat!(include_str!("evidence.sql"), " FOR SHARE OF c")
+        })
+        .bind(&keys)
+        .bind(allow_unindexed)
+        .bind(include_topics)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
         Ok(Self::parse_records(&keys, records))
     }
 
@@ -475,22 +484,24 @@ impl Evidence {
         tx: &mut Tx<'_>,
         groups: HashSet<Vec<String>>,
     ) -> Result<HashMap<Vec<String>, Arc<Self>>, AppError> {
-        Self::grouped(tx, groups, true).await
+        Self::grouped(tx, groups, true, false).await
     }
 
     // Unlike structured choices, ordinary bank targets require indexed
-    // evidence and never request topics (same flags as Evidence::load).
+    // evidence and never request topics (same flags as bank_evidence).
     pub(super) async fn load_bank_groups(
         tx: &mut Tx<'_>,
         groups: HashSet<Vec<String>>,
+        snapshot: bool,
     ) -> Result<HashMap<Vec<String>, Arc<Self>>, AppError> {
-        Self::grouped(tx, groups, false).await
+        Self::grouped(tx, groups, false, snapshot).await
     }
 
     async fn grouped(
         tx: &mut Tx<'_>,
         groups: HashSet<Vec<String>>,
         structured: bool,
+        snapshot: bool,
     ) -> Result<HashMap<Vec<String>, Arc<Self>>, AppError> {
         if groups.is_empty() {
             return Ok(HashMap::new());
@@ -498,13 +509,17 @@ impl Evidence {
         let mut keys: Vec<_> = groups.iter().flatten().map(|s| key_v1(s)).collect();
         keys.sort_unstable();
         keys.dedup();
-        let records: Vec<DictionaryProjection> = sqlx::query_as(include_str!("evidence.sql"))
-            .bind(&keys)
-            .bind(structured)
-            .bind(structured)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(AppError::internal)?;
+        let records: Vec<DictionaryProjection> = sqlx::query_as(if snapshot {
+            include_str!("evidence.sql")
+        } else {
+            concat!(include_str!("evidence.sql"), " FOR SHARE OF c")
+        })
+        .bind(&keys)
+        .bind(structured)
+        .bind(structured)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
         let mut result = HashMap::new();
         for spellings in groups {
             let aliases: Vec<_> = spellings.iter().map(|s| key_v1(s)).collect();

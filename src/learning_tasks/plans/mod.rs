@@ -407,6 +407,11 @@ fn adaptive_key(
     hash(&(input, settings, words))
 }
 
+struct FrozenChoice {
+    sources: (LearningContext, SourceAccess, i64),
+    draws: std::sync::Arc<crate::question_bank::learning::Draws>,
+}
+
 async fn preview_in(
     tx: &mut Tx<'_>,
     auth: &AuthUser,
@@ -414,6 +419,7 @@ async fn preview_in(
     earliest: Option<NaiveDate>,
     include_readiness: bool,
     prepare_multiselect_review: bool,
+    frozen: Option<FrozenChoice>,
 ) -> Result<(LearningPlanPreview, Vec<Candidate>), AppError> {
     validate(input)?;
     let extra = ExtraQuestions {
@@ -422,7 +428,32 @@ async fn preview_in(
         translation: input.translation_mode,
     };
     let mut skill_preview = None;
-    let (pool, entry_count, settings) = if input.skill_config.is_some() {
+    let (pool, entry_count, settings) = if let Some(FrozenChoice {
+        sources: (settings, access, count),
+        draws,
+    }) = frozen
+    {
+        use crate::question_bank::learning;
+        let mut choices = learning::preview_snapshot(
+            tx,
+            &access,
+            &settings,
+            input.question_type.as_deref() == Some(learning::CHOICE_EN_TO_ZH),
+            draws,
+        )
+        .await?;
+        choices.exclusions.unavailable_entries = count
+            - access
+                .ordered
+                .iter()
+                .filter(|(_, entry)| access.new_learning_publication(entry).is_some())
+                .count() as i64;
+        service::strict_choice_preview(&mut choices, &access, &settings)?;
+        if choices.candidates.len() > 2000 {
+            return Err(invalid("候选超过 2000 题，请拆分任务"));
+        }
+        (choices, count, settings)
+    } else if input.skill_config.is_some() {
         let (pool, count, ctx, preview) = skills::prepare(tx, auth, input).await?;
         skill_preview = Some(preview);
         (pool, count, ctx)
@@ -715,6 +746,11 @@ async fn preview_with_handwriting(
 ) -> Result<LearningPlanPreview, AppError> {
     validate(&input)?;
     let start = std::time::Instant::now();
+    let mut flight = if let Some(cache) = cache.filter(|_| preview_cache::eligible(&input)) {
+        Some(cache.flight(auth, &input)?.lock_owned().await)
+    } else {
+        None
+    };
     let mut tx = begin_plan_read(pool, auth, &input.wordlist_ids).await?;
     let begin_ms = start.elapsed().as_millis() as u64;
     let (p, prepared) = if let Some((prior, _)) =
@@ -731,6 +767,7 @@ async fn preview_with_handwriting(
             && let Some((mut preview, _)) = cache.reuse(&mut tx, auth, &input, None, key).await?
             && (!include_readiness || input.reuse_active || preview.practice_readiness.is_some())
         {
+            drop(flight.take());
             if !include_readiness {
                 preview.practice_readiness = None;
             }
@@ -744,6 +781,21 @@ async fn preview_with_handwriting(
             );
             return Ok(preview);
         }
+        // Capture authorized targets before releasing all account and source locks.
+        let frozen = if let (Some(cache), Some(key)) = (cache, &stamp) {
+            let data = service::plan_sources(&mut tx, auth, &input.wordlist_ids).await?;
+            tx.commit().await.map_err(AppError::internal)?;
+            tx = pool
+                .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                .await
+                .map_err(AppError::internal)?;
+            Some(FrozenChoice {
+                sources: data,
+                draws: cache.draws(&mut tx, key, &input).await?,
+            })
+        } else {
+            None
+        };
         let generation = std::time::Instant::now();
         let (p, candidates) = preview_in(
             &mut tx,
@@ -752,6 +804,7 @@ async fn preview_with_handwriting(
             None,
             include_readiness,
             prepare_multiselect_review,
+            frozen,
         )
         .await?;
         tracing::info!(
@@ -761,9 +814,18 @@ async fn preview_with_handwriting(
             generation_ms = generation.elapsed().as_millis() as u64,
             candidates = candidates.len()
         );
-        let prepared = if let Some(stamp) = stamp
-            && preview_cache::unchanged(&mut tx, &stamp).await?
-        {
+        let prepared = if let Some(stamp) = stamp {
+            tx.commit().await.map_err(AppError::internal)?;
+            tx = begin_plan_read(pool, auth, &input.wordlist_ids).await?;
+            let (settings, _, _) =
+                service::plan_sources(&mut tx, auth, &input.wordlist_ids).await?;
+            if settings.cefr_level != p.settings.cefr_level
+                || settings.english_variant != p.settings.english_variant
+                || preview_cache::stamp(&mut tx, auth, &input).await?.as_ref() != Some(&stamp)
+                || business_window(now(&mut tx).await?).0 != p.business_day
+            {
+                return Err(conflict("来源或学习设置已变化，请重新预览"));
+            }
             Some((stamp, candidates))
         } else {
             None
@@ -843,6 +905,13 @@ async fn write_cycle(
         insert
             .build()
             .persistent(chunk.len() == BATCH)
+            .execute(&mut **tx)
+            .await
+            .map_err(AppError::internal)?;
+    }
+    if choice && preview.skill_preview.is_none() {
+        sqlx::query(include_str!("initial_choice_batch.sql"))
+            .bind(id)
             .execute(&mut **tx)
             .await
             .map_err(AppError::internal)?;
@@ -942,7 +1011,6 @@ async fn create_with_cache(
         tx.commit().await.map_err(AppError::internal)?;
         return detail(pool, auth, id).await;
     }
-    let cache = cache.filter(|_| input.reuse_active);
     let stamp = if cache.is_some() {
         preview_cache::stamp(&mut tx, auth, &configuration).await?
     } else {
@@ -963,7 +1031,50 @@ async fn create_with_cache(
     };
     let (p, candidates) = match cached {
         Some(prepared) => prepared,
-        None => preview_in(&mut tx, auth, &configuration, None, false, false).await?,
+        None if let (Some(cache), Some(key)) = (cache, &stamp) => {
+            // An expired or evicted snapshot is a normal case, including on a
+            // different replica. Prepare without the writer's account locks.
+            let data = service::plan_sources(&mut tx, auth, &input.wordlist_ids).await?;
+            tx.commit().await.map_err(AppError::internal)?;
+            tx = pool
+                .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                .await
+                .map_err(AppError::internal)?;
+            let draws = cache.draws(&mut tx, key, &configuration).await?;
+            let prepared = preview_in(
+                &mut tx,
+                auth,
+                &configuration,
+                None,
+                false,
+                false,
+                Some(FrozenChoice {
+                    sources: data,
+                    draws,
+                }),
+            )
+            .await?;
+            tx.commit().await.map_err(AppError::internal)?;
+            tx = begin(pool, auth, &input.wordlist_ids).await?;
+            if let Some(id) =
+                service::create_receipt(&mut tx, auth, input.idempotency_key, &h).await?
+            {
+                tx.commit().await.map_err(AppError::internal)?;
+                return detail(pool, auth, id).await;
+            }
+            let (settings, _, _) =
+                service::plan_sources(&mut tx, auth, &input.wordlist_ids).await?;
+            preview_cache::lock_choice_dependencies(&mut tx, &prepared.1).await?;
+            if settings.cefr_level != prepared.0.settings.cefr_level
+                || settings.english_variant != prepared.0.settings.english_variant
+                || preview_cache::stamp(&mut tx, auth, &configuration).await? != stamp
+                || business_window(now(&mut tx).await?).0 != prepared.0.business_day
+            {
+                return Err(conflict("来源或学习设置已变化，请重新预览"));
+            }
+            prepared
+        }
+        None => preview_in(&mut tx, auth, &configuration, None, false, false, None).await?,
     };
     if p.preview_fingerprint != input.preview_fingerprint {
         if input.practice_mode.as_deref() == Some(adaptive::MODE) {
@@ -1269,6 +1380,7 @@ async fn cycle_preview_in(
         Some(earliest),
         false,
         prepare_multiselect_review,
+        None,
     )
     .await?;
     if p.business_day != day {

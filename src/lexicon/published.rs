@@ -115,6 +115,14 @@ pub(crate) async fn read_learning_in(
     ids: &[Uuid],
 ) -> Result<HashMap<Uuid, CurrentPublication>, AppError> {
     lock_learning_entries(tx, ids).await?;
+    read_learning_snapshot(tx, ids).await
+}
+
+/// For a read-only catalogue snapshot whose version is rechecked before use.
+pub(crate) async fn read_learning_snapshot(
+    tx: &mut Transaction<'_, Postgres>,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, CurrentPublication>, AppError> {
     let rows:Vec<(Uuid,Uuid,i64,serde_json::Value,bool,bool)>=sqlx::query_as(
         "SELECT entry_id,publication_id,wordlist_archive_generation,snapshot,is_next,teaching_eligible FROM private_practice.current_publications WHERE entry_id=ANY($1)"
     ).bind(ids).fetch_all(&mut **tx).await.map_err(AppError::internal)?;

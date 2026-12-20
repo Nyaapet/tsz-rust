@@ -236,6 +236,10 @@ impl CycleView {
             }
         }
         let remaining = i64::from(c.total_count) - covered;
+        Self::counts(c, covered, remaining, available)
+    }
+
+    fn counts(c: &CycleRow, covered: i64, remaining: i64, available: i64) -> LearningCycle {
         LearningCycle {
             id: c.id,
             cycle_number: c.cycle_number,
@@ -280,7 +284,10 @@ async fn plan_view(
     let cache = cycle_row
         .as_ref()
         .and_then(|(_, sources)| sources.as_ref().map(|s| s.fingerprints.clone()));
-    let cycle_data = if let Some((row, sources)) = &mut cycle_row {
+    let fresh_available = cycle_row.as_ref().and_then(|(row, _)| row.fresh_available);
+    let cycle_data = if fresh_available.is_some() {
+        None
+    } else if let Some((row, sources)) = &mut cycle_row {
         let c = &row.cycle;
         let rows = units(tx, c.id).await?;
         let view = CycleView::load(
@@ -297,7 +304,7 @@ async fn plan_view(
             },
         )
         .await?;
-        Some((c, rows, view))
+        Some((rows, view))
     } else {
         None
     };
@@ -306,7 +313,7 @@ async fn plan_view(
     } else {
         None
     };
-    let c = cycle_data.as_ref().map(|(c, _, _)| *c);
+    let c = cycle_row.as_ref().map(|(row, _)| &row.cycle);
     let current = rr.as_ref().zip(run_data.as_ref());
     let current_run = if let Some((r, data)) = current {
         Some(run_view(tx, r, &data.questions, &data.access).await?)
@@ -317,7 +324,9 @@ async fn plan_view(
         && t.question_type.as_deref() == Some(crate::question_bank::learning::MULTI_SELECT)
         && m.generation_policy == "coverage_v1";
     let mut coverage = Vec::new();
-    let cycle = if let Some((c, rows, view)) = cycle_data {
+    let cycle = if let (Some(c), Some(available)) = (c, fresh_available) {
+        Some(CycleView::counts(c, 0, i64::from(c.total_count), available))
+    } else if let (Some(c), Some((rows, view))) = (c, cycle_data) {
         // Only a live run with an expiry can lose its grace during source reads.
         let time = if current
             .is_some_and(|(r, _)| r.state == LearningRunState::Active && r.expires_at.is_some())
@@ -344,11 +353,13 @@ async fn plan_view(
     let mut reasons = vec![];
     let (can_start, status) = if let Some(progress) = &progress {
         let c = c.expect("mastery cycle");
-        let ids: HashSet<_> = progress.eligible.iter().copied().collect();
-        let available = coverage
-            .iter()
-            .filter(|unit| unit.available && ids.contains(&unit.id))
-            .count() as i64;
+        let available = fresh_available.unwrap_or_else(|| {
+            let ids: HashSet<_> = progress.eligible.iter().copied().collect();
+            coverage
+                .iter()
+                .filter(|unit| unit.available && ids.contains(&unit.id))
+                .count() as i64
+        });
         let available = if m.generation_policy == super::super::skills::MODE {
             let allowed = coverage
                 .iter()
@@ -411,7 +422,7 @@ async fn plan_view(
                 "today_completed"
             } else if a > 0 {
                 "ready"
-            } else if ids.is_empty() {
+            } else if fresh_available.is_none() && progress.eligible.is_empty() {
                 "review_waiting"
             } else {
                 "source_blocked"
