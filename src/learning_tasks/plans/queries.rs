@@ -318,11 +318,19 @@ async fn plan_view(
         && m.generation_policy == "coverage_v1";
     let mut coverage = Vec::new();
     let cycle = if let Some((c, rows, view)) = cycle_data {
+        // Only a live run with an expiry can lose its grace during source reads.
+        let time = if current
+            .is_some_and(|(r, _)| r.state == LearningRunState::Active && r.expires_at.is_some())
+        {
+            now(tx).await?
+        } else {
+            at
+        };
         Some(view.summarize(
             c,
             &rows,
             current,
-            now(tx).await?,
+            time,
             (grouped_daily || progress.is_some()).then_some(&mut coverage),
         ))
     } else {

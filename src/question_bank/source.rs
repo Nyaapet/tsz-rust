@@ -17,13 +17,17 @@ pub(crate) async fn sense_equivalents(
     tx: &mut Tx<'_>,
     publications: &[Uuid],
 ) -> Result<HashMap<(Uuid, Uuid), Vec<String>>, AppError> {
+    // Also constrain the entry side of the UNION view. Filtering by publication
+    // alone can materialize every current entry once per page of 64 targets.
     let rows: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
         "SELECT p.id,(s->>'id')::uuid,t->>'text' FROM lexicon_next.publications p
          JOIN private_practice.current_publications eligible ON eligible.publication_id=p.id AND eligible.entry_id=p.entry_id AND eligible.is_next AND eligible.teaching_eligible
          JOIN lexicon_next.entries e ON e.id=p.entry_id
          CROSS JOIN LATERAL jsonb_array_elements(p.snapshot#>'{draft,senses}') s
          CROSS JOIN LATERAL jsonb_array_elements(s->'equivalents') t
-         WHERE p.id=ANY($1) AND t->>'locale'=e.medium_locale AND t->>'text' IS NOT NULL
+         WHERE p.id=ANY($1)
+         AND eligible.entry_id=ANY(ARRAY(SELECT entry_id FROM lexicon_next.publications WHERE id=ANY($1)))
+         AND t->>'locale'=e.medium_locale AND t->>'text' IS NOT NULL
          ORDER BY p.id,s->>'id',t->>'text'",
     )
     .bind(publications)

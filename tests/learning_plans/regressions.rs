@@ -1282,3 +1282,63 @@ async fn adaptive_wordlist_excludes_changed_custom_words_from_weak_practice(pool
         assert_eq!(preview["eligible_count"], expected, "{word} {meaning}");
     }
 }
+
+#[sqlx::test]
+async fn study_board_custom_mastery_rechecks_each_cycle_snapshot(pool: PgPool) {
+    let (state, auth, _) = fixture(&pool, 1).await;
+    let (status, saved) = call(
+        &state, &auth, "POST", "/api/v1/me/wordlists",
+        json!({"idempotency_key":Uuid::now_v7(),"name":"自定义词","items":[{
+            "item_id":Uuid::now_v7(),"custom_word":{"word":"starlight","definition":"星光"},"private_note":""
+        }]}),
+    ).await;
+    assert_eq!(status, 200, "{saved}");
+    let list: Uuid = serde_json::from_value(saved["id"].clone()).unwrap();
+    let mut plans = Vec::new();
+    for definition in ["星光", "星辉"] {
+        sqlx::query("UPDATE wordlist_items SET custom_word=$2 WHERE wordlist_id=$1")
+            .bind(list)
+            .bind(json!({"word":"starlight","definition":definition}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut body = preview_body(list, Some(1));
+        body["practice_mode"] = json!("mastery_v1");
+        let (status, preview) = request(
+            &state,
+            &auth,
+            "POST",
+            "/api/v1/me/learning-plans/preview",
+            body.clone(),
+        )
+        .await;
+        assert_eq!(status, 200, "{preview}");
+        body["name"] = json!(definition);
+        body["idempotency_key"] = json!(Uuid::now_v7());
+        body["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+        let (status, plan) =
+            request(&state, &auth, "POST", "/api/v1/me/learning-plans", body).await;
+        assert_eq!(status, 200, "{plan}");
+        plans.push(plan["task"]["id"].clone());
+    }
+    let (status, page) = request(&state, &auth, "GET", "/api/v1/me/study-tasks", Value::Null).await;
+    assert_eq!(status, 200, "{page}");
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    let old = items.iter().find(|item| item["id"] == plans[0]).unwrap();
+    assert_eq!(old["blocked"], true);
+    assert_eq!(old["action"], "unavailable");
+    let (status, home) = request(
+        &state,
+        &auth,
+        "GET",
+        "/api/v1/me/study-overview",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, 200, "{home}");
+    assert_eq!(home["featured"]["id"], plans[1]);
+    assert_eq!(home["featured"]["action"], "start");
+    assert_eq!(home["featured"]["total"], 1);
+    assert_eq!(home["upcoming_total"], 0);
+}

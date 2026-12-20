@@ -8,6 +8,7 @@ use crate::{
     lexicon::published::{self, CurrentPublication, LearningSourceUse},
 };
 use chrono::{DateTime, NaiveDate, Utc};
+use serde::Deserialize;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -404,7 +405,7 @@ async fn add_choice_sources(
             .filter(|v| !v.is_null())
         {
             let multi: super::question::structured::MultiSelectSnapshot =
-                serde_json::from_value(value.clone()).map_err(AppError::internal)?;
+                Deserialize::deserialize(value).map_err(AppError::internal)?;
             if !started_at.map_or_else(
                 || policy.allows(&multi, true),
                 |started_at| policy.allows_existing(&multi, started_at),
@@ -415,7 +416,7 @@ async fn add_choice_sources(
         }
         if let Some(value) = q.answer_snapshot.get("choice").filter(|v| !v.is_null()) {
             let choice: crate::question_bank::learning::ChoiceSnapshot =
-                serde_json::from_value(value.clone()).map_err(AppError::internal)?;
+                Deserialize::deserialize(value).map_err(AppError::internal)?;
             with_context |= choice
                 .usage
                 .as_ref()
@@ -552,7 +553,9 @@ impl BoardFingerprints {
         let values =
             crate::question_bank::learning::fingerprints(tx, ids, usage, &HashMap::new(), context)
                 .await?;
-        if ids.len() <= 512 && values.len() <= 4096 && catalogue_version(tx).await? == version {
+        // A full plan can have 1,000 targets plus three distinct options per
+        // target. Bound both grant-independent IDs and the projected values.
+        if ids.len() <= 4096 && values.len() <= 4096 && catalogue_version(tx).await? == version {
             let mut cache = self.0.lock().unwrap();
             cache.truncate(63);
             cache.push_front(FingerprintBatch {
@@ -590,21 +593,23 @@ impl BoardSources {
         .fetch_all(&mut **tx)
         .await
         .map_err(AppError::internal)?;
-        if entries.is_empty() || entries.len() > 1000 {
+        if entries.len() > 1000 || (entries.is_empty() && cycles.len() == 1) {
             return Ok(None);
         }
-        let mut access = source_access(
-            tx,
-            auth.subject,
-            lists,
-            SourceScope::Memberships(Some(&entries)),
-            None,
-        )
-        .await?;
+        // Custom-only cycles share list membership and current word content too.
+        // A single such cycle (including direct practice) has nothing to share.
+        let scope = if entries.is_empty() {
+            SourceScope::Selected(&entries)
+        } else {
+            SourceScope::Memberships(Some(&entries))
+        };
+        let mut access = source_access(tx, auth.subject, lists, scope, None).await?;
         if access.practice_run.is_some() {
             return Ok(None);
         }
-        access.load_board_entries(tx, &entries, true).await?;
+        if !entries.is_empty() {
+            access.load_board_entries(tx, &entries, true).await?;
+        }
         Ok(Some(Self {
             access,
             fingerprints,
@@ -643,6 +648,10 @@ pub(super) async fn board_run_sources(
     cache: &BoardFingerprints,
 ) -> Result<SourceAccess, AppError> {
     let mut entries: Vec<_> = questions.iter().filter_map(|q| q.entry_id).collect();
+    if entries.is_empty() {
+        // No publication locks or fingerprints are needed for a custom-only run.
+        return sources_for_questions(tx, auth, lists, run, questions).await;
+    }
     entries.sort_unstable();
     entries.dedup();
     if entries.len() > 1000 {
@@ -864,9 +873,12 @@ impl SourceAccess {
     }
 
     pub fn can_practice(&self, q: &QuestionRow) -> bool {
-        self.available(q) && super::question::valid_question(q)
+        self.check_availability(q, true)
     }
     pub fn available(&self, q: &QuestionRow) -> bool {
+        self.check_availability(q, false)
+    }
+    fn check_availability(&self, q: &QuestionRow, validate: bool) -> bool {
         if let Some(value) = q.answer_snapshot.get("dictation").filter(|v| !v.is_null()) {
             let (Some(publication), Ok(sound)) =
                 (q.publication_id, serde_json::from_value(value.clone()))
@@ -881,13 +893,15 @@ impl SourceAccess {
             return false;
         }
         if let Some(item) = q.custom_item_id {
-            let Ok(snapshot) = serde_json::from_value::<AnswerSnapshot>(q.answer_snapshot.clone())
-            else {
+            let Ok(snapshot) = AnswerSnapshot::deserialize(&q.answer_snapshot) else {
                 return false;
             };
             if !snapshot.custom_options.is_empty()
                 && !super::skills::custom::available(&snapshot, self, q)
             {
+                return false;
+            }
+            if validate && !super::question::valid_snapshot(q, &snapshot) {
                 return false;
             }
             let Some(word) = snapshot.custom_word else {
@@ -911,6 +925,9 @@ impl SourceAccess {
                 });
         }
 
+        self.platform_available(q) && (!validate || super::question::valid_question(q))
+    }
+    fn platform_available(&self, q: &QuestionRow) -> bool {
         if let Some(value) = q
             .answer_snapshot
             .get("multi_select")
@@ -930,9 +947,8 @@ impl SourceAccess {
             }
         }
         if let Some(choice) = q.answer_snapshot.get("choice").filter(|c| !c.is_null()) {
-            let Ok(choice) = serde_json::from_value::<crate::question_bank::learning::ChoiceSnapshot>(
-                choice.clone(),
-            ) else {
+            let Ok(choice) = crate::question_bank::learning::ChoiceSnapshot::deserialize(choice)
+            else {
                 return false;
             };
             if !self

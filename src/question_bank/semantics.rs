@@ -242,6 +242,48 @@ fn informative_domain(s: &str) -> bool {
             | "uncountable"
     ) && s.len() > 1
 }
+/// Bounded to one generation pool. Only normalized text is shared, never
+/// eligibility: ordinary definitions and reviewed terms use different rules.
+#[derive(Default)]
+pub(super) struct GlossCache(HashMap<String, HashSet<String>>);
+
+impl GlossCache {
+    fn pair(&mut self, a: &str, b: &str) -> (&HashSet<String>, &HashSet<String>) {
+        if self.0.len() >= 2048 {
+            self.0.clear();
+        }
+        for text in [a, b] {
+            if !self.0.contains_key(text) {
+                self.0.insert(text.to_owned(), atoms(text));
+            }
+        }
+        (&self.0[a], &self.0[b])
+    }
+
+    pub(super) fn overlaps(&mut self, a: &str, b: &str) -> bool {
+        let (a, b) = self.pair(a, b);
+        meanings_intersect(a, b)
+    }
+
+    pub(super) fn reviewed_overlap(&mut self, a: &str, b: &str) -> bool {
+        let (a, b) = self.pair(a, b);
+        reviewed_intersect(a, b)
+    }
+
+    pub(super) fn conflicts_with_translations(
+        &mut self,
+        evidence: &Evidence,
+        terms: &[String],
+    ) -> bool {
+        terms.iter().any(|term| {
+            evidence
+                .translations
+                .iter()
+                .any(|t| self.reviewed_overlap(term, t))
+        })
+    }
+}
+
 /// Whole gloss alternatives, not individual shared Chinese characters. Negation is preserved.
 pub fn atoms(value: &str) -> HashSet<String> {
     key_v1(value)
@@ -256,9 +298,11 @@ pub fn atoms(value: &str) -> HashSet<String> {
         .collect()
 }
 pub fn meanings_overlap(a: &str, b: &str) -> bool {
-    let b = atoms(b);
-    atoms(a)
-        .iter()
+    meanings_intersect(&atoms(a), &atoms(b))
+}
+
+fn meanings_intersect(a: &HashSet<String>, b: &HashSet<String>) -> bool {
+    a.iter()
         .any(|x| b.iter().any(|y| translation_overlap(x, y)))
 }
 
@@ -269,6 +313,10 @@ pub(crate) fn translation_overlap(x: &str, y: &str) -> bool {
 /// A reviewed one-character Chinese equivalent can describe a longer label
 /// ("梨" / "梨子"). Use it only as exclusion evidence, never for alignment.
 pub(crate) fn reviewed_term_overlaps(term: &str, other: &str) -> bool {
+    reviewed_intersect(&atoms(term), &atoms(other))
+}
+
+fn reviewed_intersect(terms: &HashSet<String>, others: &HashSet<String>) -> bool {
     let is_single_han = |value: &str| {
         let mut chars = value.chars();
         chars.next().is_some_and(|c| {
@@ -276,8 +324,6 @@ pub(crate) fn reviewed_term_overlaps(term: &str, other: &str) -> bool {
                 && matches!(c as u32, 0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x2fa1f)
         })
     };
-    let terms = atoms(term);
-    let others = atoms(other);
     terms.iter().any(|a| {
         others.iter().any(|b| {
             a == b
@@ -429,6 +475,23 @@ impl Evidence {
         tx: &mut Tx<'_>,
         groups: HashSet<Vec<String>>,
     ) -> Result<HashMap<Vec<String>, Arc<Self>>, AppError> {
+        Self::grouped(tx, groups, true).await
+    }
+
+    // Unlike structured choices, ordinary bank targets require indexed
+    // evidence and never request topics (same flags as Evidence::load).
+    pub(super) async fn load_bank_groups(
+        tx: &mut Tx<'_>,
+        groups: HashSet<Vec<String>>,
+    ) -> Result<HashMap<Vec<String>, Arc<Self>>, AppError> {
+        Self::grouped(tx, groups, false).await
+    }
+
+    async fn grouped(
+        tx: &mut Tx<'_>,
+        groups: HashSet<Vec<String>>,
+        structured: bool,
+    ) -> Result<HashMap<Vec<String>, Arc<Self>>, AppError> {
         if groups.is_empty() {
             return Ok(HashMap::new());
         }
@@ -437,8 +500,8 @@ impl Evidence {
         keys.dedup();
         let records: Vec<DictionaryProjection> = sqlx::query_as(include_str!("evidence.sql"))
             .bind(&keys)
-            .bind(true)
-            .bind(true)
+            .bind(structured)
+            .bind(structured)
             .fetch_all(&mut **tx)
             .await
             .map_err(AppError::internal)?;
@@ -811,38 +874,60 @@ impl Evidence {
         if !self.complete || !other.complete {
             return true;
         }
-        let a_keys: HashSet<_> = target
-            .accepted_spellings
-            .iter()
-            .chain(std::iter::once(&target.spelling))
-            .map(|s| key_v1(s))
-            .collect();
-        let b_keys: HashSet<_> = candidate
-            .accepted_spellings
-            .iter()
-            .chain(std::iter::once(&candidate.spelling))
-            .map(|s| key_v1(s))
-            .collect();
-        let a_aliases: HashSet<_> = self.aliases.union(&a_keys).cloned().collect();
-        let b_aliases: HashSet<_> = other.aliases.union(&b_keys).cloned().collect();
-        if !a_aliases.is_disjoint(&b_aliases)
-            || !self.relatives.is_disjoint(&b_keys)
-            || !other.relatives.is_disjoint(&a_keys)
+        let keys = |row: &QuestionCandidate| {
+            row.accepted_spellings
+                .iter()
+                .chain(std::iter::once(&row.spelling))
+                .map(|s| key_v1(s))
+                .collect()
+        };
+        self.conflicts_with_keys(
+            other,
+            &keys(target),
+            &keys(candidate),
+            &atoms(&target.definition),
+        )
+    }
+
+    pub(super) fn conflicts_with_keys(
+        &self,
+        other: &Self,
+        a_keys: &HashSet<String>,
+        b_keys: &HashSet<String>,
+        definition: &HashSet<String>,
+    ) -> bool {
+        if !self.complete
+            || !other.complete
+            || !self.aliases.is_disjoint(&other.aliases)
+            || !self.aliases.is_disjoint(b_keys)
+            || !a_keys.is_disjoint(&other.aliases)
+            || !a_keys.is_disjoint(b_keys)
+            || !self.relatives.is_disjoint(b_keys)
+            || !other.relatives.is_disjoint(a_keys)
         {
             return true;
         }
-        if other.matches_definition(&target.definition) {
+        if definition.iter().any(|term| {
+            other
+                .translations
+                .iter()
+                .any(|label| translation_overlap(term, label))
+        }) {
             return true;
         }
         if self
             .glosses
             .iter()
-            .any(|g| g.len() == 1 && !g.is_disjoint(&b_aliases))
+            .any(|g| g.len() == 1 && (!g.is_disjoint(b_keys) || !g.is_disjoint(&other.aliases)))
         {
             return true;
         }
         for gloss in &other.glosses {
-            if gloss.len() == 1 && gloss.iter().any(|w| a_aliases.contains(w)) {
+            if gloss.len() == 1
+                && gloss
+                    .iter()
+                    .any(|w| a_keys.contains(w) || self.aliases.contains(w))
+            {
                 return true;
             }
             let mut shared: HashMap<usize, usize> = HashMap::new();
@@ -1134,8 +1219,11 @@ impl Context {
         c: &Context,
         candidate: &QuestionCandidate,
     ) -> Option<u16> {
-        let direct = self.related.contains(&key_v1(&candidate.spelling))
-            || c.related.contains(&key_v1(&target.spelling));
+        self.quality_by_key(&key_v1(&target.spelling), c, &key_v1(&candidate.spelling))
+    }
+
+    pub(super) fn quality_by_key(&self, target: &str, c: &Context, candidate: &str) -> Option<u16> {
+        let direct = self.related.contains(candidate) || c.related.contains(target);
         let common = self.domains.intersection(&c.domains).count();
         if !direct && common == 0 {
             return None;

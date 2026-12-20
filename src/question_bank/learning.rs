@@ -471,7 +471,43 @@ pub async fn build_pool(
     } else {
         Pool::default()
     };
-    for mut candidate in pool.candidates {
+    // Preserve the first projected form in source order for each unit.
+    let mut by_entry = std::collections::HashMap::<_, Vec<_>>::new();
+    for target in &targets {
+        by_entry
+            .entry(target.source.entry_id)
+            .or_default()
+            .push(target);
+    }
+    let matched: Vec<_> = pool
+        .candidates
+        .iter()
+        .map(|candidate| {
+            if list.applies(candidate) {
+                return None;
+            }
+            by_entry
+                .get(&candidate.entry_id?)?
+                .iter()
+                .copied()
+                .find(|t| {
+                    Some(t.source.publication_id) == candidate.publication_id
+                        && Some(t.source.sense_id) == candidate.sense_id
+                        && Some(t.source.definition_id) == candidate.definition_id
+                        && candidate.form_ids.contains(&t.source.form_id)
+                })
+        })
+        .collect();
+    let batch: Vec<_> = matched.iter().flatten().copied().collect();
+    if batch.len() > 1 {
+        algorithm.prepare_targets(tx, &batch).await?;
+    }
+    for (index, (mut candidate, target)) in pool.candidates.into_iter().zip(matched).enumerate() {
+        // Once evidence is warm, hundreds of targets can finish without a
+        // pending database future. Let unrelated requests make progress too.
+        if index > 0 && index.is_multiple_of(8) {
+            tokio::task::yield_now().await;
+        }
         if list.applies(&candidate) {
             let direction = if meaning_choice {
                 Direction::Meaning
@@ -490,13 +526,7 @@ pub async fn build_pool(
             }
             continue;
         }
-        let Some(target) = targets.iter().find(|t| {
-            Some(t.source.entry_id) == candidate.entry_id
-                && Some(t.source.publication_id) == candidate.publication_id
-                && Some(t.source.sense_id) == candidate.sense_id
-                && Some(t.source.definition_id) == candidate.definition_id
-                && candidate.form_ids.contains(&t.source.form_id)
-        }) else {
+        let Some(target) = target else {
             pool.choice_failures
                 .insert(candidate.unit_key.clone(), "target_ineligible".into());
             continue;
