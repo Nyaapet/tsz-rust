@@ -245,19 +245,30 @@ fn informative_domain(s: &str) -> bool {
 /// Bounded to one generation pool. Only normalized text is shared, never
 /// eligibility: ordinary definitions and reviewed terms use different rules.
 #[derive(Default)]
-pub(super) struct GlossCache(HashMap<String, HashSet<String>>);
+pub(super) struct GlossCache {
+    positions: HashMap<String, usize>,
+    values: Vec<HashSet<String>>,
+}
 
 impl GlossCache {
+    fn position(&mut self, text: &str) -> usize {
+        if let Some(&index) = self.positions.get(text) {
+            return index;
+        }
+        let index = self.values.len();
+        self.values.push(atoms(text));
+        self.positions.insert(text.to_owned(), index);
+        index
+    }
+
     fn pair(&mut self, a: &str, b: &str) -> (&HashSet<String>, &HashSet<String>) {
-        if self.0.len() >= 2048 {
-            self.0.clear();
+        if self.values.len() >= 2048 {
+            self.positions.clear();
+            self.values.clear();
         }
-        for text in [a, b] {
-            if !self.0.contains_key(text) {
-                self.0.insert(text.to_owned(), atoms(text));
-            }
-        }
-        (&self.0[a], &self.0[b])
+        let a = self.position(a);
+        let b = self.position(b);
+        (&self.values[a], &self.values[b])
     }
 
     pub(super) fn overlaps(&mut self, a: &str, b: &str) -> bool {
@@ -945,19 +956,29 @@ impl Evidence {
             {
                 return true;
             }
-            let mut shared: HashMap<usize, usize> = HashMap::new();
+            if gloss.len() < 2 {
+                continue;
+            }
+            // IDs are dense. A counter can only increase, so stop as soon
+            // as the original overlap threshold is met.
+            let mut local = [0usize; 64];
+            let mut spill;
+            let shared = if self.glosses.len() <= local.len() {
+                &mut local[..]
+            } else {
+                spill = vec![0; self.glosses.len()];
+                &mut spill[..]
+            };
             for word in gloss {
                 if let Some(ids) = self.gloss_index.get(word) {
-                    for id in ids {
-                        *shared.entry(*id).or_default() += 1;
+                    for &id in ids {
+                        shared[id] += 1;
+                        let n = shared[id];
+                        if n >= 2 && n * 4 >= (self.glosses[id].len() + gloss.len() - n) * 3 {
+                            return true;
+                        }
                     }
                 }
-            }
-            if shared
-                .into_iter()
-                .any(|(i, n)| n >= 2 && n * 4 >= (self.glosses[i].len() + gloss.len() - n) * 3)
-            {
-                return true;
             }
         }
         false

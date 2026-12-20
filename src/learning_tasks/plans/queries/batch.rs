@@ -109,8 +109,9 @@ pub(super) async fn load(
     let signatures: HashMap<Uuid, Vec<u8>> = if matches!(view, View::Board(_)) && cycles.len() > 1 {
         sqlx::query_as::<_, (Uuid, Vec<u8>)>(
             "SELECT b.cycle_id,b.signature FROM learning_initial_choice_batches b
+             JOIN learning_cycles c ON c.id=b.cycle_id
              WHERE b.cycle_id=ANY($1) AND NOT EXISTS
-                (SELECT FROM learning_runs r WHERE r.cycle_id=b.cycle_id)",
+                (SELECT FROM learning_runs r WHERE r.task_id=c.task_id AND r.cycle_id=b.cycle_id)",
         )
         .bind(&cycle_ids)
         .fetch_all(&mut *tx)

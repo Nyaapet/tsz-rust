@@ -26,3 +26,9 @@ CREATE TRIGGER initial_choice_move AFTER UPDATE ON learning_cycle_units
 CREATE TRIGGER initial_choice_delete AFTER DELETE ON learning_cycle_units
     REFERENCING OLD TABLE AS changed_units
     FOR EACH STATEMENT EXECUTE FUNCTION invalidate_initial_choice_batch();
+
+-- Registering or removing test-only publications changes next_entries even
+-- when the entry itself was not edited by the same transaction.
+CREATE TRIGGER choice_preview_catalogue_version
+    AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON lexicon_next.test_resource_entries
+    FOR EACH STATEMENT EXECUTE FUNCTION learning_source.bump_choice_preview_catalogue_version();

@@ -763,6 +763,10 @@ async fn preview_with_handwriting(
         } else {
             None
         };
+        if stamp.is_none() {
+            // Private and list-specific previews cannot consume a shared result.
+            drop(flight.take());
+        }
         if let (Some(cache), Some(key)) = (cache, &stamp)
             && let Some((mut preview, _)) = cache.reuse(&mut tx, auth, &input, None, key).await?
             && (!include_readiness || input.reuse_active || preview.practice_readiness.is_some())

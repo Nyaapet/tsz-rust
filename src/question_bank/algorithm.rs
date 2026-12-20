@@ -457,6 +457,7 @@ impl Pool {
                     } else {
                         crate::lexicon::published::read_learning_in(tx, &missing).await?
                     };
+                    let mut groups = HashSet::new();
                     for id in missing {
                         let doc = docs.get(&id);
                         let rows = if let Some(p) = doc.filter(|p| {
@@ -472,11 +473,30 @@ impl Pool {
                         } else {
                             Vec::new()
                         };
+                        if self.snapshot {
+                            for c in &rows {
+                                if !self.evidence.contains_key(&aliases(c)) {
+                                    groups.insert(c.accepted_spellings.clone());
+                                }
+                            }
+                        }
                         self.current.insert(id, rows);
                         if let std::collections::hash_map::Entry::Vacant(e) =
                             self.synonyms.entry(id)
                         {
                             e.insert(source::published_synonyms(doc)?);
+                        }
+                    }
+                    // Collect supplemental aliases in bounded pages instead
+                    // of one evidence round trip per distractor.
+                    let groups: Vec<_> = groups.into_iter().collect();
+                    for page in groups.chunks(PAGE_SIZE) {
+                        for (spellings, evidence) in
+                            Evidence::load_bank_groups(tx, page.iter().cloned().collect(), true)
+                                .await?
+                        {
+                            self.evidence
+                                .insert(spellings.iter().map(|s| key_v1(s)).collect(), evidence);
                         }
                     }
                 }
