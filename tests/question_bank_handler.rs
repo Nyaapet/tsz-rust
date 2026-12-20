@@ -2539,6 +2539,8 @@ async fn semantic_projection_roundtrip_and_dictionary_updates_are_consistent(poo
             > 0
     );
     sqlx::raw_sql(concat!(
+        include_str!("../migrations/20261220143000_initial_choice_batches.down.sql"),
+        "\n",
         include_str!("../migrations/20261216110000_choice_preview_catalogue_version.down.sql"),
         "\n",
         include_str!("../migrations/20261030040000_choice_semantics.down.sql"),
@@ -2550,6 +2552,8 @@ async fn semantic_projection_roundtrip_and_dictionary_updates_are_consistent(poo
         include_str!("../migrations/20261030040000_choice_semantics.up.sql"),
         "\n",
         include_str!("../migrations/20261216110000_choice_preview_catalogue_version.up.sql"),
+        "\n",
+        include_str!("../migrations/20261220143000_initial_choice_batches.up.sql"),
     ))
     .execute(&pool)
     .await

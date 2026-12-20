@@ -48,6 +48,12 @@ async fn wordlist_practice_migration_roundtrip_refuses_custom_fact_loss(pool: Pg
 #[sqlx::test]
 async fn empty_down_up_roundtrip(pool: PgPool) {
     sqlx::raw_sql(include_str!(
+        "../migrations/20261220143000_initial_choice_batches.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
         "../migrations/20261220110000_study_replacement_cache.down.sql"
     ))
     .execute(&pool)
@@ -179,6 +185,12 @@ async fn daily_requires_count_and_facts_block_down(pool: PgPool) {
 
 #[sqlx::test]
 async fn coverage_migration_preserves_legacy_and_rejects_partial_schedule(pool: PgPool) {
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261220143000_initial_choice_batches.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::raw_sql(include_str!(
         "../migrations/20261220110000_study_replacement_cache.down.sql"
     ))
