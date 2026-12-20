@@ -27,4 +27,4 @@ FROM dictionary.entry_contents c
 JOIN dictionary.datasets d ON d.id=c.dataset_id
 LEFT JOIN dictionary.choice_semantics s ON s.dataset_id=c.dataset_id AND s.source_key=c.source_key
 WHERE d.status='active' AND c.normalized_term=ANY($1)
-ORDER BY c.source_key FOR SHARE OF c;
+ORDER BY c.source_key

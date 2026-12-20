@@ -13,6 +13,8 @@ pub(super) struct PlanRow {
 #[derive(sqlx::FromRow)]
 pub(super) struct TaskCycle {
     pub board: bool,
+    #[sqlx(skip)]
+    pub fresh_available: Option<i64>,
     task_id: Uuid,
     #[sqlx(flatten)]
     pub cycle: CycleRow,
@@ -102,6 +104,34 @@ pub(super) async fn load(
     .await
     .map_err(AppError::internal)?;
     let mut runs: HashMap<_, _> = runs.into_iter().map(|r| (r.task_id, r)).collect();
+    // A pristine batch may borrow the first matching cycle's availability
+    // during this read. Never share an active attempt or its deletion grace.
+    let signatures: HashMap<Uuid, Vec<u8>> = if matches!(view, View::Board(_)) && cycles.len() > 1 {
+        sqlx::query_as::<_, (Uuid, Vec<u8>)>(
+            "SELECT b.cycle_id,b.signature FROM learning_initial_choice_batches b
+             JOIN learning_cycles c ON c.id=b.cycle_id
+             WHERE b.cycle_id=ANY($1) AND NOT EXISTS
+                (SELECT FROM learning_runs r WHERE r.task_id=c.task_id AND r.cycle_id=b.cycle_id)",
+        )
+        .bind(&cycle_ids)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(AppError::internal)?
+        .into_iter()
+        .collect()
+    } else {
+        HashMap::new()
+    };
+    let mut seen = HashSet::new();
+    let mut duplicates = HashSet::new();
+    for plan in &plans {
+        if let Some(row) = cycles.get(&plan.task.id)
+            && let Some(key) = signatures.get(&row.cycle.id)
+            && !seen.insert(key)
+        {
+            duplicates.insert(row.cycle.id);
+        }
+    }
     let mastery_cycles: Vec<_> = plans
         .iter()
         .filter(|p| {
@@ -111,6 +141,7 @@ pub(super) async fn load(
             )
         })
         .map(|p| cycles[&p.task.id].cycle.id)
+        .filter(|id| !duplicates.contains(id))
         .collect();
     let mut progress: HashMap<_, _> = mastery::progress(&mut tx, &mastery_cycles, day)
         .await?
@@ -120,17 +151,44 @@ pub(super) async fn load(
     let mut board_sources = if let View::Board(cache) = view
         && !cycle_tasks.is_empty()
     {
-        let ids: Vec<_> = cycles.values().map(|c| c.cycle.id).collect();
+        let ids: Vec<_> = cycles
+            .values()
+            .map(|c| c.cycle.id)
+            .filter(|id| !duplicates.contains(id))
+            .collect();
         BoardSources::load(&mut tx, auth, lists, &ids, cache.clone()).await?
     } else {
         None
     };
+    let mut counts = HashMap::new();
     let metadata_ms = start.elapsed().as_millis() as u64 - begin_ms;
     let mut items = Vec::with_capacity(plans.len());
     for plan in plans {
         let id = plan.task.id;
-        let cycle = cycles.remove(&id);
-        let mastery = cycle.as_ref().and_then(|c| progress.remove(&c.cycle.id));
+        let mut cycle = cycles.remove(&id);
+        let signature = cycle.as_ref().and_then(|row| signatures.get(&row.cycle.id));
+        if let Some(row) = &mut cycle {
+            row.fresh_available = signature.and_then(|key| counts.get(key).copied());
+        }
+        let mastery = cycle.as_ref().and_then(|row| {
+            let id = row.cycle.id;
+            if duplicates.contains(&id) {
+                Some(mastery::CycleProgress {
+                    cycle_id: id,
+                    summary: mastery::MasterySummary {
+                        new_count: i64::from(row.cycle.total_count),
+                        learning_count: 0,
+                        mastered_count: 0,
+                        due_count: 0,
+                        next_review_day: None,
+                    },
+                    // All units are new. The shared count is the eligible supply.
+                    eligible: Vec::new(),
+                })
+            } else {
+                progress.remove(&id)
+            }
+        });
         let item = plan_view(
             &mut tx,
             auth,
@@ -141,6 +199,9 @@ pub(super) async fn load(
             mastery,
         )
         .await?;
+        if let (Some(key), Some(summary)) = (signature, &item.current_cycle) {
+            counts.insert(key, summary.available_remaining_count);
+        }
         let selected = matches!(view, View::Featured) && item.can_start;
         if !matches!(view, View::Featured) || items.is_empty() || selected {
             items.push(item);

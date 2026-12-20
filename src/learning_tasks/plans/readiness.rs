@@ -11,7 +11,7 @@ use crate::learning_tasks::question::{Candidate, CandidatePool};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use uuid::Uuid;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct TypeSupply {
     pub(crate) count: i64,
     reasons: BTreeSet<Reason>,

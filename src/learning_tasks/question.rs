@@ -107,6 +107,7 @@ pub struct LearningSource {
     pub publication_id: Uuid,
     pub content: PublishedContentV3,
 }
+#[derive(Clone)]
 pub struct CandidatePool {
     pub(crate) practice_supply: std::collections::BTreeMap<
         super::plans::dto::PracticeQuestionType,

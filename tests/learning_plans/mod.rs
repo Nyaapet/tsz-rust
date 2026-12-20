@@ -1584,6 +1584,12 @@ async fn study_board_parallel_reads_share_the_locked_batch(pool: PgPool) {
     .fetch_one(&mut *blocker)
     .await
     .unwrap();
+    // Start the list request, then pause it at its first async boundary
+    // (authentication) until the overview is already reading the batch.
+    let page = call(&state, &auth, "GET", "/api/v1/me/study-tasks", Value::Null);
+    tokio::pin!(page);
+    assert!(futures_util::poll!(&mut page).is_pending());
+    let (resume, paused) = tokio::sync::oneshot::channel();
     let release = async {
         let waiting = || {
             sqlx::query_scalar::<_, i64>(
@@ -1597,6 +1603,7 @@ async fn study_board_parallel_reads_share_the_locked_batch(pool: PgPool) {
         })
         .await
         .unwrap();
+        resume.send(()).unwrap();
         // Allow the second handler to reach the same batch while the writer holds the entry.
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         let readers = waiting().await.unwrap();
@@ -1611,7 +1618,10 @@ async fn study_board_parallel_reads_share_the_locked_batch(pool: PgPool) {
             "/api/v1/me/study-overview",
             Value::Null
         ),
-        call(&state, &auth, "GET", "/api/v1/me/study-tasks", Value::Null),
+        async {
+            paused.await.unwrap();
+            page.await
+        },
         release
     );
     assert_eq!((a.as_u16(), b.as_u16()), (200, 200));
