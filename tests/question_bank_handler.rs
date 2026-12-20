@@ -5506,3 +5506,75 @@ async fn study_board_offers_next_structured_batch(pool: PgPool) {
 }
 #[path = "question_bank_handler/skills.rs"]
 mod skills;
+
+#[sqlx::test]
+#[ignore = "run alone: SQLx query event counting requires an isolated tracing subscriber"]
+async fn platform_preview_batches_target_evidence_within_one_page(pool: PgPool) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tracing_subscriber::prelude::*;
+    struct Counter(Arc<AtomicUsize>);
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Counter {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if event.metadata().target() == "sqlx::query" {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    let mut f = fixture(&pool).await;
+    seed_corpus(&pool, f.entries[0], 64, 10000, 20000, "other", "备用").await;
+    let ids = seed_corpus(&pool, f.entries[0], 40, 30000, 40000, "target", "目标").await;
+    let count = Arc::new(AtomicUsize::new(0));
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::registry().with(Counter(count.clone())),
+    );
+    let mut totals = Vec::new();
+    for size in [1, 40] {
+        fixture_list(&mut f, &ids[..size]).await;
+        count.store(0, Ordering::Relaxed);
+        let (status, result) =
+            call(&f, "POST", "/api/v1/me/learning-plans/preview", preview(&f)).await;
+        assert_eq!(status, 200, "{result}");
+        assert_eq!(result["eligible_count"], size);
+        totals.push(count.load(Ordering::Relaxed));
+    }
+    eprintln!("SQL events for 1 and 40 targets: {totals:?}");
+    assert!(
+        totals[0] > 0 && totals[1] > 0 && totals[1] < 200 && totals[1] <= totals[0] + 20,
+        "same candidate page should not require per-target lookups: {totals:?}"
+    );
+}
+
+#[sqlx::test]
+async fn batched_bank_preview_never_borrows_a_missing_projection(pool: PgPool) {
+    let mut f = fixture(&pool).await;
+    seed_corpus(&pool, f.entries[0], 6, 10000, 20000, "other", "备用").await;
+    let ids = seed_corpus(&pool, f.entries[0], 2, 30000, 40000, "target", "目标").await;
+    fixture_list(&mut f, &ids).await;
+    let mut body = preview(&f);
+    body["choice_policy"] = json!("strict_tiered_v1");
+    let path = "/api/v1/me/learning-plans/preview";
+    let (status, before) = strict_call(&f, "POST", path, body.clone()).await;
+    assert_eq!(status, 200, "{before}");
+    assert_eq!(before["eligible_count"], 2);
+    // Leave the dictionary entry in place: only structured choices may
+    // reconstruct its evidence from the unindexed source.
+    let deleted =
+        sqlx::query("DELETE FROM dictionary.choice_semantics WHERE normalized_term='aaunit0000'")
+            .execute(&pool)
+            .await
+            .unwrap();
+    assert_eq!(deleted.rows_affected(), 1);
+    let (status, after) = strict_call(&f, "POST", path, body).await;
+    assert_eq!(status, 200, "{after}");
+    assert_eq!(after["eligible_count"], 1, "{after}");
+    let missing = &after["choice"]["unavailable_items"][0];
+    assert_eq!(missing["entry_id"], json!(ids[0]));
+    assert_eq!(missing["reason"], "evidence_incomplete");
+}

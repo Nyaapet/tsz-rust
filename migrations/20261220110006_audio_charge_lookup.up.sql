@@ -1,0 +1,1 @@
+CREATE INDEX wordlist_audio_jobs_charge_idx ON wordlist_audio_jobs (charge_operation_id);

@@ -318,11 +318,19 @@ async fn plan_view(
         && m.generation_policy == "coverage_v1";
     let mut coverage = Vec::new();
     let cycle = if let Some((c, rows, view)) = cycle_data {
+        // Only a live run with an expiry can lose its grace during source reads.
+        let time = if current
+            .is_some_and(|(r, _)| r.state == LearningRunState::Active && r.expires_at.is_some())
+        {
+            now(tx).await?
+        } else {
+            at
+        };
         Some(view.summarize(
             c,
             &rows,
             current,
-            now(tx).await?,
+            time,
             (grouped_daily || progress.is_some()).then_some(&mut coverage),
         ))
     } else {
@@ -928,20 +936,12 @@ pub async fn history(
     id: Uuid,
     query: LearningPageQuery,
 ) -> Result<LearningPlanRunPage, AppError> {
-    let history = service::history(pool, auth, id, query).await?;
-    let mut items = vec![];
-    for r in history.items {
-        let cycle_id: Option<Uuid> =
-            sqlx::query_scalar("SELECT cycle_id FROM learning_runs WHERE id=$1 AND user_id=$2")
-                .bind(r.id)
-                .bind(auth.subject)
-                .fetch_one(pool)
-                .await
-                .map_err(AppError::internal)?;
-        items.push(LearningPlanRun { run: r, cycle_id });
-    }
+    let (rows, pagination) = service::history_rows(pool, auth, id, query).await?;
     Ok(LearningPlanRunPage {
-        items,
-        pagination: history.pagination,
+        items: rows
+            .into_iter()
+            .map(|(run, cycle_id)| LearningPlanRun { run, cycle_id })
+            .collect(),
+        pagination,
     })
 }

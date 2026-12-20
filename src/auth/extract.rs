@@ -14,6 +14,45 @@ pub struct AuthUser {
     pub security_version: i64,
 }
 
+impl AuthUser {
+    /// Start a consistent multi-query account read. PostgreSQL raises 40001
+    /// when a concurrent profile edit commits while FOR SHARE is waiting.
+    /// Retry only this initial lock, before any caller work or side effects.
+    pub(crate) async fn read_snapshot(
+        &self,
+        pool: &sqlx::PgPool,
+    ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, AppError> {
+        let mut retries = 2;
+        loop {
+            let mut tx = pool
+                .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
+                .await
+                .map_err(AppError::internal)?;
+            let account = sqlx::query(
+                "SELECT id FROM users WHERE id=$1 AND status='active' AND security_version=$2 FOR SHARE",
+            )
+            .bind(self.subject)
+            .bind(self.security_version)
+            .fetch_optional(&mut *tx)
+            .await;
+            match account {
+                Ok(Some(_)) => {
+                    crate::account_deletion::ensure_not_effective_in(&mut tx, self.subject).await?;
+                    return Ok(tx);
+                }
+                Ok(None) => return Err(invalid_token()),
+                Err(sqlx::Error::Database(e))
+                    if retries > 0 && e.code().as_deref() == Some("40001") =>
+                {
+                    tx.rollback().await.map_err(AppError::internal)?;
+                    retries -= 1;
+                }
+                Err(e) => return Err(AppError::internal(e)),
+            }
+        }
+    }
+}
+
 /// 仅用于读取本人资料、绑定和账号安全流程；业务 handler 应使用 AuthUser。
 #[derive(Debug)]
 pub struct SessionUser(pub AuthUser);

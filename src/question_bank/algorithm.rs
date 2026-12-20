@@ -44,11 +44,27 @@ struct Recall {
     related: Vec<String>,
     definition: String,
 }
+// Cached only inside one pool. A distractor is always projected at C2,
+// independently of the learner-level projection used for the target.
+struct Distractor {
+    keys: HashSet<String>,
+    spelling: String,
+    evidence: Arc<Evidence>,
+    context: Option<semantics::Context>,
+}
+
+fn aliases(row: &QuestionCandidate) -> Vec<String> {
+    row.accepted_spellings.iter().map(|s| key_v1(s)).collect()
+}
+
 pub struct Pool {
     pub supplemental_entries: Vec<Uuid>,
     pub failure_reason: Option<&'static str>,
     pages: HashMap<Recall, PageCache>,
-    evidence: HashMap<String, Arc<Evidence>>,
+    evidence: HashMap<Vec<String>, Arc<Evidence>>,
+    incoming: HashMap<String, HashMap<String, Vec<String>>>,
+    distractors: HashMap<QuestionSource, Distractor>,
+    glosses: semantics::GlossCache,
     current: HashMap<Uuid, Vec<QuestionCandidate>>,
     synonyms: HashMap<Uuid, (HashSet<Uuid>, HashSet<String>)>,
     equivalents: HashMap<(Uuid, Uuid), Vec<String>>,
@@ -70,6 +86,9 @@ impl Pool {
             failure_reason: None,
             pages: HashMap::new(),
             evidence: HashMap::new(),
+            incoming: HashMap::new(),
+            distractors: HashMap::new(),
+            glosses: Default::default(),
             current: HashMap::new(),
             synonyms: HashMap::new(),
             equivalents: HashMap::new(),
@@ -95,6 +114,68 @@ impl Pool {
         }
         Ok(())
     }
+    // Limit each prefetch to one page and keep each target's exact alias
+    // set. An incoming antonym applies only to the matching POS and spelling.
+    pub(super) async fn prepare_targets(
+        &mut self,
+        tx: &mut Tx<'_>,
+        targets: &[&QuestionCandidate],
+    ) -> Result<(), AppError> {
+        for page in targets.chunks(PAGE_SIZE) {
+            let ids: Vec<_> = page
+                .iter()
+                .map(|t| t.source.entry_id)
+                .filter(|id| !self.synonyms.contains_key(id))
+                .collect();
+            if !ids.is_empty() {
+                let docs = crate::lexicon::published::read_learning_in(tx, &ids).await?;
+                for id in ids {
+                    self.synonyms
+                        .insert(id, source::published_synonyms(docs.get(&id))?);
+                }
+            }
+            let groups = page.iter().map(|t| t.accepted_spellings.clone()).collect();
+            for (spellings, evidence) in Evidence::load_bank_groups(tx, groups).await? {
+                self.evidence
+                    .insert(spellings.iter().map(|s| key_v1(s)).collect(), evidence);
+            }
+            let mut by_pos = std::collections::BTreeMap::<&str, HashSet<String>>::new();
+            for t in page {
+                let keys = by_pos.entry(&t.part_of_speech).or_default();
+                keys.extend(aliases(t));
+                keys.insert(key_v1(&t.spelling));
+            }
+            for (pos, keys) in by_pos {
+                let known = self.incoming.entry(pos.to_owned()).or_default();
+                let missing: Vec<_> = keys
+                    .into_iter()
+                    .filter(|k| !known.contains_key(k))
+                    .collect();
+                if missing.is_empty() {
+                    continue;
+                }
+                let rows: Vec<(String, String)> = sqlx::query_as(
+                    "SELECT DISTINCT a.term, sem.normalized_term
+                     FROM dictionary.choice_semantics sem JOIN dictionary.datasets d ON d.id=sem.dataset_id
+                     CROSS JOIN LATERAL unnest(sem.antonyms) a(term)
+                     WHERE d.status='active' AND sem.pos=$1 AND sem.antonyms && $2::text[] AND a.term=ANY($2)"
+                )
+                .bind(pos)
+                .bind(&missing)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(AppError::internal)?;
+                for key in missing {
+                    known.insert(key, Vec::new());
+                }
+                for (alias, word) in rows {
+                    known.entry(alias).or_default().push(word);
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn load_next(&mut self, tx: &mut Tx<'_>, key: &Recall) -> Result<(), AppError> {
         let after = self.pages.get(key).and_then(|p| p.after);
         let mut query = sqlx::QueryBuilder::new(
@@ -186,12 +267,7 @@ impl Pool {
         }
         let target_key = key_v1(&target.spelling);
         let spelling: Vec<_> = target.spelling.chars().collect();
-        let evidence_key = target
-            .accepted_spellings
-            .iter()
-            .map(|s| key_v1(s))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let evidence_key = aliases(target);
         if !self.evidence.contains_key(&evidence_key) {
             self.evidence.insert(
                 evidence_key.clone(),
@@ -222,8 +298,24 @@ impl Pool {
             .chain(std::iter::once(&target.spelling))
             .map(|s| key_v1(s))
             .collect();
-        let incoming:Vec<String>=sqlx::query_scalar("SELECT DISTINCT sem.normalized_term FROM dictionary.choice_semantics sem JOIN dictionary.datasets d ON d.id=sem.dataset_id WHERE d.status='active' AND sem.pos=$1 AND sem.antonyms && $2::text[] ORDER BY sem.normalized_term")
-            .bind(&target.part_of_speech).bind(&keys).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
+        let incoming = if let Some(by_alias) = self.incoming.get(&target.part_of_speech)
+            && keys.iter().all(|k| by_alias.contains_key(k))
+        {
+            keys.iter()
+                .flat_map(|k| by_alias[k].iter().cloned())
+                .collect::<Vec<_>>()
+        } else {
+            sqlx::query_scalar(
+                "SELECT DISTINCT sem.normalized_term FROM dictionary.choice_semantics sem
+                 JOIN dictionary.datasets d ON d.id=sem.dataset_id
+                 WHERE d.status='active' AND sem.pos=$1 AND sem.antonyms && $2::text[]",
+            )
+            .bind(&target.part_of_speech)
+            .bind(&keys)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(AppError::internal)?
+        };
         let mut related: Vec<_> = context.related.iter().cloned().chain(incoming).collect();
         related.sort();
         related.dedup();
@@ -252,12 +344,8 @@ impl Pool {
                 definition: key_v1(&target.definition),
             });
         }
-        let spelling_keys: HashSet<_> = target
-            .accepted_spellings
-            .iter()
-            .chain(std::iter::once(&target.spelling))
-            .map(|s| key_v1(s))
-            .collect();
+        let spelling_keys: HashSet<_> = keys.into_iter().collect();
+        let target_atoms = semantics::atoms(&target.definition);
         let mut entries = HashSet::from([target.source.entry_id]);
         entries.extend(excluded);
         let mut choices: HashMap<Uuid, (Quality, QuestionCandidate)> = HashMap::new();
@@ -286,39 +374,57 @@ impl Pool {
                     .collect();
                 self.load_equivalents(tx, publication_ids).await?;
                 let page = &self.pages[&key];
+                let target_synonyms = &self.synonyms[&target.source.entry_id];
                 let ranked: Vec<_> = page.rows[start..end]
                     .iter()
                     .filter(|r| {
                         !r.spelling.trim().is_empty()
                             && !entries.contains(&r.entry_id)
+                            && !target_synonyms.0.contains(&r.entry_id)
+                            && !target_synonyms.1.contains(&r.features.spelling_key)
+                            && !r.accepted_keys.iter().any(|k| spelling_keys.contains(k))
                             && !r
                                 .definition_keys
                                 .iter()
-                                .any(|d| semantics::meanings_overlap(&target.definition, d))
+                                .any(|d| self.glosses.overlaps(&target.definition, d))
                     })
                     .collect();
+                // Resolve the page under the same publication locks, not one
+                // query per surviving option. Keep even empty projections.
+                let mut missing: Vec<_> = ranked
+                    .iter()
+                    .map(|r| r.entry_id)
+                    .filter(|id| !self.current.contains_key(id))
+                    .collect();
+                missing.dedup();
+                if !missing.is_empty() {
+                    let docs = crate::lexicon::published::read_learning_in(tx, &missing).await?;
+                    for id in missing {
+                        let doc = docs.get(&id);
+                        let rows = if let Some(p) = doc.filter(|p| {
+                            crate::lexicon::published::LearningSourceUse::NewQuestion.accepts(p)
+                        }) {
+                            source::project_documents(
+                                vec![p],
+                                "C2",
+                                &self.profile,
+                                &HashSet::new(),
+                            )?
+                            .regular
+                        } else {
+                            Vec::new()
+                        };
+                        self.current.insert(id, rows);
+                        if let std::collections::hash_map::Entry::Vacant(e) =
+                            self.synonyms.entry(id)
+                        {
+                            e.insert(source::published_synonyms(doc)?);
+                        }
+                    }
+                }
                 for r in ranked {
-                    if entries.contains(&r.entry_id)
-                        || self.synonyms[&target.source.entry_id]
-                            .0
-                            .contains(&r.entry_id)
-                        || self.synonyms[&target.source.entry_id]
-                            .1
-                            .contains(&r.features.spelling_key)
-                        || r.accepted_keys.iter().any(|k| spelling_keys.contains(k))
-                    {
+                    if entries.contains(&r.entry_id) {
                         continue;
-                    }
-                    if !self.current.contains_key(&r.entry_id) {
-                        self.current.insert(
-                            r.entry_id,
-                            source::candidates(tx, &[r.entry_id], "C2", &self.profile).await?,
-                        );
-                    }
-                    if let std::collections::hash_map::Entry::Vacant(e) =
-                        self.synonyms.entry(r.entry_id)
-                    {
-                        e.insert(source::synonym_refs(tx, r.entry_id).await?);
                     }
                     if self.synonyms[&r.entry_id]
                         .0
@@ -339,7 +445,7 @@ impl Pool {
                     if c.other_definitions
                         .iter()
                         .chain(std::iter::once(&c.definition))
-                        .any(|d| definitions_overlap(&target.definition, d))
+                        .any(|d| self.glosses.overlaps(&target.definition, d))
                     {
                         continue;
                     }
@@ -347,53 +453,77 @@ impl Pool {
                         && target
                             .other_definitions
                             .iter()
-                            .any(|d| definitions_overlap(d, &c.definition))
+                            .any(|d| self.glosses.overlaps(d, &c.definition))
                     {
                         continue;
                     }
-                    let candidate_key = c
-                        .accepted_spellings
-                        .iter()
-                        .map(|s| key_v1(s))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    if !self.evidence.contains_key(&candidate_key) {
-                        self.evidence.insert(
-                            candidate_key.clone(),
-                            Arc::new(Evidence::load(tx, &c.accepted_spellings).await?),
-                        );
-                    }
-                    let evidence = &self.evidence[&candidate_key];
                     let candidate_equivalents = self
                         .equivalents
                         .get(&(c.source.publication_id, c.source.sense_id))
                         .map(Vec::as_slice)
                         .unwrap_or(&[]);
-                    if target_evidence.conflicts(evidence, target, c)
-                        || evidence.conflicts_with_translations(&target_equivalents)
-                        || target_evidence.conflicts_with_translations(candidate_equivalents)
+                    let prepared = match self.distractors.entry(c.source.clone()) {
+                        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(e) => {
+                            let candidate_key = aliases(c);
+                            let evidence = match self.evidence.entry(candidate_key.clone()) {
+                                std::collections::hash_map::Entry::Occupied(e) => {
+                                    Arc::clone(e.get())
+                                }
+                                std::collections::hash_map::Entry::Vacant(e) => {
+                                    Arc::clone(e.insert(Arc::new(
+                                        Evidence::load(tx, &c.accepted_spellings).await?,
+                                    )))
+                                }
+                            };
+                            let spelling = key_v1(&c.spelling);
+                            e.insert(Distractor {
+                                keys: candidate_key
+                                    .into_iter()
+                                    .chain(std::iter::once(spelling.clone()))
+                                    .collect(),
+                                spelling,
+                                context: evidence.choice_context(c, candidate_equivalents),
+                                evidence,
+                            })
+                        }
+                    };
+                    let Some(candidate_context) = &prepared.context else {
+                        continue;
+                    };
+                    let evidence = &prepared.evidence;
+                    if target_evidence.conflicts_with_keys(
+                        evidence,
+                        &spelling_keys,
+                        &prepared.keys,
+                        &target_atoms,
+                    ) || self
+                        .glosses
+                        .conflicts_with_translations(evidence, &target_equivalents)
+                        || self
+                            .glosses
+                            .conflicts_with_translations(&target_evidence, candidate_equivalents)
                         || target_equivalents.iter().any(|term| {
                             c.other_definitions
                                 .iter()
                                 .chain(std::iter::once(&c.definition))
-                                .any(|d| semantics::reviewed_term_overlaps(term, d))
+                                .any(|d| self.glosses.reviewed_overlap(term, d))
                         })
                         || candidate_equivalents.iter().any(|term| {
                             target
                                 .other_definitions
                                 .iter()
                                 .chain(std::iter::once(&target.definition))
-                                .any(|d| semantics::reviewed_term_overlaps(term, d))
+                                .any(|d| self.glosses.reviewed_overlap(term, d))
                         })
                     {
                         continue;
                     }
-                    // Alignment/completeness remains mandatory even when semantic relatedness is optional.
-                    let Some(candidate_context) = evidence.choice_context(c, candidate_equivalents)
-                    else {
-                        continue;
-                    };
-                    let quality = match context.quality(target, &candidate_context, c) {
+                    let quality = match context.quality_by_key(
+                        &target_key,
+                        candidate_context,
+                        &prepared.spelling,
+                    ) {
                         Some(quality) => quality,
                         None if supplementary => 0,
                         None => continue,

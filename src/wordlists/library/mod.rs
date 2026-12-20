@@ -174,7 +174,15 @@ pub async fn listing(
     space: LibrarySpace,
     query: LibraryQuery,
 ) -> Result<LibraryPage, AppError> {
-    let mut tx = begin(pool, auth).await?;
+    let mut tx = pool.begin().await.map_err(AppError::internal)?;
+    service::lock_user(&mut tx, auth).await?;
+    // Mutations take the exclusive variant with the same key. Readers may
+    // overlap but still see one directory version throughout the projection.
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
+        .bind(format!("wordlist-library:{}", auth.subject))
+        .execute(&mut *tx)
+        .await
+        .map_err(AppError::internal)?;
     let nodes = load(&mut tx, auth.subject, space).await?;
     let trash = query.trash.unwrap_or(false);
     let folders_only = query.folders_only.unwrap_or(false);
@@ -193,11 +201,9 @@ pub async fn listing(
     } else {
         vec![]
     };
-    let ids: Vec<_> = nodes.iter().filter_map(|n| n.wordlist_id).collect();
-    let lists:Vec<Wordlist>=sqlx::query_as(sqlx::AssertSqlSafe(format!("{} WHERE w.id=ANY($1) AND (( $2='owned' AND w.owner_user_id=$3 AND (w.deleted_at IS NULL OR EXISTS(SELECT 1 FROM wordlist_library_nodes n WHERE n.user_id=$3 AND n.space='owned' AND n.wordlist_id=w.id AND n.trashed_at IS NOT NULL))) OR ($2='favorites' AND w.deleted_at IS NULL AND w.state='published' AND {}))",service::META,service::VISIBLE_OWNER)))
-        .bind(ids).bind(space.as_str()).bind(auth.subject).fetch_all(&mut *tx).await.map_err(AppError::internal)?;
-    let mut lists: HashMap<_, _> = lists.into_iter().map(|w| (w.id, w)).collect();
-    let mut items = Vec::new();
+    // Keep all nodes for versioning and descendant selection, but only
+    // read wordlist metadata and item counts for candidates in this view.
+    let mut candidates = Vec::new();
     for n in &nodes {
         if n.trashed_at.is_some() != trash || (folders_only && n.wordlist_id.is_some()) {
             continue;
@@ -220,6 +226,18 @@ pub async fn listing(
                 continue;
             }
         }
+        candidates.push(n);
+    }
+    let ids: Vec<_> = candidates.iter().filter_map(|n| n.wordlist_id).collect();
+    let lists: Vec<Wordlist> = if ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as(sqlx::AssertSqlSafe(format!("{} WHERE w.id=ANY($1) AND (( $2='owned' AND w.owner_user_id=$3 AND (w.deleted_at IS NULL OR EXISTS(SELECT 1 FROM wordlist_library_nodes n WHERE n.user_id=$3 AND n.space='owned' AND n.wordlist_id=w.id AND n.trashed_at IS NOT NULL))) OR ($2='favorites' AND w.deleted_at IS NULL AND w.state='published' AND {}))",service::META,service::VISIBLE_OWNER)))
+        .bind(ids).bind(space.as_str()).bind(auth.subject).fetch_all(&mut *tx).await.map_err(AppError::internal)?
+    };
+    let mut lists: HashMap<_, _> = lists.into_iter().map(|w| (w.id, w)).collect();
+    let mut items = Vec::new();
+    for n in candidates {
         let wordlist = n.wordlist_id.and_then(|id| lists.remove(&id));
         let label = if !n.name.is_empty() {
             n.name.clone()
@@ -244,7 +262,7 @@ pub async fn listing(
             name: label,
             revision: n.revision,
             trashed_at: n.trashed_at,
-            path: visible_path(&nodes, n.parent_id, n.trash_root_id)?,
+            path: Vec::new(),
             wordlist,
             descendant_wordlist_ids: None,
         });
@@ -262,6 +280,10 @@ pub async fn listing(
         .skip((u64::from(page - 1) * u64::from(size)) as usize)
         .take(size as usize)
         .collect();
+    for item in &mut items {
+        let node = find(&nodes, item.id)?;
+        item.path = visible_path(&nodes, item.parent_id, node.trash_root_id)?;
+    }
     if query.include_descendants == Some(true) && !trash {
         let mut folders: HashMap<_, _> = items
             .iter_mut()

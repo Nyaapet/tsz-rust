@@ -540,3 +540,42 @@ async fn management_statistics_include_private_lists_and_follow_removed_interact
     assert_eq!(refreshed.1["items"][0]["like_count"], 1);
     assert_eq!(refreshed.1["items"][0]["favorite_count"], 0);
 }
+
+#[sqlx::test]
+async fn favorites_survive_a_concurrent_profile_edit(pool: PgPool) {
+    let (state, user) = setup_bound(&pool).await;
+    let mut edit = pool.begin().await.unwrap();
+    sqlx::query("UPDATE users SET display_name='新名字' WHERE id=$1")
+        .bind(user.subject)
+        .execute(&mut *edit)
+        .await
+        .unwrap();
+    let finish = async {
+        loop {
+            let blocked: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))"
+            ).fetch_one(&mut *edit).await.unwrap();
+            if blocked {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        edit.commit().await.unwrap();
+    };
+    let ((), (status, page)) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(
+            finish,
+            call(
+                &state,
+                &user,
+                "GET",
+                "/api/v1/me/wordlist-favorites",
+                Value::Null
+            )
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["pagination"]["total"], 0);
+}

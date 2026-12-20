@@ -1,0 +1,1 @@
+DROP INDEX wordlist_audio_jobs_charge_idx;

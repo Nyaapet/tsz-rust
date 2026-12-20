@@ -1619,3 +1619,31 @@ async fn study_board_parallel_reads_share_the_locked_batch(pool: PgPool) {
     assert_eq!(overview["featured"], page["items"][0]);
     assert_eq!(readers, 1);
 }
+
+#[sqlx::test]
+async fn history_readers_share_account_and_return_cycle(pool: PgPool) {
+    let (state, auth, list) = fixture(&pool, 1).await;
+    let (plan, _) = create_plan(&state, &auth, list, None).await;
+    let run = open(&state, &auth, &plan).await;
+    let mut reader = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM users WHERE id=$1 FOR SHARE")
+        .bind(auth.subject)
+        .fetch_one(&mut *reader)
+        .await
+        .unwrap();
+    let path = format!(
+        "/api/v1/me/learning-plans/{}/runs",
+        plan["task"]["id"].as_str().unwrap()
+    );
+    let (status, history) = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        call(&state, &auth, "GET", &path, Value::Null),
+    )
+    .await
+    .expect("history should be able to run alongside another account read");
+    assert_eq!(status, 200, "{history}");
+    assert_eq!(history["items"][0]["run"]["id"], run["id"]);
+    assert!(plan["current_cycle"]["id"].is_string());
+    assert_eq!(history["items"][0]["cycle_id"], plan["current_cycle"]["id"]);
+    reader.rollback().await.unwrap();
+}

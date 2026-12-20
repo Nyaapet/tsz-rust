@@ -614,3 +614,22 @@ async fn library_trash_paths_survive_moving_active_ancestors_to_maximum_depth(po
     .await;
     assert_eq!(restored["items"][0]["id"], d);
 }
+
+#[sqlx::test]
+async fn independent_library_readers_share_the_lock(pool: PgPool) {
+    let (state, auth) = setup_bound(&pool).await;
+    let mut reader = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))")
+        .bind(format!("wordlist-library:{}", auth.subject))
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+    let page = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        listing(&state, &auth, "owned", "?folders_only=true"),
+    )
+    .await
+    .expect("a second reader must not wait for the first reader");
+    assert_eq!(page["pagination"]["total"], 0);
+    reader.rollback().await.unwrap();
+}

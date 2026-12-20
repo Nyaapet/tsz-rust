@@ -93,7 +93,19 @@ async fn latest(tx: &mut Tx<'_>, id: Uuid) -> Result<CycleRow, AppError> {
     sqlx::query_as("SELECT * FROM learning_cycles WHERE task_id=$1 ORDER BY cycle_number DESC LIMIT 1 FOR UPDATE").bind(id).fetch_one(&mut **tx).await.map_err(AppError::internal)
 }
 async fn units(tx: &mut Tx<'_>, id: Uuid) -> Result<Vec<Unit>, AppError> {
-    sqlx::query_as("SELECT *,id AS cycle_unit_id,'new' AS practice_kind FROM learning_cycle_units WHERE cycle_id=$1 ORDER BY position").bind(id).fetch_all(&mut **tx).await.map_err(AppError::internal)
+    sqlx::query_as(
+        "SELECT id, position, source_wordlist_id, source_membership_id, source_public_generation,
+        entry_id, entry_archive_generation, publication_id, pos_id, sense_id, prompt_snapshot,
+        answer_snapshot, custom_item_id, id AS cycle_unit_id, 'new' AS practice_kind,
+        unit_key, covered_answer_id, practice_success_days,
+        NULL::text AS adaptive_result, false AS feedback_pending,
+        NULL::jsonb AS translation_progress, false AS spelling_hint_seen
+        FROM learning_cycle_units WHERE cycle_id=$1 ORDER BY position",
+    )
+    .bind(id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::internal)
 }
 enum ReplacementUse {
     Availability,

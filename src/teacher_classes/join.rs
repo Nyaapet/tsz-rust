@@ -87,8 +87,7 @@ pub(super) async fn applications(
     id: Uuid,
     q: ClassSearch,
 ) -> Result<ClassRequests> {
-    let mut tx = teacher(state, owner).await?;
-    owned(&mut tx, owner, id, false).await?;
+    let mut tx = teacher_list_snapshot(&state.pool, owner, Some(id)).await?;
     let (q, limit, offset) = q.params()?;
     let items=sqlx::query_as("SELECT m.id,u.display_name student_name,COALESCE(u.avatar_url,'') avatar_url,m.created_at
         FROM class_members m JOIN users u ON u.id=m.student_id WHERE m.class_id=$1 AND m.status='pending'

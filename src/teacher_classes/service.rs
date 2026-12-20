@@ -80,8 +80,7 @@ pub async fn classes(
     v2: bool,
 ) -> Result<TeacherClassList, AppError> {
     let (q, limit, offset) = query.params()?;
-    let mut conn = pool.begin().await.map_err(AppError::internal)?;
-    verify(&mut conn, owner).await?;
+    let mut conn = super::common::teacher_list_snapshot(pool, owner, None).await?;
     if let Some(ids) = ids {
         if !(1..=100).contains(&ids.len()) {
             return Err(super::common::invalid("请选择 1 至 100 份词表"));

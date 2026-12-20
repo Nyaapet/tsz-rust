@@ -252,17 +252,21 @@ pub(crate) fn english_spelling(text: &str) -> bool {
 }
 
 pub(crate) fn valid_question(q: &super::repository::QuestionRow) -> bool {
-    let Ok(prompt) = serde_json::from_value::<LearningPrompt>(q.prompt_snapshot.clone()) else {
+    let Ok(answer) = AnswerSnapshot::deserialize(&q.answer_snapshot) else {
         return false;
     };
-    let Ok(answer) = serde_json::from_value::<AnswerSnapshot>(q.answer_snapshot.clone()) else {
+    valid_snapshot(q, &answer)
+}
+
+pub(super) fn valid_snapshot(q: &super::repository::QuestionRow, answer: &AnswerSnapshot) -> bool {
+    let Ok(prompt) = LearningPrompt::deserialize(&q.prompt_snapshot) else {
         return false;
     };
     if answer.dictation.is_some() {
         return q.entry_id.is_some()
             && q.publication_id.is_some()
             && q.sense_id.is_some()
-            && super::skills::dictation::valid(&prompt, &answer);
+            && super::skills::dictation::valid(&prompt, answer);
     }
     if let Some(example) = &answer.translation {
         return answer.follow_along.is_none()

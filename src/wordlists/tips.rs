@@ -255,8 +255,7 @@ pub async fn records(
     query: WordlistQuery,
 ) -> Result<WordlistTipPage, AppError> {
     let (page, size, _) = service::pagination(&query)?;
-    let mut tx = pool.begin().await.map_err(AppError::internal)?;
-    service::lock_user(&mut tx, auth).await?;
+    let mut tx = auth.read_snapshot(pool).await?;
     let total = sqlx::query_scalar(
         "SELECT count(*) FROM wordlist_tips WHERE payer_user_id=$1 OR author_user_id=$1",
     )

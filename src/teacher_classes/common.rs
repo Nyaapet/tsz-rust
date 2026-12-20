@@ -38,6 +38,36 @@ pub(super) async fn task_list_snapshot(pool: &sqlx::PgPool) -> Result<Tx<'_>> {
         .map_err(AppError::internal)
 }
 
+pub(super) async fn teacher_list_snapshot(
+    pool: &sqlx::PgPool,
+    owner: Uuid,
+    class: Option<Uuid>,
+) -> Result<Tx<'_>> {
+    let mut tx = task_list_snapshot(pool).await?;
+    // This request only reads; row locks in a repeatable-read transaction
+    // can fail if a class is edited after our snapshot has started.
+    let (verified, class_owned): (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS(SELECT FROM teacher_profiles WHERE user_id=$1 AND verified),
+                ($2::uuid IS NULL OR EXISTS(SELECT FROM teacher_classes
+                    WHERE id=$2 AND teacher_id=$1))",
+    )
+    .bind(owner)
+    .bind(class)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(AppError::internal)?;
+    if !verified {
+        return Err(AppError::forbidden(
+            ErrorCode::Forbidden,
+            "需要通过教师认证",
+        ));
+    }
+    if !class_owned {
+        return Err(missing());
+    }
+    Ok(tx)
+}
+
 // Lock classes in UUID order at publication. Admissions, removals and snapshot changes serialize here.
 pub(super) async fn owned(tx: &mut Tx<'_>, owner: Uuid, id: Uuid, write: bool) -> Result<String> {
     let sql = if write {

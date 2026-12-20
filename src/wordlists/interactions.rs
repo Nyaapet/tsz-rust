@@ -185,13 +185,7 @@ pub async fn favorites(
     ApiQuery(query): ApiQuery<WordlistQuery>,
 ) -> Result<Response, AppError> {
     let (page, size, q) = service::pagination(&query)?;
-    let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
-    // One snapshot for pagination and accessible metadata prevents withdrawal leaking through a second read.
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
-        .await
-        .map_err(AppError::internal)?;
-    service::lock_user(&mut tx, &auth).await?;
+    let mut tx = auth.read_snapshot(&state.pool).await?;
     let filter = format!(
         "i.user_id=$1 AND i.kind='favorite' AND ($2='' OR (w.deleted_at IS NULL AND w.state='published' AND {} AND strpos(lower(w.name),lower($2))>0))",
         service::VISIBLE_OWNER

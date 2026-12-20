@@ -781,3 +781,118 @@ async fn assignment_replaced_distractor_is_permanent_for_both_choice_types(pool:
         }
     }
 }
+
+async fn wait_for_list(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, table: &str) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM pg_locks WHERE relation=$1::text::regclass
+                     AND NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(table)
+            .fetch_one(&mut **tx)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("task list must reach the blocked query");
+}
+
+#[sqlx::test]
+async fn unfiltered_teacher_list_keeps_one_snapshot_during_submission(pool: PgPool) {
+    let Assignment {
+        state,
+        teacher,
+        task,
+        work,
+        ..
+    } = assigned(&pool).await;
+    let mut submission = pool.begin().await.unwrap();
+    // Hold the list between reading coverage and collecting per-type evidence.
+    sqlx::query("LOCK TABLE class_task_exclusions IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *submission)
+        .await
+        .unwrap();
+    let request = || read(&state, &teacher, "/api/v1/teacher/tasks");
+    let publish_answer = async {
+        wait_for_list(&mut submission, "class_task_exclusions").await;
+        sqlx::query("INSERT INTO class_answers(id,work_id,goal_id,unit_key,request_key,request_hash,business_day,correct,question_type)
+            SELECT gen_random_uuid(),$1,id,unit_key,gen_random_uuid(),'hash',check_in_day(now()),true,'spelling'
+            FROM class_goals WHERE task_id=$2")
+            .bind(work).bind(task).execute(&mut *submission).await.unwrap();
+        sqlx::query("UPDATE class_works SET completed_day=check_in_day(now()) WHERE id=$1")
+            .bind(work)
+            .execute(&mut *submission)
+            .await
+            .unwrap();
+        submission.commit().await.unwrap();
+    };
+    let (before, ()) = tokio::join!(request(), publish_answer);
+    let after = request().await;
+    let expected_id = task.to_string();
+    for (page, answered) in [(before, 0), (after, 1)] {
+        let item = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == expected_id)
+            .unwrap();
+        assert_eq!(item["completed"], answered, "{item}");
+        assert_eq!(item["report"]["by_type"][0]["answered"], answered, "{item}");
+    }
+}
+
+#[sqlx::test]
+async fn unfiltered_student_list_keeps_count_and_page_together(pool: PgPool) {
+    let Assignment {
+        state,
+        student,
+        task,
+        work,
+        class,
+        member,
+        learner,
+        ..
+    } = assigned(&pool).await;
+    let profile: String =
+        sqlx::query_scalar("DELETE FROM class_works WHERE id=$1 RETURNING profile")
+            .bind(work)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let mut publish = pool.begin().await.unwrap();
+    // Publish a new recipient between the count and the work projection.
+    sqlx::query("LOCK TABLE class_remedies IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *publish)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO class_works(id,task_id,student_id,profile) VALUES($1,$2,$3,$4)")
+        .bind(work)
+        .bind(task)
+        .bind(learner)
+        .bind(profile)
+        .execute(&mut *publish)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO class_recipients(task_id,class_id,student_id,work_id,member_id) VALUES($1,$2,$3,$4,$5)")
+        .bind(task).bind(class).bind(learner).bind(work).bind(member).execute(&mut *publish).await.unwrap();
+    let request = || read(&state, &student, "/api/v1/me/class-tasks");
+    let release = async {
+        wait_for_list(&mut publish, "class_remedies").await;
+        publish.commit().await.unwrap();
+    };
+    let (before, ()) = tokio::join!(request(), release);
+    let after = request().await;
+    assert_eq!(before["total"].as_i64().unwrap() + 1, after["total"]);
+    let id = work.to_string();
+    for (page, visible) in [(before, false), (after, true)] {
+        let items = page["items"].as_array().unwrap();
+        assert_eq!(page["total"], items.len(), "{page}");
+        assert_eq!(items.iter().any(|item| item["id"] == id), visible, "{page}");
+    }
+}
