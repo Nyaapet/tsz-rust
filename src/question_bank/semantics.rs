@@ -245,19 +245,30 @@ fn informative_domain(s: &str) -> bool {
 /// Bounded to one generation pool. Only normalized text is shared, never
 /// eligibility: ordinary definitions and reviewed terms use different rules.
 #[derive(Default)]
-pub(super) struct GlossCache(HashMap<String, HashSet<String>>);
+pub(super) struct GlossCache {
+    positions: HashMap<String, usize>,
+    values: Vec<HashSet<String>>,
+}
 
 impl GlossCache {
+    fn position(&mut self, text: &str) -> usize {
+        if let Some(&index) = self.positions.get(text) {
+            return index;
+        }
+        let index = self.values.len();
+        self.values.push(atoms(text));
+        self.positions.insert(text.to_owned(), index);
+        index
+    }
+
     fn pair(&mut self, a: &str, b: &str) -> (&HashSet<String>, &HashSet<String>) {
-        if self.0.len() >= 2048 {
-            self.0.clear();
+        if self.values.len() >= 2048 {
+            self.positions.clear();
+            self.values.clear();
         }
-        for text in [a, b] {
-            if !self.0.contains_key(text) {
-                self.0.insert(text.to_owned(), atoms(text));
-            }
-        }
-        (&self.0[a], &self.0[b])
+        let a = self.position(a);
+        let b = self.position(b);
+        (&self.values[a], &self.values[b])
     }
 
     pub(super) fn overlaps(&mut self, a: &str, b: &str) -> bool {
@@ -433,22 +444,26 @@ impl Evidence {
             untranslated_motion,
         }
     }
-    pub async fn load(tx: &mut Tx<'_>, spellings: &[String]) -> Result<Self, AppError> {
-        Self::load_evidence(tx, spellings, false, false).await
-    }
-
     pub(crate) async fn load_for_structure(
         tx: &mut Tx<'_>,
         spellings: &[String],
     ) -> Result<Self, AppError> {
-        Self::load_evidence(tx, spellings, true, true).await
+        Self::load_evidence(tx, spellings, true, true, false).await
     }
 
     pub(crate) async fn load_structured_distractor(
         tx: &mut Tx<'_>,
         spellings: &[String],
     ) -> Result<Self, AppError> {
-        Self::load_evidence(tx, spellings, false, true).await
+        Self::load_evidence(tx, spellings, false, true, false).await
+    }
+
+    pub(super) async fn bank_evidence(
+        tx: &mut Tx<'_>,
+        spellings: &[String],
+        snapshot: bool,
+    ) -> Result<Self, AppError> {
+        Self::load_evidence(tx, spellings, false, false, snapshot).await
     }
 
     async fn load_evidence(
@@ -456,16 +471,21 @@ impl Evidence {
         spellings: &[String],
         allow_unindexed: bool,
         include_topics: bool,
+        snapshot: bool,
     ) -> Result<Self, AppError> {
         // A missing/oversized projection invalidates the whole spelling: never ignore an unknown sense.
         let keys: Vec<_> = spellings.iter().map(|s| key_v1(s)).collect();
-        let records: Vec<Record> = sqlx::query_as(include_str!("evidence.sql"))
-            .bind(&keys)
-            .bind(allow_unindexed)
-            .bind(include_topics)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(AppError::internal)?;
+        let records: Vec<Record> = sqlx::query_as(if snapshot {
+            include_str!("evidence.sql")
+        } else {
+            concat!(include_str!("evidence.sql"), " FOR SHARE OF c")
+        })
+        .bind(&keys)
+        .bind(allow_unindexed)
+        .bind(include_topics)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
         Ok(Self::parse_records(&keys, records))
     }
 
@@ -475,22 +495,24 @@ impl Evidence {
         tx: &mut Tx<'_>,
         groups: HashSet<Vec<String>>,
     ) -> Result<HashMap<Vec<String>, Arc<Self>>, AppError> {
-        Self::grouped(tx, groups, true).await
+        Self::grouped(tx, groups, true, false).await
     }
 
     // Unlike structured choices, ordinary bank targets require indexed
-    // evidence and never request topics (same flags as Evidence::load).
+    // evidence and never request topics (same flags as bank_evidence).
     pub(super) async fn load_bank_groups(
         tx: &mut Tx<'_>,
         groups: HashSet<Vec<String>>,
+        snapshot: bool,
     ) -> Result<HashMap<Vec<String>, Arc<Self>>, AppError> {
-        Self::grouped(tx, groups, false).await
+        Self::grouped(tx, groups, false, snapshot).await
     }
 
     async fn grouped(
         tx: &mut Tx<'_>,
         groups: HashSet<Vec<String>>,
         structured: bool,
+        snapshot: bool,
     ) -> Result<HashMap<Vec<String>, Arc<Self>>, AppError> {
         if groups.is_empty() {
             return Ok(HashMap::new());
@@ -498,13 +520,17 @@ impl Evidence {
         let mut keys: Vec<_> = groups.iter().flatten().map(|s| key_v1(s)).collect();
         keys.sort_unstable();
         keys.dedup();
-        let records: Vec<DictionaryProjection> = sqlx::query_as(include_str!("evidence.sql"))
-            .bind(&keys)
-            .bind(structured)
-            .bind(structured)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(AppError::internal)?;
+        let records: Vec<DictionaryProjection> = sqlx::query_as(if snapshot {
+            include_str!("evidence.sql")
+        } else {
+            concat!(include_str!("evidence.sql"), " FOR SHARE OF c")
+        })
+        .bind(&keys)
+        .bind(structured)
+        .bind(structured)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
         let mut result = HashMap::new();
         for spellings in groups {
             let aliases: Vec<_> = spellings.iter().map(|s| key_v1(s)).collect();
@@ -930,19 +956,29 @@ impl Evidence {
             {
                 return true;
             }
-            let mut shared: HashMap<usize, usize> = HashMap::new();
+            if gloss.len() < 2 {
+                continue;
+            }
+            // IDs are dense. A counter can only increase, so stop as soon
+            // as the original overlap threshold is met.
+            let mut local = [0usize; 64];
+            let mut spill;
+            let shared = if self.glosses.len() <= local.len() {
+                &mut local[..]
+            } else {
+                spill = vec![0; self.glosses.len()];
+                &mut spill[..]
+            };
             for word in gloss {
                 if let Some(ids) = self.gloss_index.get(word) {
-                    for id in ids {
-                        *shared.entry(*id).or_default() += 1;
+                    for &id in ids {
+                        shared[id] += 1;
+                        let n = shared[id];
+                        if n >= 2 && n * 4 >= (self.glosses[id].len() + gloss.len() - n) * 3 {
+                            return true;
+                        }
                     }
                 }
-            }
-            if shared
-                .into_iter()
-                .any(|(i, n)| n >= 2 && n * 4 >= (self.glosses[i].len() + gloss.len() - n) * 3)
-            {
-                return true;
             }
         }
         false

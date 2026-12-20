@@ -2539,6 +2539,8 @@ async fn semantic_projection_roundtrip_and_dictionary_updates_are_consistent(poo
             > 0
     );
     sqlx::raw_sql(concat!(
+        include_str!("../migrations/20261220143000_initial_choice_batches.down.sql"),
+        "\n",
         include_str!("../migrations/20261216110000_choice_preview_catalogue_version.down.sql"),
         "\n",
         include_str!("../migrations/20261030040000_choice_semantics.down.sql"),
@@ -2550,6 +2552,8 @@ async fn semantic_projection_roundtrip_and_dictionary_updates_are_consistent(poo
         include_str!("../migrations/20261030040000_choice_semantics.up.sql"),
         "\n",
         include_str!("../migrations/20261216110000_choice_preview_catalogue_version.up.sql"),
+        "\n",
+        include_str!("../migrations/20261220143000_initial_choice_batches.up.sql"),
     ))
     .execute(&pool)
     .await
@@ -5577,4 +5581,263 @@ async fn batched_bank_preview_never_borrows_a_missing_projection(pool: PgPool) {
     let missing = &after["choice"]["unavailable_items"][0];
     assert_eq!(missing["entry_id"], json!(ids[0]));
     assert_eq!(missing["reason"], "evidence_incomplete");
+}
+
+#[sqlx::test]
+async fn choice_preview_does_not_block_spelling_start(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let plan = longterm_spelling_plan(&f).await;
+    let path = format!(
+        "/api/v1/me/learning-plans/{}/runs",
+        plan["task"]["id"].as_str().unwrap()
+    );
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE learning_source.next_choice_candidates IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let input = json!({"question_type":"choice_en_to_zh","choice_policy":"strict_tiered_v1","practice_mode":"mastery_v1","task_type":"longterm","wordlist_ids":[f.list],"daily_question_count":null,"schedule":null});
+    let preview = call_with_capabilities(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        input,
+        DIRECT_CHOICE_CAPS,
+    );
+    let concurrent = async {
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM pg_locks WHERE relation='learning_source.next_choice_candidates'::regclass AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))").fetch_one(&mut *gate).await.unwrap() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.expect("preview must reach candidate search");
+        let mut editor = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM wordlists WHERE id=$1 FOR UPDATE NOWAIT")
+            .bind(f.list)
+            .execute(&mut *editor)
+            .await
+            .expect("preview blocked list edits");
+        sqlx::query("SELECT id FROM lexicon_next.entries WHERE id=$1 FOR UPDATE NOWAIT")
+            .bind(f.entries[0])
+            .execute(&mut *editor)
+            .await
+            .expect("preview blocked withdrawal");
+        editor.rollback().await.unwrap();
+        let start = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            call_with_capabilities(
+                &f,
+                "POST",
+                &path,
+                learning_tasks_support::start_body(None),
+                DIRECT_CHOICE_CAPS,
+            ),
+        )
+        .await;
+        gate.rollback().await.unwrap();
+        start
+    };
+    let (preview, start) = tokio::join!(preview, concurrent);
+    assert_eq!(preview.0, 200, "{}", preview.1);
+    let (status, run) = start.expect("opening a run waited for candidate search");
+    assert_eq!(status, 200, "{run}");
+}
+
+#[sqlx::test]
+async fn ordinary_choice_creation_reuses_confirmed_preview(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let mut input = prepare_direct_choice(&f).await;
+    input["reuse_active"] = json!(false);
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE learning_source.next_choice_candidates IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let created = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        call_with_capabilities(
+            &f,
+            "POST",
+            "/api/v1/me/learning-plans",
+            input,
+            DIRECT_CHOICE_CAPS,
+        ),
+    )
+    .await;
+    gate.rollback().await.unwrap();
+    let (status, plan) = created.expect("ordinary create searched the index again");
+    assert_eq!(status, 200, "{plan}");
+}
+
+#[sqlx::test]
+async fn fresh_choice_summary_rechecks_membership_and_is_invalidated_on_open(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let mut input = prepare_direct_choice(&f).await;
+    input["reuse_active"] = json!(false);
+    let mut plans = vec![];
+    for _ in 0..2 {
+        input["idempotency_key"] = json!(Uuid::now_v7());
+        let (status, plan) = call_with_capabilities(
+            &f,
+            "POST",
+            "/api/v1/me/learning-plans",
+            input.clone(),
+            DIRECT_CHOICE_CAPS,
+        )
+        .await;
+        assert_eq!(status, 200, "{plan}");
+        plans.push(plan);
+    }
+    let read = || {
+        call_with_capabilities(
+            &f,
+            "GET",
+            "/api/v1/me/study-tasks",
+            Value::Null,
+            DIRECT_CHOICE_CAPS,
+        )
+    };
+    let (status, page) = read().await;
+    assert_eq!(status, 200, "{page}");
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|item| item["action"] == "start"));
+    let signatures = || {
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT count(*),count(distinct signature) FROM learning_initial_choice_batches",
+        )
+        .fetch_one(&pool)
+    };
+    assert_eq!(signatures().await.unwrap(), (2, 1));
+    let path = format!(
+        "/api/v1/me/learning-plans/{}/runs",
+        plans[0]["task"]["id"].as_str().unwrap()
+    );
+    let (status, run) = call_with_capabilities(
+        &f,
+        "POST",
+        &path,
+        learning_tasks_support::start_body(None),
+        DIRECT_CHOICE_CAPS,
+    )
+    .await;
+    assert_eq!(status, 200, "{run}");
+    assert_eq!(signatures().await.unwrap(), (1, 1));
+    let (status, updated) = read().await;
+    assert_eq!(status, 200);
+    assert!(
+        updated["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["run_id"] == run["id"])
+    );
+    wordlists_support::next::set_archived(&pool, f.entries[0], true).await;
+    let (status, blocked) = read().await;
+    assert_eq!(status, 200);
+    assert!(
+        blocked["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|x| x["action"] != "start"),
+        "{blocked}"
+    );
+}
+
+#[sqlx::test]
+async fn daily_choice_preview_reuses_only_same_direction_and_current_evidence(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let long = prepare_direct_choice(&f).await;
+    let mut input = preview(&f);
+    input["practice_mode"] = json!("mastery_v1");
+    input["choice_policy"] = json!("strict_tiered_v1");
+    input["question_type"] = json!("choice_en_to_zh");
+    let read = |body| {
+        call_with_capabilities(
+            &f,
+            "POST",
+            "/api/v1/me/learning-plans/preview",
+            body,
+            DIRECT_CHOICE_CAPS,
+        )
+    };
+    // Different plan configuration, same public target. No new evidence search.
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE dictionary.entry_contents IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), read(input.clone())).await;
+    gate.rollback().await.unwrap();
+    let (status, daily) = result.expect("daily preview searched for the same draw again");
+    assert_eq!(status, 200, "{daily}");
+    assert_eq!(daily["eligible_count"], 1);
+    assert_ne!(daily["preview_fingerprint"], long["preview_fingerprint"]);
+    input["question_type"] = json!("choice_zh_to_en");
+    let (status, reverse) = read(input.clone()).await;
+    assert_eq!(status, 200, "{reverse}");
+    assert_eq!(reverse["eligible_count"], 1);
+    wordlists_support::next::set_archived(&pool, f.entries[1], true).await;
+    let (status, changed) = read(input).await;
+    assert_eq!(status, 200, "{changed}");
+    assert_eq!(changed["eligible_count"], 0);
+    assert_eq!(changed["can_create"], false);
+}
+
+#[sqlx::test]
+async fn concurrent_public_previews_preserve_private_memberships(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let (_, auth) = account_deletion_support::setup_bound(&pool).await;
+    sqlx::query(
+        "INSERT INTO student_profiles(user_id,cefr_level,english_variant) VALUES($1,'A1','BrE')",
+    )
+    .bind(auth.subject)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut second = Fixture {
+        state: f.state.clone(),
+        auth,
+        list: Uuid::nil(),
+        entries: f.entries.clone(),
+    };
+    fixture_list(&mut second, &f.entries[..1]).await;
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE learning_source.next_choice_candidates IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let release = async {
+        tokio::time::timeout(std::time::Duration::from_secs(4),async{
+            while !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM pg_locks WHERE relation='learning_source.next_choice_candidates'::regclass AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))").fetch_one(&mut *gate).await.unwrap() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let waiting:i64=sqlx::query_scalar("SELECT count(*) FROM pg_locks WHERE relation='learning_source.next_choice_candidates'::regclass AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())").fetch_one(&mut *gate).await.unwrap();
+        gate.rollback().await.unwrap();
+        waiting
+    };
+    let (a, b, waiting) = tokio::join!(
+        prepare_direct_choice(&f),
+        prepare_direct_choice(&second),
+        release
+    );
+    assert_eq!(waiting, 1);
+    assert_ne!(a["preview_fingerprint"], b["preview_fingerprint"]);
+    for (learner, input) in [(&f, a), (&second, b)] {
+        let (status, plan) = call_with_capabilities(
+            learner,
+            "POST",
+            "/api/v1/me/learning-plans",
+            input,
+            DIRECT_CHOICE_CAPS,
+        )
+        .await;
+        assert_eq!(status, 200, "{plan}");
+        let id: Uuid = serde_json::from_value(plan["current_cycle"]["id"].clone()).unwrap();
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM learning_cycle_units u JOIN wordlist_items i ON i.wordlist_id=u.source_wordlist_id AND i.learning_membership_id=u.source_membership_id WHERE u.cycle_id=$1 AND i.wordlist_id=$2")
+            .bind(id).bind(learner.list).fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 1);
+    }
 }
