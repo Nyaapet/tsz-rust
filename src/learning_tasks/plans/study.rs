@@ -5,7 +5,11 @@ use crate::{
     state::AppState,
     teacher_classes::{handler::assignment_v2, model::ClassWork, practice},
 };
-use axum::{Json, extract::State, http::HeaderMap};
+use axum::{
+    Json,
+    extract::{FromRequestParts, State},
+    http::{HeaderMap, request::Parts},
+};
 use serde::{Deserialize, Serialize};
 use std::{cmp::Reverse, collections::HashMap};
 use utoipa::{IntoParams, ToSchema};
@@ -282,15 +286,32 @@ pub(super) struct Activity {
     pub(super) direct: bool,
 }
 
+// Batch eligibility depends on when the request arrived. Authentication
+// may wait for a database connection while another reader starts the batch.
+pub struct BoardRequest {
+    auth: AuthUser,
+    requested: std::time::Instant,
+}
+
+impl FromRequestParts<AppState> for BoardRequest {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, AppError> {
+        let requested = std::time::Instant::now();
+        let auth = AuthUser::from_request_parts(parts, state).await?;
+        Ok(Self { auth, requested })
+    }
+}
+
 async fn candidates(
     state: &AppState,
-    auth: &AuthUser,
+    request: &BoardRequest,
     headers: &HeaderMap,
     source: StudyFilter,
     view: StudyView,
     overview: bool,
 ) -> Result<(DateTime<Utc>, StudyToday, Vec<StudyTask>), AppError> {
-    let requested = std::time::Instant::now();
+    let auth = &request.auth;
     let mut tx = state
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -371,7 +392,7 @@ async fn candidates(
             history,
             &meta,
             day,
-            requested,
+            request.requested,
         )
         .await?;
         let by_id: HashMap<_, _> = meta.into_iter().map(|m| (m.id, m)).collect();
@@ -406,12 +427,12 @@ async fn candidates(
 #[utoipa::path(get,path="/api/v1/me/study-overview",tag="learning_plans",security(("bearer_auth"=[])),responses((status=200,body=StudyOverview),(status=401),(status=403),(status=409)))]
 pub async fn overview(
     State(state): State<AppState>,
-    auth: AuthUser,
+    request: BoardRequest,
     headers: HeaderMap,
 ) -> Result<Json<StudyOverview>, AppError> {
     let (server_time, today, items) = candidates(
         &state,
-        &auth,
+        &request,
         &headers,
         StudyFilter::All,
         StudyView::Pending,
@@ -437,7 +458,7 @@ pub async fn overview(
 #[utoipa::path(get,path="/api/v1/me/study-tasks",tag="learning_plans",params(StudyQuery),security(("bearer_auth"=[])),responses((status=200,body=StudyTaskPage),(status=400),(status=401),(status=403),(status=409)))]
 pub async fn tasks(
     State(state): State<AppState>,
-    auth: AuthUser,
+    request: BoardRequest,
     headers: HeaderMap,
     ApiQuery(q): ApiQuery<StudyQuery>,
 ) -> Result<Json<StudyTaskPage>, AppError> {
@@ -448,7 +469,7 @@ pub async fn tasks(
     })?;
     let (_, _, rows) = candidates(
         &state,
-        &auth,
+        &request,
         &headers,
         q.source.unwrap_or_default(),
         q.view.unwrap_or_default(),
