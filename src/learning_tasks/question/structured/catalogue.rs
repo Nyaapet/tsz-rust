@@ -21,6 +21,7 @@ pub(super) struct Catalogue {
     thematic_recall: HashMap<Vec<QuestionSource>, Vec<QuestionCandidate>>,
     synonyms: HashMap<Uuid, (HashSet<Uuid>, HashSet<String>)>,
     spelling: Vec<Rival>,
+    custom_spelling: Option<SpellingIndex>,
     sub_pos_names: HashMap<String, String>,
 }
 
@@ -85,6 +86,56 @@ struct Rival {
     sub_pos: Option<String>,
     glosses: Vec<String>,
     equivalents: Vec<String>,
+}
+
+// Custom spelling has a single clue, no POS and no disambiguating sub-POS.
+// Only the existence of a rival matters. At equal byte lengths a substring
+// match must be exact, even when the terms share a frequent prefix.
+#[derive(Default)]
+struct SpellingIndex {
+    by_length: HashMap<usize, HashMap<String, HashSet<String>>>,
+}
+
+impl SpellingIndex {
+    fn new(rivals: &[Rival]) -> Self {
+        let mut index = Self::default();
+        for rival in rivals {
+            for gloss in rival.glosses.iter().chain(&rival.equivalents) {
+                for atom in crate::question_bank::semantics::atoms(gloss) {
+                    index
+                        .by_length
+                        .entry(atom.len())
+                        .or_default()
+                        .entry(atom)
+                        .or_default()
+                        .extend(rival.keys.iter().cloned());
+                }
+            }
+        }
+        index
+    }
+
+    fn custom_clue(&self, text: &str, keys: &[String]) -> Option<(String, Option<Uuid>)> {
+        // A matching rival competes iff at least one of its answer keys is
+        // missing from the target. The union preserves this test across rivals.
+        let competes = |other: &HashSet<String>| other.iter().any(|k| !keys.contains(k));
+        for atom in crate::question_bank::semantics::atoms(text) {
+            for (&len, terms) in &self.by_length {
+                let ambiguous = if len == atom.len() {
+                    terms.get(&atom).is_some_and(competes)
+                } else {
+                    terms.iter().any(|(term, other)| {
+                        crate::question_bank::semantics::translation_overlap(&atom, term)
+                            && competes(other)
+                    })
+                };
+                if ambiguous {
+                    return None;
+                }
+            }
+        }
+        Some((text.to_owned(), None))
+    }
 }
 
 /// An inverted lookup verifies substring/equality against whole atoms, so a frequent
@@ -357,6 +408,7 @@ impl Catalogue {
             rows,
             positives,
             local,
+            custom_spelling: (!custom.is_empty()).then(|| SpellingIndex::new(&spelling)),
             spelling,
             sub_pos_names,
             equivalents,
@@ -392,6 +444,13 @@ impl Catalogue {
                 })
         }) {
             return None;
+        }
+        if m.is_none()
+            && c.custom_item_id.is_some()
+            && c.prompt.part_of_speech.is_empty()
+            && let Some(index) = &self.custom_spelling
+        {
+            return index.custom_clue(&c.prompt.definition, &c.answer.keys);
         }
         let choices: Vec<_> = match m {
             Some(m) => m
@@ -741,6 +800,55 @@ mod tests {
         assert!(lookup.overlaps("植物的籽；籽"));
         assert!(!lookup.overlaps("雄性器官"));
         assert!(!lookup.overlaps("籽粒"));
+    }
+
+    #[test]
+    fn custom_spelling_index_matches_single_clue_selection() {
+        let rivals = [
+            Rival {
+                keys: vec!["seed".into()],
+                pos: String::new(),
+                sub_pos: None,
+                glosses: vec!["籽；花粉的".into()],
+                equivalents: vec![],
+            },
+            Rival {
+                keys: vec!["other".into(), "alias".into()],
+                pos: "noun".into(),
+                sub_pos: Some("可数名词".into()),
+                glosses: vec!["多种、释义；花粉".into()],
+                equivalents: vec!["雄性花粉粒".into(), "ＡＢＣ".into()],
+            },
+        ];
+        let index = SpellingIndex::new(&rivals);
+        for keys in [
+            vec!["seed"],
+            vec!["other"],
+            vec!["other", "alias"],
+            vec!["unknown"],
+        ] {
+            let keys: Vec<String> = keys.into_iter().map(String::from).collect();
+            let eligible: Vec<_> = rivals
+                .iter()
+                .filter(|r| !r.keys.iter().all(|k| keys.contains(k)))
+                .collect();
+            for text in [
+                "籽",
+                "籽粒",
+                "花粉",
+                "花粉粒",
+                "花粉的",
+                "雄性器官",
+                "释义",
+                "ABC",
+                "abcde",
+                "不同/多种",
+                "；",
+            ] {
+                let expected = choose_clues(&[(text, None)], &[], &eligible, None);
+                assert_eq!(index.custom_clue(text, &keys), expected, "{text} {keys:?}");
+            }
+        }
     }
 
     #[test]

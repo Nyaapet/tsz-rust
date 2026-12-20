@@ -553,7 +553,7 @@ async fn favorites_survive_a_concurrent_profile_edit(pool: PgPool) {
     let finish = async {
         loop {
             let blocked: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid)))"
+                "SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))"
             ).fetch_one(&mut *edit).await.unwrap();
             if blocked {
                 break;

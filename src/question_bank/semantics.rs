@@ -262,7 +262,7 @@ pub fn meanings_overlap(a: &str, b: &str) -> bool {
         .any(|x| b.iter().any(|y| translation_overlap(x, y)))
 }
 
-fn translation_overlap(x: &str, y: &str) -> bool {
+pub(crate) fn translation_overlap(x: &str, y: &str) -> bool {
     x == y || (x.chars().count() >= 2 && y.chars().count() >= 2 && (x.contains(y) || y.contains(x)))
 }
 
