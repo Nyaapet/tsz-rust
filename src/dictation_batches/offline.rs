@@ -1,5 +1,7 @@
 //! Accept evidence from a trusted test-host operation. The standard worker still
 //! validates the generated audio and atomically publishes and registers each word.
+mod grouped;
+
 use super::*;
 use crate::speech::follow_along::{dictation_supported_text, dictation_tokens};
 use serde::{Deserialize, Serialize};
@@ -86,13 +88,17 @@ fn transcripts_match(expected: &str, transcripts: [&str; 4]) -> bool {
             .all(|text| dictation_supported_text(text) && dictation_tokens(text) == words)
 }
 
-fn decode_manifest(input: &[u8], expected_sha: &str) -> anyhow::Result<Manifest> {
+fn require_manifest_digest(input: &[u8], expected_sha: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
         input.len() <= MAX_OFFLINE_MANIFEST_BYTES
             && valid_digest(expected_sha)
             && digest(input) == expected_sha,
         "offline review manifest does not match the pinned digest"
     );
+    Ok(())
+}
+
+fn decode_manifest(input: &[u8]) -> anyhow::Result<Manifest> {
     let manifest: Manifest = serde_json::from_slice(input)
         .map_err(|_| anyhow::anyhow!("invalid offline review evidence format"))?;
     anyhow::ensure!(
@@ -153,6 +159,97 @@ fn pair_matches(entry: &Entry, target: &Track, peer: &Track, current: Option<Uui
         && current == Some(c.publication_id)
 }
 
+async fn load_tracks(tx: &mut Tx<'_>, batch: Uuid, entry: Uuid) -> Result<Vec<Track>> {
+    sqlx::query_as(
+        "SELECT i.id,i.candidate,i.pin IS NOT NULL AS pinned,i.asset_id,i.sha256,
+                i.accepted,i.publication_id,i.error,
+                (SELECT (e.detail->>'passed')::boolean FROM dictation_batch_events e
+                 WHERE e.batch_id=i.batch_id AND e.kind='auto_review_result'
+                   AND e.detail->>'policy'='azure_dictation_transcript_v1'
+                   AND e.detail->>'item'=i.id::text AND e.detail->>'asset'=i.asset_id::text
+                   AND e.detail->>'sha256'=i.sha256
+                 ORDER BY e.id DESC LIMIT 1) AS azure_pass
+         FROM dictation_batch_items i WHERE i.batch_id=$1 AND i.entry_id=$2",
+    )
+    .bind(batch)
+    .bind(entry)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::internal)
+}
+
+async fn current_publication(tx: &mut Tx<'_>, entry: Uuid) -> Result<Option<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT current_publication_id FROM learning_source.next_entries
+         WHERE id=$1 AND teaching_eligible",
+    )
+    .bind(entry)
+    .fetch_optional(&mut **tx)
+    .await
+    .map(Option::flatten)
+    .map_err(AppError::internal)
+}
+
+async fn set_machine_decision(
+    tx: &mut Tx<'_>,
+    batch: Uuid,
+    clip: &Clip,
+    rejected: Option<&str>,
+) -> Result<()> {
+    let changed = sqlx::query(
+        "UPDATE dictation_batch_items SET accepted=$5,error=$6
+                 WHERE batch_id=$1 AND id=$2 AND asset_id=$3 AND sha256=$4
+                   AND publication_id IS NULL AND accepted IS NULL",
+    )
+    .bind(batch)
+    .bind(clip.id)
+    .bind(clip.asset_id)
+    .bind(&clip.sha256)
+    .bind(rejected.is_none())
+    .bind(rejected)
+    .execute(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
+    if changed.rows_affected() != 1 {
+        return Err(conflict("离线验收期间原录音状态已变化"));
+    }
+    Ok(())
+}
+
+async fn lock_authorized_batch(
+    tx: &mut Tx<'_>,
+    batch_id: Uuid,
+    pilot: bool,
+) -> Result<Option<Uuid>> {
+    // The normal worker and admin review both serialize changes on the batch row.
+    let batch: Option<Batch> = sqlx::query_as(
+            "SELECT b.actor_id,b.authorization_id,b.state,
+                    coalesce(b.lease_until>clock_timestamp(),false) AS leased,
+                    EXISTS (SELECT FROM dictation_batch_events e WHERE e.batch_id=b.id
+                            AND e.kind='bulk_approved' AND e.detail->>'grant'=b.authorization_id::text) AS bulk_approved
+             FROM dictation_batches b WHERE b.id=$1 FOR UPDATE",
+        )
+        .bind(batch_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+    let usable = match batch {
+        Some(b)
+            if b.state == DictationBatchState::Review
+                && !b.leased
+                && (b.bulk_approved || pilot) =>
+        {
+            match authorize_work(tx, batch_id, b.actor_id, b.state).await {
+                Ok(_) => b.authorization_id,
+                Err(error) if error.status_code().is_server_error() => return Err(error),
+                Err(_) => None,
+            }
+        }
+        _ => None,
+    };
+    Ok(usable)
+}
+
 async fn decide(
     tx: &mut Tx<'_>,
     entry: &Entry,
@@ -173,22 +270,7 @@ async fn decide(
     if replay {
         return Ok("already_recorded");
     }
-    let rows: Vec<Track> = sqlx::query_as(
-        "SELECT i.id,i.candidate,i.pin IS NOT NULL AS pinned,i.asset_id,i.sha256,
-                i.accepted,i.publication_id,i.error,
-                (SELECT (e.detail->>'passed')::boolean FROM dictation_batch_events e
-                 WHERE e.batch_id=i.batch_id AND e.kind='auto_review_result'
-                   AND e.detail->>'policy'='azure_dictation_transcript_v1'
-                   AND e.detail->>'item'=i.id::text AND e.detail->>'asset'=i.asset_id::text
-                   AND e.detail->>'sha256'=i.sha256
-                 ORDER BY e.id DESC LIMIT 1) AS azure_pass
-         FROM dictation_batch_items i WHERE i.batch_id=$1 AND i.entry_id=$2",
-    )
-    .bind(entry.batch_id)
-    .bind(entry.entry_id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(AppError::internal)?;
+    let rows = load_tracks(tx, entry.batch_id, entry.entry_id).await?;
     let (Some(target), Some(peer)) = (
         rows.iter().find(|item| item.id == entry.target.id),
         rows.iter().find(|item| item.id == entry.peer.id),
@@ -198,15 +280,7 @@ async fn decide(
     if target.accepted.is_some() || rows.iter().any(|item| item.publication_id.is_some()) {
         return Ok("already_decided");
     }
-    let current = sqlx::query_scalar(
-        "SELECT current_publication_id FROM learning_source.next_entries
-         WHERE id=$1 AND teaching_eligible",
-    )
-    .bind(entry.entry_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(AppError::internal)?
-    .flatten();
+    let current = current_publication(tx, entry.entry_id).await?;
     let reason = if rows.len() != 2 || !pair_matches(entry, target, peer, current) {
         Some("original_pair_changed")
     } else if peer.accepted != Some(true)
@@ -234,23 +308,7 @@ async fn decide(
                 "transcripts_disagree" => "离线双模型未同时匹配原句",
                 _ => "离线验收时原配对录音或审核状态已变化",
             });
-            let changed = sqlx::query(
-                "UPDATE dictation_batch_items SET accepted=$5,error=$6
-                 WHERE batch_id=$1 AND id=$2 AND asset_id=$3 AND sha256=$4
-                   AND publication_id IS NULL AND accepted IS NULL",
-            )
-            .bind(entry.batch_id)
-            .bind(target.id)
-            .bind(entry.target.asset_id)
-            .bind(&entry.target.sha256)
-            .bind(reason.is_none())
-            .bind(rejected)
-            .execute(&mut **tx)
-            .await
-            .map_err(AppError::internal)?;
-            if changed.rows_affected() != 1 {
-                return Err(conflict("离线验收期间原录音状态已变化"));
-            }
+            set_machine_decision(tx, entry.batch_id, &entry.target, rejected).await?;
         }
         event(
             tx,
@@ -281,12 +339,13 @@ pub(super) async fn reject_publication(
     entry: Uuid,
     reason: &str,
 ) -> Result<bool> {
-    let rejected: Option<Uuid> = sqlx::query_scalar(
+    let rejected: Vec<(Uuid, String)> = sqlx::query_as(
         "WITH target AS (
-             SELECT i.id FROM dictation_batch_items i
+             SELECT DISTINCT ON (i.id) i.id, e.detail->>'policy' AS policy FROM dictation_batch_items i
              JOIN dictation_batches b ON b.id=i.batch_id
              JOIN dictation_batch_events e ON e.batch_id=i.batch_id AND e.kind=$4
               AND e.detail->>'target'=i.id::text AND e.detail->>'passed'='true'
+              AND e.detail->>'policy' IN ('zipformer_whisper_dictation_v1','zipformer_whisper_dictation_group_v2')
               AND e.detail->>'authorization'=b.authorization_id::text
               AND e.detail#>>'{target_evidence,asset_id}'=i.asset_id::text
               AND e.detail#>>'{target_evidence,sha256}'=i.sha256
@@ -294,30 +353,30 @@ pub(super) async fn reject_publication(
               AND NOT EXISTS (SELECT FROM dictation_batch_events manual
                   WHERE manual.batch_id=i.batch_id AND manual.kind='reviewed' AND manual.id>e.id
                    AND manual.detail @> jsonb_build_array(jsonb_build_object('item_id', i.id)))
-             LIMIT 1
+             ORDER BY i.id,e.id DESC
          )
          UPDATE dictation_batch_items i SET accepted=false,error=$3
-         FROM target WHERE i.id=target.id RETURNING i.id",
+         FROM target WHERE i.id=target.id RETURNING i.id,target.policy",
     )
     .bind(batch)
     .bind(entry)
     .bind(reason)
     .bind(RESULT_EVENT)
-    .fetch_optional(&mut **tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(AppError::internal)?;
-    if let Some(item) = rejected {
+    for (item, policy) in &rejected {
         event(
             tx,
             batch,
             "offline_publication_rejected",
             json!({
-                "policy": POLICY, "entry": entry, "target": item, "reason": reason,
+                "policy": policy, "entry": entry, "target": item, "reason": reason,
             }),
         )
         .await?;
     }
-    Ok(rejected.is_some())
+    Ok(!rejected.is_empty())
 }
 
 async fn stage(
@@ -337,28 +396,7 @@ async fn stage(
     let mut receipts = Vec::with_capacity(manifest.entries.len());
     for (batch_id, entries) in batches {
         let mut tx = pool.begin().await.map_err(AppError::internal)?;
-        // The normal worker and admin review both serialize changes on the batch row.
-        let batch: Option<Batch> = sqlx::query_as(
-            "SELECT b.actor_id,b.authorization_id,b.state,
-                    coalesce(b.lease_until>clock_timestamp(),false) AS leased,
-                    EXISTS (SELECT FROM dictation_batch_events e WHERE e.batch_id=b.id
-                            AND e.kind='bulk_approved' AND e.detail->>'grant'=b.authorization_id::text) AS bulk_approved
-             FROM dictation_batches b WHERE b.id=$1 FOR UPDATE",
-        )
-        .bind(batch_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(AppError::internal)?;
-        let usable = match batch {
-            Some(b) if b.state == DictationBatchState::Review && !b.leased && b.bulk_approved => {
-                match authorize_work(&mut tx, batch_id, b.actor_id, b.state).await {
-                    Ok(_) => b.authorization_id,
-                    Err(error) if error.status_code().is_server_error() => return Err(error),
-                    Err(_) => None,
-                }
-            }
-            _ => None,
-        };
+        let usable = lock_authorized_batch(&mut tx, batch_id, false).await?;
         for entry in entries {
             let outcome = if usable == Some(entry.authorization_id) {
                 decide(&mut tx, entry, manifest, manifest_sha, apply).await?
@@ -395,11 +433,30 @@ pub async fn run_offline_review(
         .dictation_bulk_approval
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("offline review requires a configured test batch scope"))?;
-    let manifest = decode_manifest(input, expected_sha)?;
+    #[derive(Deserialize)]
+    struct Header {
+        policy: String,
+    }
+    require_manifest_digest(input, expected_sha)?;
+    let header: Header = serde_json::from_slice(input)
+        .map_err(|_| anyhow::anyhow!("invalid offline review evidence header"))?;
     let pool = crate::platform::connect_db(&config.database_url).await?;
-    let receipts = stage(&pool, scope, &manifest, expected_sha, apply)
-        .await
-        .map_err(anyhow::Error::new)?;
+    let receipts = if header.policy == grouped::GROUPED_POLICY {
+        grouped::stage_grouped(
+            &pool,
+            scope,
+            config.dictation_auto_review_batch,
+            input,
+            expected_sha,
+            apply,
+        )
+        .await?
+    } else {
+        let manifest = decode_manifest(input)?;
+        stage(&pool, scope, &manifest, expected_sha, apply)
+            .await
+            .map_err(anyhow::Error::new)?
+    };
     Ok(json!({"apply":apply,"manifest_sha256":expected_sha,"items":receipts}))
 }
 
@@ -554,8 +611,7 @@ mod tests {
         }
     }
 
-    #[sqlx::test]
-    async fn dictation_offline_review_records_terminal_decisions_once(pool: PgPool) {
+    async fn review_batch(pool: &PgPool, bulk: bool) -> (Uuid, Uuid, Uuid) {
         let actor = Uuid::now_v7();
         let batch = Uuid::now_v7();
         sqlx::query(
@@ -563,7 +619,7 @@ mod tests {
                      VALUES($1,'1000000','Offline test','fixture','super_admin',false)",
         )
         .bind(actor)
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
         sqlx::query(
@@ -572,7 +628,7 @@ mod tests {
         )
         .bind(batch)
         .bind(actor)
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
         let mut setup = pool.begin().await.unwrap();
@@ -580,15 +636,24 @@ mod tests {
         let auth = control::grant(&mut setup, batch, actor, versions, "batch-manifest", 200)
             .await
             .unwrap();
-        event(
-            &mut setup,
-            batch,
-            "bulk_approved",
-            json!({"grant":auth,"manifest_hash":"cohort-manifest"}),
-        )
-        .await
-        .unwrap();
+        if bulk {
+            event(
+                &mut setup,
+                batch,
+                "bulk_approved",
+                json!({"grant":auth,"manifest_hash":"cohort-manifest"}),
+            )
+            .await
+            .unwrap();
+        }
         setup.commit().await.unwrap();
+
+        (actor, batch, auth)
+    }
+
+    #[sqlx::test]
+    async fn dictation_offline_review_records_terminal_decisions_once(pool: PgPool) {
+        let (actor, batch, auth) = review_batch(&pool, true).await;
 
         let manifest = Manifest {
             policy: POLICY.into(),
@@ -656,5 +721,114 @@ mod tests {
             read_states().await,
             vec![Some(false), Some(true), Some(false), Some(true)]
         );
+    }
+
+    #[sqlx::test]
+    async fn dictation_offline_group_handles_pilot_single_track_and_atomic_word(pool: PgPool) {
+        let (actor, batch, auth) = review_batch(&pool, false).await;
+        let two = word(&pool, batch, auth, actor, 1, false).await;
+        let bad = word(&pool, batch, auth, actor, 3, true).await;
+        let single = word(&pool, batch, auth, actor, 5, false).await;
+        for id in [two.peer.id, bad.peer.id] {
+            sqlx::query("UPDATE dictation_batch_items SET accepted=NULL WHERE id=$1")
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        sqlx::query("DELETE FROM dictation_batch_items WHERE id=$1")
+            .bind(single.peer.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let as_group = |word: &Entry, peer: bool| {
+            let mut tracks = vec![json!({"decide":true,"recording":word.target})];
+            if peer {
+                tracks.push(json!({"decide":true,"recording":word.peer}));
+            }
+            json!({"batch_id":batch,"authorization_id":auth,"entry_id":word.entry_id,"tracks":tracks})
+        };
+        let raw = serde_json::to_vec(&json!({
+            "policy":grouped::GROUPED_POLICY,
+            "zipformer_model_sha256":"a".repeat(64),
+            "whisper_model_sha256":"b".repeat(64),
+            "entries":[as_group(&two,true),as_group(&bad,true),as_group(&single,false)]
+        }))
+        .unwrap();
+        let stamp = digest(&raw);
+        let other_scope =
+            DictationBulkScope::new(vec![Uuid::now_v7(), Uuid::now_v7()], 100).unwrap();
+        assert!(
+            grouped::stage_grouped(&pool, &other_scope, None, &raw, &stamp, true)
+                .await
+                .is_err()
+        );
+        let dry = grouped::stage_grouped(&pool, &other_scope, Some(batch), &raw, &stamp, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            dry.iter().map(|r| r.outcome).collect::<Vec<_>>(),
+            [
+                "would_queue",
+                "would_queue",
+                "transcripts_disagree",
+                "other_transcripts_disagree",
+                "would_queue"
+            ]
+        );
+        let read_states =
+            || async {
+                sqlx::query_scalar::<_, Option<bool>>(
+                "SELECT accepted FROM dictation_batch_items WHERE batch_id=$1 ORDER BY position",
+            ).bind(batch).fetch_all(&pool).await.unwrap()
+            };
+        assert_eq!(read_states().await, vec![None; 5]);
+        let applied = grouped::stage_grouped(&pool, &other_scope, Some(batch), &raw, &stamp, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            applied
+                .iter()
+                .filter(|r| r.outcome == "queued_for_publication")
+                .count(),
+            3
+        );
+        assert_eq!(
+            read_states().await,
+            vec![Some(true), Some(true), Some(false), Some(false), Some(true)]
+        );
+        let retry = grouped::stage_grouped(&pool, &other_scope, Some(batch), &raw, &stamp, true)
+            .await
+            .unwrap();
+        assert!(retry.iter().all(|r| r.outcome == "already_recorded"));
+
+        let mut tx = pool.begin().await.unwrap();
+        assert!(
+            reject_publication(&mut tx, batch, two.entry_id, "发布冲突")
+                .await
+                .unwrap()
+        );
+        tx.commit().await.unwrap();
+        assert_eq!(
+            read_states().await,
+            vec![
+                Some(false),
+                Some(false),
+                Some(false),
+                Some(false),
+                Some(true)
+            ]
+        );
+        let counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT count(*) FILTER (WHERE kind='offline_review_result'),
+                     count(*) FILTER (WHERE kind='offline_publication_rejected'),
+                     count(*) FILTER (WHERE kind IN ('reviewed','reserved'))
+              FROM dictation_batch_events WHERE batch_id=$1",
+        )
+        .bind(batch)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(counts, (5, 2, 0));
     }
 }
