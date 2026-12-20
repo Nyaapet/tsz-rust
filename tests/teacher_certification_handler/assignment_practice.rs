@@ -310,3 +310,66 @@ async fn lost_pending_remedy_does_not_block_another_goal(pool: PgPool) {
         first["question"]["definition"]
     );
 }
+
+#[sqlx::test]
+async fn skill_custom_class_uses_platform_meanings(pool: PgPool) {
+    let (owner, learner, class, list) = class_task_fixture(pool.clone()).await;
+    let state = AppState::for_test(pool.clone());
+    let teacher = state.token_manager.generate(owner, "student").unwrap();
+    let student = state.token_manager.generate(learner, "student").unwrap();
+    for (i, (word, zh)) in [("moon", "月亮"), ("torch", "火把"), ("chair", "椅子")]
+        .iter()
+        .enumerate()
+    {
+        let id = crate::wordlists_support::next::published_entry(&pool, word, &[zh]).await;
+        sqlx::query(
+            "INSERT INTO wordlist_items(wordlist_id,item_id,entry_id,position) VALUES($1,$2,$2,$3)",
+        )
+        .bind(list)
+        .bind(id)
+        .bind(1 + i as i32)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let mut draft = json!({"mode":"confirm","target_type":"classes","member_ids":[],"class_ids":[class],"name":"数字辨认","kind":"longterm","question_type":"configured","question_types":["single_choice"],"wordlist_ids":[list],"start_date":null,"end_date":null,"daily_count":null});
+    let preview = request(
+        &state,
+        &teacher,
+        "/api/v1/teacher/tasks/preview",
+        Some(draft.clone()),
+        200,
+    )
+    .await;
+    assert_eq!(preview["max_questions"], 1, "{preview}");
+    draft.as_object_mut().unwrap().remove("mode");
+    draft["fingerprint"] = preview["fingerprint"].clone();
+    draft["idempotency_key"] = json!(Uuid::now_v7());
+    draft["confirm_partial"] = json!(false);
+    draft["confirmed_private_class_ids"] = json!([]);
+    let task = request(&state, &teacher, "/api/v1/teacher/tasks", Some(draft), 201).await;
+    let task: Uuid = serde_json::from_value(task["id"].clone()).unwrap();
+    let work: Uuid = sqlx::query_scalar("SELECT id FROM class_works WHERE task_id=$1")
+        .bind(task)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let prefix = format!("/api/v1/me/class-tasks/{work}");
+    let turn = request(&state, &student, &format!("{prefix}/next"), None, 200).await;
+    let q = &turn["question"];
+    let choice = &q["meaning_choice"];
+    assert_eq!(choice["spelling"], "one", "{turn}");
+    let opts = choice["options"].as_array().unwrap();
+    assert_eq!(opts.len(), 4);
+    let correct = opts.iter().find(|o| o["definition"] == "一").unwrap();
+    let answer = json!({"question_id":q["id"],"answer":correct["option_id"],"idempotency_key":Uuid::now_v7()});
+    let saved = request(
+        &state,
+        &student,
+        &format!("{prefix}/answers"),
+        Some(answer),
+        200,
+    )
+    .await;
+    assert_eq!(saved["correct"], true, "{saved}");
+}

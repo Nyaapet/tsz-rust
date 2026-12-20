@@ -27,6 +27,10 @@ pub struct AnswerSnapshot {
     pub(crate) post_answer_form: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) custom_options: Vec<super::skills::custom::OptionSnapshot>,
+    // None keeps legacy cycles on their original rotation policy.
+    // Some([]) freezes a single valid set with no alternative distractors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) custom_variants: Option<Vec<Vec<super::skills::custom::OptionSnapshot>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) full_structure: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -385,6 +389,7 @@ pub(super) fn build_with_policy(
                     translation: None,
                     translation_variants: vec![],
                     custom_options: vec![],
+                    custom_variants: None,
                     post_answer_form: false,
                     full_structure: None,
                     dictation: None,
@@ -523,6 +528,7 @@ pub fn custom_candidate(
             translation: None,
             translation_variants: vec![],
             custom_options: vec![],
+            custom_variants: None,
             post_answer_form: false,
             full_structure: None,
             dictation: None,
@@ -652,6 +658,7 @@ mod tests {
             translation: None,
             translation_variants: vec![],
             custom_options: vec![],
+            custom_variants: None,
             post_answer_form: false,
             full_structure: None,
             dictation: None,
@@ -680,6 +687,7 @@ mod tests {
                 translation: None,
                 translation_variants: vec![],
                 custom_options: vec![],
+                custom_variants: None,
                 post_answer_form: false,
                 full_structure: None,
                 dictation: None,
