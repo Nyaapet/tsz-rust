@@ -1,4 +1,5 @@
 use super::{model::*, service, suggestions};
+use crate::wordlists::dto::WordlistItemsQuery;
 use crate::wordlists::library::{
     self,
     dto::{LibrarySelection, LibrarySelectionInput},
@@ -251,15 +252,22 @@ pub async fn study(
 }
 
 #[utoipa::path(get,path="/api/v1/teacher/classes/{id}/wordlists",tag="teacher-classes",
- params(("id"=Uuid,Path)),
+ params(("id"=Uuid,Path),("X-TSZ-Class-Reader"=Option<String>,Header,description="v1 includes interaction eligibility")),
  responses((status=200,body=ClassSources),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
 pub async fn sources(
+    headers: HeaderMap,
     State(state): State<AppState>,
     auth: AuthUser,
     ApiPath(id): ApiPath<Uuid>,
 ) -> Result<Json<ClassSources>, AppError> {
     Ok(Json(
-        super::sources::sources(&state, auth.subject, id).await?,
+        super::sources::sources(
+            &state,
+            auth.subject,
+            id,
+            headers.get("x-tsz-class-reader").is_some_and(|v| v == "v1"),
+        )
+        .await?,
     ))
 }
 
@@ -632,4 +640,38 @@ pub async fn end_task(
     Ok(Json(
         super::reports::end(&state, auth.subject, id, input, assignment_v2(&headers)).await?,
     ))
+}
+
+#[utoipa::path(get,path="/api/v1/teacher/classes/{id}/wordlists/{wordlist_id}/items",tag="teacher-classes",
+ params(("id"=Uuid,Path),("wordlist_id"=Uuid,Path),WordlistItemsQuery),
+ responses((status=200,body=crate::wordlists::dto::WordlistItems),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
+pub async fn source_items(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiPath((id, list)): ApiPath<(Uuid, Uuid)>,
+    ApiQuery(query): ApiQuery<WordlistItemsQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    let mut tx = super::common::teacher(&state, auth.subject).await?;
+    super::common::owned(&mut tx, auth.subject, id, false).await?;
+    let page = super::reading::items(&mut tx, id, list, query).await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(page)))
+}
+
+#[utoipa::path(get,path="/api/v1/me/classes/{class_id}/wordlists/{wordlist_id}/items",tag="teacher-classes",
+ params(("class_id"=Uuid,Path),("wordlist_id"=Uuid,Path),WordlistItemsQuery),
+ responses((status=200,body=crate::wordlists::dto::WordlistItems),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
+pub async fn student_source_items(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiPath((id, list)): ApiPath<(Uuid, Uuid)>,
+    ApiQuery(query): ApiQuery<WordlistItemsQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    let (mut tx, class) = super::student::active(&state, &auth, id).await?;
+    super::student::sources(&mut tx, &class, Some(list), "")
+        .await?
+        .pop()
+        .filter(|s| s.available)
+        .ok_or_else(super::common::missing)?;
+    let page = super::reading::items(&mut tx, id, list, query).await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(page)))
 }

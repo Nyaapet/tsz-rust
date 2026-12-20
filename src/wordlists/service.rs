@@ -744,6 +744,13 @@ pub async fn read_entries_view(
         None
     };
     let rows:Vec<(Uuid,Uuid,serde_json::Value,bool)>=sqlx::query_as("SELECT p.entry_id,p.publication_id,p.snapshot,p.is_next FROM private_practice.current_publications p WHERE p.entry_id=ANY($1)").bind(entry_ids).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
+    project_publications(rows, form_labels.as_ref())
+}
+
+pub(crate) fn project_publications(
+    rows: Vec<(Uuid, Uuid, serde_json::Value, bool)>,
+    form_labels: Option<&projection::ReadingLabels>,
+) -> Result<std::collections::HashMap<Uuid, WordlistEntry>, AppError> {
     rows.into_iter()
         .map(|(id, p, s, is_next)| {
             let entry = if is_next {
@@ -756,10 +763,10 @@ pub async fn read_entries_view(
                     doc.kind,
                     &doc.forms,
                     &doc.meanings,
-                    form_labels.as_ref(),
+                    form_labels,
                 )
             } else {
-                projection::project(id, p, s, form_labels.as_ref())?
+                projection::project(id, p, s, form_labels)?
             };
             Ok((id, entry))
         })
@@ -789,6 +796,19 @@ pub async fn unavailable_reasons(
         .collect())
 }
 
+// Both the live and classroom queries alias items as i and publications as p.
+pub(crate) fn item_order(sort: WordlistSort) -> &'static str {
+    match sort {
+        WordlistSort::Author => "i.position",
+        WordlistSort::LabelAsc => {
+            "lower(COALESCE(i.custom_word->>'word',p.snapshot#>>'{presentation,label}')) COLLATE \"C\" ASC NULLS LAST,i.position"
+        }
+        WordlistSort::LabelDesc => {
+            "lower(COALESCE(i.custom_word->>'word',p.snapshot#>>'{presentation,label}')) COLLATE \"C\" DESC NULLS LAST,i.position"
+        }
+    }
+}
+
 pub async fn item_rows(
     tx: &mut Tx<'_>,
     id: Uuid,
@@ -810,15 +830,7 @@ pub async fn item_rows(
     .fetch_one(&mut **tx)
     .await
     .map_err(AppError::internal)?;
-    let order = match query.sort {
-        WordlistSort::Author => "i.position",
-        WordlistSort::LabelAsc => {
-            "lower(COALESCE(i.custom_word->>'word',p.snapshot#>>'{presentation,label}')) COLLATE \"C\" ASC NULLS LAST,i.position"
-        }
-        WordlistSort::LabelDesc => {
-            "lower(COALESCE(i.custom_word->>'word',p.snapshot#>>'{presentation,label}')) COLLATE \"C\" DESC NULLS LAST,i.position"
-        }
-    };
+    let order = item_order(query.sort);
     let rows=sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT i.item_id,i.entry_id,i.custom_word,i.position,i.author_note,i.private_note,i.note_revision FROM {from} WHERE {filter} ORDER BY {order} LIMIT $3 OFFSET $4"))).bind(id).bind(q).bind(i64::from(size)).bind(i64::from(page-1)*i64::from(size)).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
     Ok((rows, page_meta(page, size, total)))
 }

@@ -83,7 +83,7 @@ pub(super) async fn student_class(
         .ok_or_else(missing)
 }
 
-async fn active<'a>(
+pub(super) async fn active<'a>(
     state: &'a AppState,
     auth: &AuthUser,
     id: Uuid,
@@ -233,7 +233,7 @@ pub(super) async fn student_class_task(
         .ok_or_else(missing)
 }
 
-async fn sources(
+pub(super) async fn sources(
     tx: &mut Tx<'_>,
     class: &StudentClass,
     list: Option<Uuid>,

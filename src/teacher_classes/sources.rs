@@ -25,6 +25,8 @@ pub(super) struct Grant {
     pub item_count: i64,
     pub platform_entry_ids: Vec<Uuid>,
     pub custom_count: i64,
+    #[serde(skip)]
+    pub reading_items: Option<serde_json::Value>,
     pub content_hash: Vec<u8>,
 }
 #[derive(Serialize, Deserialize, Clone)]
@@ -93,13 +95,18 @@ pub(super) struct Scope {
     pub digest: String,
 }
 
-pub(super) async fn sources(state: &AppState, owner: Uuid, id: Uuid) -> Result<ClassSources> {
+pub(super) async fn sources(
+    state: &AppState,
+    owner: Uuid,
+    id: Uuid,
+    interactions: bool,
+) -> Result<ClassSources> {
     let mut tx = teacher(state, owner).await?;
     owned(&mut tx, owner, id, false).await?;
     let revision = revision(&mut tx, id).await?;
     Ok(ClassSources {
         revision,
-        items: read(&mut tx, id).await?,
+        items: read_sources(&mut tx, id, interactions).await?,
     })
 }
 pub(super) async fn revision(tx: &mut Tx<'_>, id: Uuid) -> Result<i64> {
@@ -113,18 +120,26 @@ pub(super) async fn revision(tx: &mut Tx<'_>, id: Uuid) -> Result<i64> {
     )
 }
 pub(super) async fn read(tx: &mut Tx<'_>, task: Uuid) -> Result<Vec<ClassSource>> {
+    read_sources(tx, task, false).await
+}
+
+// Older clients reject unknown fields, including inside nested task reports.
+async fn read_sources(tx: &mut Tx<'_>, task: Uuid, interactions: bool) -> Result<Vec<ClassSource>> {
     sqlx::query_as("SELECT s.wordlist_id id,
+        CASE WHEN NOT $2 OR NOT s.available OR s.public_generation IS NULL THEN NULL
+             WHEN w.owner_user_id=t.teacher_id THEN 'own'
+             WHEN w.owner_admin_id IS NOT NULL THEN 'platform' ELSE 'public' END interaction,
         CASE WHEN s.available OR w.owner_user_id=t.teacher_id THEN w.name ELSE '—' END AS name,
         CASE WHEN s.available THEN COALESCE(u.display_name,a.display_name,'') ELSE '' END AS author_name,
         s.public_generation IS NULL AS is_private, s.available,
-        s.available AND COALESCE(s.content_hash<>ident.hash,false) AS changed,
+        s.available AND ((t.kind='fixed' AND frozen.reading_items IS NULL) OR COALESCE(s.content_hash<>ident.hash,false)) AS changed,
         s.item_count,s.custom_count, counts.min_questions,counts.max_questions,
         (SELECT count(*) FROM wordlist_interactions i WHERE i.wordlist_id=w.id AND i.kind='like' AND s.available AND w.state='published') like_count,
         (SELECT count(*) FROM wordlist_interactions i WHERE i.wordlist_id=w.id AND i.kind='favorite' AND s.available AND w.state='published') favorite_count,
         (SELECT COALESCE(sum(tip.amount),0)::text FROM wordlist_tips tip WHERE tip.wordlist_id=w.id AND s.available AND w.state='published') tip_amount,
         (SELECT count(*) FROM class_sources other JOIN class_targets trg ON trg.task_id=other.task_id WHERE trg.class_id=$1
             AND other.wordlist_id=s.wordlist_id AND other.task_id<>$1) other_task_count
-        FROM class_source_access s JOIN class_tasks t ON t.id=s.task_id LEFT JOIN wordlists w ON w.id=s.wordlist_id
+        FROM class_source_access s JOIN class_sources frozen USING(task_id,wordlist_id) JOIN class_tasks t ON t.id=s.task_id LEFT JOIN wordlists w ON w.id=s.wordlist_id
         LEFT JOIN users u ON u.id=w.owner_user_id LEFT JOIN admins a ON a.id=w.owner_admin_id
         LEFT JOIN LATERAL (SELECT sha256(convert_to(COALESCE(jsonb_agg(jsonb_build_array(item_id,learning_membership_id,custom_word,cp.publication_id,cp.wordlist_archive_generation,cp.teaching_eligible) ORDER BY position)::text,''),'UTF8')) hash
            FROM wordlist_items i LEFT JOIN learning_source.current_publications cp ON cp.entry_id=i.entry_id WHERE s.available AND i.wordlist_id=w.id) ident ON true
@@ -134,7 +149,7 @@ pub(super) async fn read(tx: &mut Tx<'_>, task: Uuid) -> Result<Vec<ClassSource>
                        WHERE cw.task_id=g.task_id AND cw.profile=g.profile AND m.status='approved')
             GROUP BY g.profile) by_profile) counts ON true
         WHERE s.task_id=$1 ORDER BY s.position")
-        .bind(task).fetch_all(&mut **tx).await.map_err(AppError::internal)
+        .bind(task).bind(interactions).fetch_all(&mut **tx).await.map_err(AppError::internal)
 }
 
 // Both queries use w for the wordlist and $2 for the teacher.
@@ -165,7 +180,8 @@ pub(super) async fn grant(tx: &mut Tx<'_>, owner: Uuid, id: Uuid) -> Result<Gran
     let grant: Grant = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT w.id AS wordlist_id,w.revision,w.classroom_generation grant_generation,
         CASE WHEN w.state='published' THEN w.learning_public_generation END AS public_generation,
         items.* FROM wordlists w CROSS JOIN LATERAL (
-          SELECT count(*) AS item_count,count(custom_word) AS custom_count,COALESCE(array_agg(i.entry_id ORDER BY position) FILTER (WHERE i.entry_id IS NOT NULL),ARRAY[]::uuid[]) platform_entry_ids,
+          SELECT jsonb_agg(jsonb_build_object('item_id',i.item_id,'position',i.position,'custom_word',i.custom_word,
+            'entry_id',i.entry_id,'publication_id',cp.publication_id,'generation',cp.wordlist_archive_generation) ORDER BY i.position) reading_items, count(*) AS item_count,count(custom_word) AS custom_count,COALESCE(array_agg(i.entry_id ORDER BY position) FILTER (WHERE i.entry_id IS NOT NULL),ARRAY[]::uuid[]) platform_entry_ids,
           sha256(convert_to(COALESCE(jsonb_agg(jsonb_build_array(item_id,learning_membership_id,custom_word,cp.publication_id,cp.wordlist_archive_generation,cp.teaching_eligible) ORDER BY position)::text,''),'UTF8')) content_hash
           FROM wordlist_items i LEFT JOIN learning_source.current_publications cp ON cp.entry_id=i.entry_id WHERE i.wordlist_id=w.id) items
         WHERE w.id=$1 AND {SHAREABLE}")))
@@ -463,9 +479,9 @@ pub(super) async fn store(tx: &mut Tx<'_>, task: Uuid, scope: &Scope) -> Result<
         .await
         .map_err(AppError::internal)?;
     for (position, g) in scope.grants.iter().enumerate() {
-        sqlx::query("INSERT INTO class_sources(task_id,wordlist_id,position,revision,public_generation,content_hash,item_count,custom_count,grant_generation,platform_entry_ids)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)").bind(task).bind(g.wordlist_id).bind(position as i32).bind(g.revision)
-           .bind(g.public_generation).bind(&g.content_hash).bind(g.item_count).bind(g.custom_count).bind(g.grant_generation).bind(&g.platform_entry_ids)
+        sqlx::query("INSERT INTO class_sources(task_id,wordlist_id,position,revision,public_generation,content_hash,item_count,custom_count,grant_generation,platform_entry_ids,reading_items)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,CASE WHEN EXISTS (SELECT FROM class_tasks WHERE id=$1 AND kind='fixed') THEN $11::jsonb END)").bind(task).bind(g.wordlist_id).bind(position as i32).bind(g.revision)
+           .bind(g.public_generation).bind(&g.content_hash).bind(g.item_count).bind(g.custom_count).bind(g.grant_generation).bind(&g.platform_entry_ids).bind(&g.reading_items)
            .execute(&mut **tx).await.map_err(AppError::internal)?;
     }
     sqlx::query("DELETE FROM class_goals WHERE task_id=$1")
