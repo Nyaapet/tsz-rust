@@ -280,7 +280,7 @@ async fn write_items(
         let eligible: i64 = sqlx::query_scalar("SELECT count(*) FROM learning_source.current_publications WHERE is_next AND teaching_eligible AND entry_id=ANY($1)")
             .bind(&added).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
         if eligible as usize != added.len() {
-            return Err(invalid("新增词条须来自当前可用于学习的已发布词库"));
+            return Err(invalid("请选择新版词库中已发布且可用于学习的词条"));
         }
     }
     sqlx::query("DELETE FROM wordlist_items WHERE wordlist_id=$1 AND NOT(item_id=ANY($2))")
