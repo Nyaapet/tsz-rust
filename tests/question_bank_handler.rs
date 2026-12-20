@@ -5783,3 +5783,61 @@ async fn daily_choice_preview_reuses_only_same_direction_and_current_evidence(po
     assert_eq!(changed["eligible_count"], 0);
     assert_eq!(changed["can_create"], false);
 }
+
+#[sqlx::test]
+async fn concurrent_public_previews_preserve_private_memberships(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let (_, auth) = account_deletion_support::setup_bound(&pool).await;
+    sqlx::query(
+        "INSERT INTO student_profiles(user_id,cefr_level,english_variant) VALUES($1,'A1','BrE')",
+    )
+    .bind(auth.subject)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut second = Fixture {
+        state: f.state.clone(),
+        auth,
+        list: Uuid::nil(),
+        entries: f.entries.clone(),
+    };
+    fixture_list(&mut second, &f.entries[..1]).await;
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE learning_source.next_choice_candidates IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let release = async {
+        tokio::time::timeout(std::time::Duration::from_secs(4),async{
+            while !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM pg_locks WHERE relation='learning_source.next_choice_candidates'::regclass AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))").fetch_one(&mut *gate).await.unwrap() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let waiting:i64=sqlx::query_scalar("SELECT count(*) FROM pg_locks WHERE relation='learning_source.next_choice_candidates'::regclass AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())").fetch_one(&mut *gate).await.unwrap();
+        gate.rollback().await.unwrap();
+        waiting
+    };
+    let (a, b, waiting) = tokio::join!(
+        prepare_direct_choice(&f),
+        prepare_direct_choice(&second),
+        release
+    );
+    assert_eq!(waiting, 1);
+    assert_ne!(a["preview_fingerprint"], b["preview_fingerprint"]);
+    for (learner, input) in [(&f, a), (&second, b)] {
+        let (status, plan) = call_with_capabilities(
+            learner,
+            "POST",
+            "/api/v1/me/learning-plans",
+            input,
+            DIRECT_CHOICE_CAPS,
+        )
+        .await;
+        assert_eq!(status, 200, "{plan}");
+        let id: Uuid = serde_json::from_value(plan["current_cycle"]["id"].clone()).unwrap();
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM learning_cycle_units u JOIN wordlist_items i ON i.wordlist_id=u.source_wordlist_id AND i.learning_membership_id=u.source_membership_id WHERE u.cycle_id=$1 AND i.wordlist_id=$2")
+            .bind(id).bind(learner.list).fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 1);
+    }
+}

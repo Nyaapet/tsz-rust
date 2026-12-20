@@ -36,6 +36,7 @@ struct Entry {
     expires: Instant,
     prepared: Arc<Prepared>,
     bytes: usize,
+    summary_bytes: usize,
     cycles: VecDeque<Uuid>,
 }
 
@@ -43,6 +44,7 @@ struct Entry {
 pub(crate) struct PreviewCache {
     entries: Mutex<VecDeque<Entry>>,
     catalogues: Mutex<HashMap<PublicKey, Arc<crate::question_bank::learning::Draws>>>,
+    batches: Mutex<HashMap<Vec<u8>, Weak<tokio::sync::OnceCell<super::CandidatePool>>>>,
     pending: Mutex<HashMap<Vec<u8>, Weak<tokio::sync::Mutex<()>>>>,
 }
 
@@ -55,6 +57,35 @@ struct PublicKey {
 }
 
 impl PreviewCache {
+    // Overlap only. No learner metadata, grants, custom text, selections or
+    // personal state can enter the shared computation.
+    pub(super) fn batch(
+        &self,
+        stamp: &Stamp,
+        input: &PreviewLearningPlan,
+        access: &SourceAccess,
+    ) -> Result<Arc<tokio::sync::OnceCell<super::CandidatePool>>, AppError> {
+        if !access.custom.is_empty() {
+            return Ok(Arc::default());
+        }
+        let ids: Vec<_> = access.ordered.iter().map(|(_, entry)| entry).collect();
+        let key = crate::platform::hash_json(&(
+            &stamp.catalogue,
+            &stamp.level,
+            &stamp.accent,
+            &input.question_type,
+            ids,
+        ))?;
+        let mut batches = self.batches.lock().expect("public choice preparation");
+        batches.retain(|_, v| v.strong_count() > 0);
+        if let Some(cell) = batches.get(&key).and_then(Weak::upgrade) {
+            return Ok(cell);
+        }
+        let cell = Arc::new(tokio::sync::OnceCell::new());
+        batches.insert(key, Arc::downgrade(&cell));
+        Ok(cell)
+    }
+
     pub(super) async fn draws(
         &self,
         tx: &mut Tx<'_>,
@@ -112,13 +143,20 @@ impl PreviewCache {
         if !preview.can_create {
             return;
         }
-        // Budget serialized weight, including nested option evidence.
-        let Ok(bytes) = serde_json::to_vec(&(preview, &candidates)).map(|v| v.len()) else {
+        // Budget the summary independently. Oversized evidence is recomputed
+        // on creation and never forces a repeated read to search again.
+        let Ok(summary_bytes) = serde_json::to_vec(preview).map(|v| v.len()) else {
             return;
         };
-        if bytes > BUDGET / 2 {
+        if summary_bytes > BUDGET / 2 {
             return;
         }
+        let weight = serde_json::to_vec(&candidates).map(|v| v.len() + summary_bytes);
+        let (bytes, candidates) = match weight {
+            Ok(bytes) if bytes <= BUDGET / 2 => (bytes, candidates),
+            _ => (summary_bytes, Vec::new()),
+        };
+        let mut retired = Vec::new();
         let mut entries = self.entries.lock().expect("choice preview cache");
         entries.retain(|entry| entry.expires > Instant::now());
         let mut cycles = entries
@@ -128,19 +166,40 @@ impl PreviewCache {
             .filter(|e| e.prepared.0.preview_fingerprint == preview.preview_fingerprint)
             .map(|e| e.cycles)
             .unwrap_or_default();
-        if let Some(id) = cycle {
+        if candidates.is_empty() {
+            cycles.clear();
+        } else if let Some(id) = cycle {
             cycles.push_front(id);
             cycles.truncate(100);
         }
-        while entries.len() >= 32 || entries.iter().map(|e| e.bytes).sum::<usize>() + bytes > BUDGET
-        {
-            entries.pop_front();
+        // Evict heavy draws first. A later create can prepare them from
+        // the public index, while the small confirmed preview stays useful.
+        let mut weight = entries.iter().map(|e| e.bytes).sum::<usize>() + bytes;
+        for entry in entries.iter_mut() {
+            if weight <= BUDGET {
+                break;
+            }
+            if let Some(data) = Arc::get_mut(&mut entry.prepared)
+                && !data.1.is_empty()
+            {
+                retired.push(std::mem::take(&mut data.1));
+                weight -= entry.bytes - entry.summary_bytes;
+                entry.bytes = entry.summary_bytes;
+                entry.cycles.clear();
+            }
+        }
+        while entries.len() >= 128 || weight > BUDGET {
+            let Some(old) = entries.pop_front() else {
+                break;
+            };
+            weight -= old.bytes;
         }
         entries.push_back(Entry {
             stamp,
             expires: Instant::now() + Duration::from_secs(60),
             prepared: Arc::new((preview.clone(), candidates)),
             bytes,
+            summary_bytes,
             cycles,
         });
     }
@@ -161,7 +220,10 @@ impl PreviewCache {
             .find(|entry| {
                 &entry.stamp == stamp
                     && entry.expires > Instant::now()
-                    && fingerprint.is_none_or(|value| entry.prepared.0.preview_fingerprint == value)
+                    && fingerprint.is_none_or(|value| {
+                        !entry.prepared.1.is_empty()
+                            && entry.prepared.0.preview_fingerprint == value
+                    })
             })
             .map(|entry| entry.prepared.clone());
         let Some(hit) = hit else {
