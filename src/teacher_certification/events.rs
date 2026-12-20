@@ -29,6 +29,7 @@ type Clients = Mutex<HashMap<Uuid, watch::Sender<()>>>;
 // every sender, so a healthy HTTP connection cannot mask a broken upstream.
 #[derive(Clone)]
 pub(crate) struct Hub {
+    presence: super::presence::Presence,
     clients: Arc<tokio::sync::Mutex<Weak<Clients>>>,
     stop: watch::Sender<bool>,
 }
@@ -36,6 +37,7 @@ pub(crate) struct Hub {
 impl Default for Hub {
     fn default() -> Self {
         Self {
+            presence: Default::default(),
             clients: Default::default(),
             stop: watch::channel(false).0,
         }
@@ -43,6 +45,10 @@ impl Default for Hub {
 }
 
 impl Hub {
+    pub(crate) fn online_ids(&self) -> std::collections::HashSet<Uuid> {
+        self.presence.snapshot()
+    }
+
     pub(crate) fn stop(&self) {
         self.stop.send_replace(true);
     }
@@ -149,9 +155,10 @@ pub(crate) async fn subscribe(
     }
     let expires = tokio::time::Instant::now() + Duration::from_secs(seconds as u64);
     let ready = stream::once(async { Ok::<_, Infallible>(Event::default().data("ready")) });
+    let connection = state.notification_hub.presence.connect(auth.subject);
     let changes = stream::unfold(
-        (sub, state.pool, auth),
-        move |(mut sub, pool, auth)| async move {
+        (sub, state.pool, auth, connection),
+        move |(mut sub, pool, auth, connection)| async move {
             tokio::time::timeout_at(expires, async {
                 sub.rx.changed().await.ok()?;
                 check_account(&pool, &auth, true).await.ok()
@@ -160,7 +167,7 @@ pub(crate) async fn subscribe(
             .ok()??;
             Some((
                 Ok::<_, Infallible>(Event::default().data("changed")),
-                (sub, pool, auth),
+                (sub, pool, auth, connection),
             ))
         },
     );

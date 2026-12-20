@@ -178,6 +178,8 @@ impl DisplayName {
 
 #[derive(Debug)]
 pub(crate) struct UserListFilter {
+    pub is_online: Option<bool>,
+    pub online_ids: Option<Vec<Uuid>>,
     pub role: Option<UserRole>,
     pub query_pattern: Option<String>,
     pub registered_from: Option<DateTime<Utc>>,

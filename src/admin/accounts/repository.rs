@@ -56,7 +56,9 @@ impl AdminAccountsRepository {
               AND ($2::text IS NULL OR u.display_name ILIKE $2 ESCAPE '\')
               AND ($3::timestamptz IS NULL OR u.created_at >= $3)
               AND ($4::timestamptz IS NULL OR u.created_at < $4)
+              AND ($5::boolean IS NULL OR (u.id = ANY($6::uuid[])) = $5)
         "#).bind(role).bind(&filter.query_pattern).bind(filter.registered_from).bind(filter.registered_to)
+        .bind(filter.is_online).bind(filter.online_ids.as_deref())
             .fetch_one(&mut *tx).await.map_err(AdminAccountsRepositoryError::Database)?;
         let records = sqlx::query_as::<_, crate::user::model::UserListRecord>(r#"
             SELECT u.id, NULL::text AS phone, NULL::text AS email, u.display_name, u.avatar_url, u.status,
@@ -69,8 +71,10 @@ impl AdminAccountsRepository {
               AND ($2::text IS NULL OR u.display_name ILIKE $2 ESCAPE '\')
               AND ($3::timestamptz IS NULL OR u.created_at >= $3)
               AND ($4::timestamptz IS NULL OR u.created_at < $4)
-            ORDER BY u.created_at DESC, u.id DESC LIMIT $5 OFFSET $6
+              AND ($5::boolean IS NULL OR (u.id = ANY($6::uuid[])) = $5)
+            ORDER BY u.created_at DESC, u.id DESC LIMIT $7 OFFSET $8
         "#).bind(role).bind(&filter.query_pattern).bind(filter.registered_from).bind(filter.registered_to)
+        .bind(filter.is_online).bind(filter.online_ids.as_deref())
             .bind(filter.limit).bind(filter.offset).fetch_all(&mut *tx).await.map_err(AdminAccountsRepositoryError::Database)?;
         tx.commit()
             .await

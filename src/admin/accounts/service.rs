@@ -315,6 +315,7 @@ impl AdminAccountsService {
         &self,
         query: UserListQuery,
         authorization: &AdminAuthorization,
+        online: std::collections::HashSet<Uuid>,
     ) -> Result<UserListResponse, AdminAccountsServiceError> {
         authorization.require("users.access")?;
         if query.filters.role.is_some() {
@@ -352,6 +353,11 @@ impl AdminAccountsService {
         let query_pattern = normalize_search_pattern(query.filters.q);
 
         let filter = UserListFilter {
+            is_online: query.filters.is_online,
+            online_ids: query
+                .filters
+                .is_online
+                .map(|_| online.iter().copied().collect()),
             role: query.filters.role,
             query_pattern,
             registered_from: query.filters.registered_from,
@@ -372,9 +378,13 @@ impl AdminAccountsService {
 
         let items = records
             .into_iter()
-            .map(|record| user_response_from(record, authorization))
+            .map(|record| AdminAccountUserResponse {
+                is_online: Some(online.contains(&record.id)),
+                ..user_response_from(record, authorization)
+            })
             .collect();
         Ok(AdminUserListResponse {
+            online_count: online.len(),
             items,
             page: page_meta(page, page_size, total),
         })
@@ -460,6 +470,7 @@ fn user_response_from(
     let read_sensitive = authorization.has("users.read_sensitive");
     let read_basic = authorization.has("users.read_basic");
     AdminAccountUserResponse {
+        is_online: None,
         id: record.id,
         phone: record.phone.filter(|_| read_sensitive),
         email: record.email.filter(|_| read_sensitive),

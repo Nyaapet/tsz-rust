@@ -3,6 +3,7 @@ pub(crate) mod events;
 pub mod files;
 pub mod handler;
 pub mod model;
+mod presence;
 mod service;
 
 use crate::state::AppState;
