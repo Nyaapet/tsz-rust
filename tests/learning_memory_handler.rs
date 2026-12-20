@@ -1088,3 +1088,122 @@ async fn content_reset_does_not_reissue_retest_or_spend_its_budget(pool: PgPool)
             .unwrap();
     assert_eq!((epoch, issued), (2, 0));
 }
+
+#[sqlx::test]
+async fn review_start_skips_unchanged_memory_writes(pool: PgPool) {
+    let (state, auth, _) = ready_memory(&pool, false).await;
+    // A prior scan has already validated this publication and level. Issuing a
+    // normal review should only create session data, without a new row version.
+    let before: String = sqlx::query_scalar(
+        "UPDATE learning_memories m SET checked_cefr_level='A1',
+         checked_publication_id=(SELECT publication_id FROM learning_source.current_publications p WHERE p.entry_id=m.entry_id)
+         WHERE user_id=$1 RETURNING xmin::text",
+    ).bind(auth.subject).fetch_one(&pool).await.unwrap();
+    let session = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/me/review-sessions",
+        review_body("due"),
+    )
+    .await;
+    assert_eq!(session.0, 200, "{}", session.1);
+    assert_eq!(session.1["target_count"], 1);
+    let after: String =
+        sqlx::query_scalar("SELECT xmin::text FROM learning_memories WHERE user_id=$1")
+            .bind(auth.subject)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(after, before);
+}
+
+#[sqlx::test]
+async fn pause_and_resume_return_the_same_effective_due_time_as_listing(pool: PgPool) {
+    let (state, auth, _) = ready_memory(&pool, true).await;
+    // A failed retest preserves the original due time but restarts the cooldown.
+    sqlx::query("UPDATE learning_memories SET last_feedback_at=clock_timestamp() WHERE user_id=$1")
+        .bind(auth.subject)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for paused in [true, false] {
+        let page = call(&state, &auth, "GET", "/api/v1/me/memory/items", Value::Null).await;
+        assert_eq!(page.0, 200, "{}", page.1);
+        let item = &page.1["items"][0];
+        let response = call(
+            &state,
+            &auth,
+            "PATCH",
+            &format!("/api/v1/me/memory/items/{}", item["id"].as_str().unwrap()),
+            json!({"paused":paused,"expected_revision":item["revision"]}),
+        )
+        .await;
+        assert_eq!(response.0, 200, "{}", response.1);
+        assert_eq!(response.1["paused"], paused);
+        assert_eq!(response.1["due_at"], item["due_at"]);
+    }
+}
+
+#[sqlx::test]
+async fn review_scan_resets_changed_signature_before_issuing_snapshot(pool: PgPool) {
+    let (state, auth, _) = ready_memory(&pool, true).await;
+    let (epoch, revision, signature): (i64, i64, Vec<u8>) = sqlx::query_as(
+        "SELECT memory_epoch,revision,content_signature FROM learning_memories WHERE user_id=$1",
+    )
+    .bind(auth.subject)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE learning_memories SET content_signature=decode(repeat('00',32),'hex') WHERE user_id=$1")
+        .bind(auth.subject).execute(&pool).await.unwrap();
+    let session = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/me/review-sessions",
+        review_body("due"),
+    )
+    .await;
+    assert_eq!(session.0, 200, "{}", session.1);
+    assert_eq!(session.1["items"][0]["kind"], "due");
+    let reset: bool = sqlx::query_scalar(
+        "SELECT m.memory_epoch=$2 AND m.revision=$3 AND m.content_signature=$4
+            AND m.stage='unverified' AND m.last_feedback_at IS NULL AND m.retest_issued=0
+            AND i.memory_epoch=m.memory_epoch AND i.memory_revision=m.revision
+            AND i.content_signature=m.content_signature
+         FROM learning_memories m JOIN learning_review_items i ON i.memory_id=m.id
+         WHERE m.user_id=$1",
+    )
+    .bind(auth.subject)
+    .bind(epoch + 1)
+    .bind(revision + 1)
+    .bind(signature)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(reset);
+}
+
+#[sqlx::test]
+async fn memory_lists_allow_concurrent_account_reads(pool: PgPool) {
+    let (mut state, auth, _) = setup(&pool).await;
+    state.learning_memory_enabled = true;
+    enroll(&pool, auth.subject).await;
+    let mut reader = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM users WHERE id=$1 FOR SHARE")
+        .bind(auth.subject)
+        .fetch_one(&mut *reader)
+        .await
+        .unwrap();
+    for path in ["/api/v1/me/memory/overview", "/api/v1/me/memory/items"] {
+        let (status, page) = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            call(&state, &auth, "GET", path, Value::Null),
+        )
+        .await
+        .expect("memory read blocked by another reader");
+        assert_eq!(status, 200, "{page}");
+    }
+    reader.rollback().await.unwrap();
+}

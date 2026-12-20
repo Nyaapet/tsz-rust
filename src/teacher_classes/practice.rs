@@ -264,11 +264,11 @@ pub(super) async fn work(
         page_size: query.page_size,
     };
     let (term, limit, offset) = search.params()?;
+    // Commit the fixed-task profile repair before opening the read snapshot.
+    // Even unfiltered counts and pages must see the same set of recipients.
+    tx.commit().await.map_err(AppError::internal)?;
+    let mut tx = super::student::snapshot(state, auth).await?;
     if let Some(history) = query.history {
-        // Commit the fixed-task profile repair before opening the read snapshot.
-        tx.commit().await.map_err(AppError::internal)?;
-        let mut tx = task_list_snapshot(&state.pool).await?;
-        repository::learner(&mut tx, auth).await?;
         let day = today(&mut tx).await?;
         let ids = task_ids_by_history(&mut tx, auth.subject, term, day, history, v2).await?;
         let total = ids.len() as i64;

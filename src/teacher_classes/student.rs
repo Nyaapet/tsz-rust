@@ -11,12 +11,8 @@ use chrono::{DateTime, Utc};
 use std::{cmp::Ordering, collections::HashMap};
 use uuid::Uuid;
 
-async fn snapshot<'a>(state: &'a AppState, auth: &AuthUser) -> Result<Tx<'a>> {
-    let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await
-        .map_err(AppError::internal)?;
+pub(super) async fn snapshot<'a>(state: &'a AppState, auth: &AuthUser) -> Result<Tx<'a>> {
+    let mut tx = task_list_snapshot(&state.pool).await?;
     repository::learner(&mut tx, auth).await?;
     Ok(tx)
 }

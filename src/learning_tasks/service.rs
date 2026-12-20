@@ -795,22 +795,63 @@ pub async fn history(
     id: Uuid,
     query: LearningPageQuery,
 ) -> Result<LearningRunPage, AppError> {
+    let (rows, pagination) = history_rows(pool, auth, id, query).await?;
+    Ok(LearningRunPage {
+        items: rows.into_iter().map(|(run, _)| run).collect(),
+        pagination,
+    })
+}
+
+pub(super) async fn history_rows(
+    pool: &PgPool,
+    auth: &AuthUser,
+    id: Uuid,
+    query: LearningPageQuery,
+) -> Result<(Vec<(LearningRun, Option<Uuid>)>, crate::api::PaginationMeta), AppError> {
     let (p, s) = page(&query)?;
-    let mut tx = begin(pool, auth, &[]).await?;
-    task(&mut tx, auth, id).await?;
+    let lists = task_lists(pool, auth, id).await?;
+    let mut tx = begin_plan_read(pool, auth, &lists).await?;
+    let visible: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM learning_tasks WHERE id=$1 AND user_id=$2
+         AND private_practice.readable(user_id,wordlist_ids) FOR SHARE",
+    )
+    .bind(id)
+    .bind(auth.subject)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(AppError::internal)?;
+    visible.ok_or_else(|| AppError::not_found("任务不存在"))?;
     let total: i64 = sqlx::query_scalar("SELECT count(*) FROM learning_runs WHERE task_id=$1")
         .bind(id)
         .fetch_one(&mut *tx)
         .await
         .map_err(AppError::internal)?;
-    let ids:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM learning_runs WHERE task_id=$1 ORDER BY started_at DESC,id DESC LIMIT $2 OFFSET $3").bind(id).bind(i64::from(s)).bind(i64::from(p-1)*i64::from(s)).fetch_all(&mut *tx).await.map_err(AppError::internal)?;
-    tx.commit().await.map_err(AppError::internal)?;
-    let mut items = vec![];
-    for id in ids {
-        items.push(get_run(pool, auth, id).await?);
+    let rows: Vec<RunRow> = sqlx::query_as(
+        "SELECT * FROM learning_runs WHERE task_id=$1 AND user_id=$2
+         ORDER BY started_at DESC,id DESC LIMIT $3 OFFSET $4 FOR SHARE",
+    )
+    .bind(id)
+    .bind(auth.subject)
+    .bind(i64::from(s))
+    .bind(i64::from(p - 1) * i64::from(s))
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(AppError::internal)?;
+    let mut items = Vec::with_capacity(rows.len());
+    crate::private_practice::authorize(&mut tx, auth.subject, &lists).await?;
+    for row in rows {
+        let qs = questions(&mut tx, row.id).await?;
+        // Only active runs can change state when today's source changes.
+        let view = if row.state == LearningRunState::Active {
+            let access = sources_for_questions(&mut tx, auth, &lists, &row, &qs).await?;
+            run_view(&mut tx, &row, &qs, &access).await?
+        } else {
+            let time = now(&mut tx).await?;
+            summarize_run(&mut tx, &row, &qs, row.state, time).await?
+        };
+        items.push((view, row.cycle_id));
     }
-    Ok(LearningRunPage {
-        items,
-        pagination: page_meta(p, s, total),
-    })
+    learner(&mut tx, auth).await?;
+    tx.commit().await.map_err(AppError::internal)?;
+    Ok((items, page_meta(p, s, total)))
 }

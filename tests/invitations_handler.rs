@@ -605,3 +605,34 @@ async fn failed_invitation_credit_can_retry_and_later_days_never_pay_twice(pool:
     );
     timed.close().await;
 }
+
+#[sqlx::test]
+async fn invitation_history_uses_one_snapshot(pool: PgPool) {
+    let (state, auth) = setup_bound(&pool).await;
+    invite_code(&state, &auth).await;
+    let first = uuid::Uuid::now_v7();
+    let mut tx = pool.begin().await.unwrap();
+    for user in [first, uuid::Uuid::now_v7()] {
+        tsz_rust::invitations::service::record_registration_in(
+            &mut tx,
+            auth.subject,
+            user,
+            true,
+            Some(10),
+        )
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    account_deletion_support::assert_history_snapshot(
+        &state,
+        &auth,
+        "/api/v1/me/invitations/records",
+        "ALTER VIEW invitation_reward_records RENAME TO all_records;
+     CREATE VIEW history_ids AS SELECT invitee_user_id AS id FROM all_records;
+     CREATE VIEW invitation_reward_records AS SELECT r.* FROM all_records r
+        JOIN visible_history h ON h.id=r.invitee_user_id CROSS JOIN pg_advisory_xact_lock(7246321)",
+        first,
+    )
+    .await;
+}

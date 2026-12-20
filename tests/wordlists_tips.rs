@@ -965,3 +965,34 @@ async fn withdraw_serializes_with_tip_and_receipts_remain_owner_scoped(pool: PgP
         StatusCode::UNAUTHORIZED
     );
 }
+
+#[sqlx::test]
+async fn tip_history_uses_one_snapshot(pool: PgPool) {
+    let (state, author) = setup_bound(&pool).await;
+    let (_, payer) = setup_bound(&pool).await;
+    let id = publish_list(&pool, &state, &author, entry(&pool, "history").await).await;
+    fund(&pool, &payer, 2).await;
+    let first = intent("1");
+    for input in [first.clone(), intent("1")] {
+        let (status, body) = call(
+            &state,
+            &payer,
+            "POST",
+            &format!("/api/v1/wordlists/{id}/tips"),
+            input,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    account_deletion_support::assert_history_snapshot(
+        &state,
+        &author,
+        "/api/v1/me/wordlist-tips",
+        "ALTER TABLE wordlist_tips RENAME TO all_tips;
+     CREATE VIEW history_ids AS SELECT event_id AS id FROM all_tips;
+     CREATE VIEW wordlist_tips AS SELECT t.* FROM all_tips t
+        JOIN visible_history h ON h.id=t.event_id CROSS JOIN pg_advisory_xact_lock(7246321)",
+        serde_json::from_value(first["event_id"].clone()).unwrap(),
+    )
+    .await;
+}

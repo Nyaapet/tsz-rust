@@ -280,7 +280,7 @@ async fn write_items(
         let eligible: i64 = sqlx::query_scalar("SELECT count(*) FROM learning_source.current_publications WHERE is_next AND teaching_eligible AND entry_id=ANY($1)")
             .bind(&added).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
         if eligible as usize != added.len() {
-            return Err(invalid("新增词单条目须来自已通过教学审核的新版词库"));
+            return Err(invalid("新增词条须来自当前可用于学习的已发布词库"));
         }
     }
     sqlx::query("DELETE FROM wordlist_items WHERE wordlist_id=$1 AND NOT(item_id=ANY($2))")
@@ -549,10 +549,13 @@ pub async fn list(
     query: WordlistQuery,
 ) -> Result<WordlistPage, AppError> {
     let (page, size, q) = pagination(&query)?;
-    let mut tx = pool.begin().await.map_err(AppError::internal)?;
-    if let Some(auth) = owner {
-        lock_user(&mut tx, auth).await?;
-    }
+    let mut tx = match owner {
+        Some(auth) => auth.read_snapshot(pool).await?,
+        None => pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await
+            .map_err(AppError::internal)?,
+    };
     let filter = format!(
         "w.deleted_at IS NULL AND ($1::uuid IS NOT NULL AND w.owner_user_id=$1 AND private_practice.readable($1,ARRAY[w.id]) OR $1::uuid IS NULL AND w.state='published' AND {VISIBLE_OWNER}) AND strpos(lower(w.name),lower($2))>0"
     );

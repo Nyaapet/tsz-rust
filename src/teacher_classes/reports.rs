@@ -2,10 +2,7 @@
 //! They deliberately do not read the student's personal learning totals.
 mod assignment;
 use super::{common::*, model::*, sources};
-use crate::{
-    error::{AppError, ErrorCode},
-    state::AppState,
-};
+use crate::{error::AppError, state::AppState};
 pub(super) use assignment::end;
 use chrono::{DateTime, NaiveDate, Utc};
 use sqlx::FromRow;
@@ -60,8 +57,7 @@ pub(super) async fn members(
     id: Uuid,
     q: MemberQuery,
 ) -> Result<ClassMembers> {
-    let mut tx = teacher(state, owner).await?;
-    owned(&mut tx, owner, id, false).await?;
+    let mut tx = teacher_list_snapshot(&state.pool, owner, Some(id)).await?;
     let search = ClassSearch {
         q: q.q,
         page: q.page,
@@ -262,6 +258,17 @@ async fn summary_for_day(
         .await
         .map_err(AppError::internal)?
         .ok_or_else(missing)?;
+    project_for_day(tx, task, class, day, closed_at).await
+}
+
+async fn project_for_day(
+    tx: &mut Tx<'_>,
+    task: Task,
+    class: Option<Uuid>,
+    day: NaiveDate,
+    closed_at: Option<DateTime<Utc>>,
+) -> Result<(ClassTask, Vec<ClassMember>)> {
+    let id = task.id;
     let classes=sqlx::query_as::<_,ClassTarget>("SELECT c.id,c.name,count(m.id) member_count FROM class_targets t
         JOIN teacher_classes c ON c.id=t.class_id LEFT JOIN class_recipients r ON r.class_id=c.id AND r.task_id=t.task_id
         LEFT JOIN class_members m ON m.id=r.member_id AND (m.status='approved' OR m.removed_at >= $2)
@@ -446,36 +453,7 @@ pub(super) async fn tasks(
     query: TaskQuery,
     v2: bool,
 ) -> Result<ClassTasks> {
-    let mut tx = if query.history.is_some() {
-        let mut tx = task_list_snapshot(&state.pool).await?;
-        // This request only reads; row locks in a repeatable-read transaction
-        // can fail if a class is edited after our snapshot has started.
-        let (verified, class_owned): (bool, bool) = sqlx::query_as(
-            "SELECT EXISTS(SELECT FROM teacher_profiles WHERE user_id=$1 AND verified),
-                   ($2::uuid IS NULL OR EXISTS(SELECT FROM teacher_classes WHERE id=$2 AND teacher_id=$1))",
-        )
-        .bind(owner)
-        .bind(query.class_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(AppError::internal)?;
-        if !verified {
-            return Err(AppError::forbidden(
-                ErrorCode::Forbidden,
-                "需要通过教师认证",
-            ));
-        }
-        if !class_owned {
-            return Err(missing());
-        }
-        tx
-    } else {
-        let mut tx = teacher(state, owner).await?;
-        if let Some(class) = query.class_id {
-            owned(&mut tx, owner, class, false).await?;
-        }
-        tx
-    };
+    let mut tx = teacher_list_snapshot(&state.pool, owner, query.class_id).await?;
     let search = ClassSearch {
         q: query.q,
         page: query.page,
@@ -500,10 +478,27 @@ pub(super) async fn tasks(
             AND h.scope_id=COALESCE($3,t.id) AND h.revision=t.revision)) ASC NULLS FIRST,t.created_at DESC,t.id DESC")
         .bind(owner).bind(q).bind(query.class_id).bind(day).bind(query.history).bind(v2).fetch_all(&mut *tx).await.map_err(AppError::internal)?;
     let total = ids.len() as i64;
-    let mut items = Vec::new();
-    for id in ids.into_iter().skip(offset as usize).take(limit as usize) {
+    let page = ids.get(offset as usize..).unwrap_or_default();
+    let page = &page[..page.len().min(limit as usize)];
+    if page.is_empty() {
+        return Ok(ClassTasks {
+            items: vec![],
+            total,
+        });
+    }
+    // Fetch only this page in the order established by the visibility query.
+    let tasks: Vec<Task> = sqlx::query_as(
+        "SELECT t.* FROM unnest($1::uuid[]) WITH ORDINALITY AS page(id, pos)
+         JOIN class_tasks t ON t.id=page.id ORDER BY page.pos",
+    )
+    .bind(page)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(AppError::internal)?;
+    let mut items = Vec::with_capacity(tasks.len());
+    for task in tasks {
         items.push(
-            summary_for_day(&mut tx, id, query.class_id, day, None)
+            project_for_day(&mut tx, task, query.class_id, day, None)
                 .await?
                 .0,
         );

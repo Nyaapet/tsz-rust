@@ -726,13 +726,29 @@ async fn source_access(
         Some(run) => deletion_grace(tx, run, ids).await?,
         None => HashMap::new(),
     };
+    // Check all owners after acquiring the list locks. The deadline check
+    // below still runs again after publication locks have been acquired.
+    let owners: Vec<_> = rows.iter().filter_map(|row| row.1).collect();
+    let active_owners: std::collections::HashSet<Uuid> = if projection || owners.is_empty() {
+        Default::default()
+    } else {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT u.id FROM users u WHERE u.id=ANY($1) AND u.status='active'
+             AND NOT EXISTS (SELECT FROM account_deletion_requests d WHERE d.user_id=u.id
+                 AND d.status='pending' AND d.effective_at<=clock_timestamp())",
+        )
+        .bind(&owners)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::internal)?
+        .into_iter()
+        .collect()
+    };
     let mut lists = HashMap::new();
     for (id, owner, state, revision, generation) in rows {
-        let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users u WHERE id=$1 AND status='active' AND NOT EXISTS(SELECT 1 FROM account_deletion_requests d WHERE d.user_id=u.id AND d.status='pending' AND d.effective_at<=clock_timestamp()))").bind(owner).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
+        let active = owner.is_none_or(|id| active_owners.contains(&id));
         let in_grace = grace.contains_key(&id);
-        if in_grace
-            || ((projection || owner.is_none() || active)
-                && (owner == Some(subject) || state == "published"))
+        if in_grace || ((projection || active) && (owner == Some(subject) || state == "published"))
         {
             lists.insert(
                 id,
@@ -1232,6 +1248,17 @@ pub async fn run_view(
     access: &SourceAccess,
 ) -> Result<LearningRun, AppError> {
     let time = now(tx).await?;
+    let state = effective_run_state(row, qs, access, time);
+    summarize_run(tx, row, qs, state, time).await
+}
+
+pub(super) async fn summarize_run(
+    tx: &mut Tx<'_>,
+    row: &RunRow,
+    qs: &[QuestionRow],
+    state: LearningRunState,
+    time: DateTime<Utc>,
+) -> Result<LearningRun, AppError> {
     let (answered_count, correct_count): (i64, i64) = sqlx::query_as(
         "SELECT count(*),count(*) FILTER(WHERE is_correct) FROM learning_answers WHERE run_id=$1",
     )
@@ -1244,7 +1271,6 @@ pub async fn run_view(
         .fetch_optional(&mut **tx)
         .await
         .map_err(AppError::internal)?;
-    let state = effective_run_state(row, qs, access, time);
     let mut translations = super::translation::LearningTranslationSummary::default();
     for q in qs
         .iter()

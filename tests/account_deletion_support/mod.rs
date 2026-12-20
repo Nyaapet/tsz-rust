@@ -154,3 +154,58 @@ pub async fn blocked(pool: &PgPool, pid: i32) {
     .await
     .unwrap();
 }
+
+/// Expose a second fact while the reader's first query is running. The view
+/// takes its statement snapshot before waiting on the writer's advisory lock.
+pub async fn assert_history_snapshot(
+    state: &AppState,
+    auth: &AuthUser,
+    path: &str,
+    view: &'static str,
+    first: Uuid,
+) {
+    let pool = &state.pool;
+    sqlx::raw_sql("CREATE TABLE visible_history(id uuid PRIMARY KEY)")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO visible_history VALUES ($1)")
+        .bind(first)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(view).execute(pool).await.unwrap();
+    let mut writer = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(7246321)")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO visible_history SELECT id FROM history_ids ON CONFLICT DO NOTHING")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let release = async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND locktype='advisory' AND objid=7246321 AND NOT granted)"
+            ).fetch_one(&mut *writer).await.unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        writer.commit().await.unwrap();
+    };
+    let ((), (status, page)) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(release, call(state, auth, "GET", path, Value::Null))
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["pagination"]["total"], 1);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    let (status, next) = call(state, auth, "GET", path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{next}");
+    assert_eq!(next["pagination"]["total"], 2);
+    assert_eq!(next["items"].as_array().unwrap().len(), 2);
+}

@@ -928,20 +928,12 @@ pub async fn history(
     id: Uuid,
     query: LearningPageQuery,
 ) -> Result<LearningPlanRunPage, AppError> {
-    let history = service::history(pool, auth, id, query).await?;
-    let mut items = vec![];
-    for r in history.items {
-        let cycle_id: Option<Uuid> =
-            sqlx::query_scalar("SELECT cycle_id FROM learning_runs WHERE id=$1 AND user_id=$2")
-                .bind(r.id)
-                .bind(auth.subject)
-                .fetch_one(pool)
-                .await
-                .map_err(AppError::internal)?;
-        items.push(LearningPlanRun { run: r, cycle_id });
-    }
+    let (rows, pagination) = service::history_rows(pool, auth, id, query).await?;
     Ok(LearningPlanRunPage {
-        items,
-        pagination: history.pagination,
+        items: rows
+            .into_iter()
+            .map(|(run, cycle_id)| LearningPlanRun { run, cycle_id })
+            .collect(),
+        pagination,
     })
 }

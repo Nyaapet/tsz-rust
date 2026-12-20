@@ -7,7 +7,7 @@ use crate::{
 use sqlx::PgPool;
 type MemoryListRow = (Uuid, Option<String>, String, DateTime<Utc>, bool, bool, i64);
 const CONTENT_VISIBLE: &str = "(m.content_available OR m.checked_publication_id IS DISTINCT FROM src.publication_id OR m.checked_cefr_level IS DISTINCT FROM $6)";
-const READY_AT: &str = "GREATEST(m.due_at,COALESCE(m.last_feedback_at+interval '10 minutes',m.due_at),CASE WHEN m.stage='relearning' AND m.retest_day=((clock_timestamp() AT TIME ZONE 'Asia/Shanghai')-interval '4 hours')::date AND m.retest_issued>=2 THEN ((m.retest_day+1)::timestamp+interval '4 hours') AT TIME ZONE 'Asia/Shanghai' ELSE m.due_at END)";
+pub(super) const READY_AT: &str = "GREATEST(m.due_at,COALESCE(m.last_feedback_at+interval '10 minutes',m.due_at),CASE WHEN m.stage='relearning' AND m.retest_day=((clock_timestamp() AT TIME ZONE 'Asia/Shanghai')-interval '4 hours')::date AND m.retest_issued>=2 THEN ((m.retest_day+1)::timestamp+interval '4 hours') AT TIME ZONE 'Asia/Shanghai' ELSE m.due_at END)";
 
 // A memory is not a grant. Every query checks a registered, still-current source.
 pub(super) const SOURCE: &str = r#"
@@ -54,7 +54,8 @@ pub(super) async fn overview(
     state: &AppState,
     auth: &AuthUser,
 ) -> Result<MemoryOverview, AppError> {
-    let (mut tx, context) = begin(&state.pool, auth).await?;
+    let mut tx = auth.read_snapshot(&state.pool).await?;
+    let context = learner(&mut tx, auth).await?;
     let at = crate::learning_tasks::repository::now(&mut tx).await?;
     let active = state.learning_memory_enabled && enabled(&mut tx, auth.subject).await?;
     let counts:(i64,i64,i64,i64,i64)=sqlx::query_as(sqlx::AssertSqlSafe(format!(r#"
@@ -115,7 +116,8 @@ pub(super) async fn items(
     if !(1..=100).contains(&limit) || !matches!(filter, "all" | "due" | "paused" | "relearning") {
         return Err(invalid("记忆筛选或分页无效"));
     }
-    let (mut tx, context) = begin(&state.pool, auth).await?;
+    let mut tx = auth.read_snapshot(&state.pool).await?;
+    let context = learner(&mut tx, auth).await?;
     let at = crate::learning_tasks::repository::now(&mut tx).await?;
     let rows:Vec<MemoryListRow>=sqlx::query_as(sqlx::AssertSqlSafe(format!(r#"
       SELECT m.id,src.snapshot#>>'{{presentation,label}}',m.stage,
@@ -160,8 +162,18 @@ pub(super) async fn pause(
 ) -> Result<MemoryItem, AppError> {
     require_feature(state)?;
     let (mut tx, context) = begin(&state.pool, auth).await?;
-    let result:Option<(String,DateTime<Utc>,i64)>=sqlx::query_as("UPDATE learning_memories SET paused=$3,revision=revision+1 WHERE id=$1 AND user_id=$2 AND revision=$4 RETURNING stage,due_at,revision")
-        .bind(id).bind(auth.subject).bind(input.paused).bind(input.expected_revision).fetch_optional(&mut *tx).await.map_err(AppError::internal)?;
+    let result: Option<(String, DateTime<Utc>, i64)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "UPDATE learning_memories m SET paused=$3,revision=revision+1
+         WHERE id=$1 AND user_id=$2 AND revision=$4 RETURNING stage,{READY_AT},revision"
+        )))
+        .bind(id)
+        .bind(auth.subject)
+        .bind(input.paused)
+        .bind(input.expected_revision)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(AppError::internal)?;
     let Some((stage, due_at, revision)) = result else {
         return Err(conflict("记忆已变化或不可访问，请刷新"));
     };

@@ -199,6 +199,57 @@ async fn save_start(
         .bind(user).bind(input.idempotency_key).bind(h).bind(session).execute(&mut **tx).await.map_err(AppError::internal)?;
     Ok(())
 }
+// The learner lock protects the entire scan. Each memory appears at most once
+// across the disjoint due and retest selections, including unissuable content.
+#[derive(Default)]
+struct ContentScan {
+    ids: Vec<Uuid>,
+    publications: Vec<Uuid>,
+    available: Vec<bool>,
+    resets: Vec<Option<Vec<u8>>>,
+}
+
+impl ContentScan {
+    fn add(&mut self, m: &queries::Selected, available: bool, reset: Option<Vec<u8>>) {
+        self.ids.push(m.id);
+        self.publications.push(m.publication_id);
+        self.available.push(available);
+        self.resets.push(reset);
+    }
+
+    async fn save(self, tx: &mut Tx<'_>, level: &str, at: DateTime<Utc>) -> Result<(), AppError> {
+        if self.ids.is_empty() {
+            return Ok(());
+        }
+        sqlx::query(
+            "UPDATE learning_memories m SET
+                content_available=s.available, checked_publication_id=s.publication_id, checked_cefr_level=$5,
+                content_signature=COALESCE(s.new_signature,m.content_signature),
+                memory_epoch=m.memory_epoch+(s.new_signature IS NOT NULL)::int,
+                revision=m.revision+(s.new_signature IS NOT NULL)::int,
+                stage=CASE WHEN s.new_signature IS NULL THEN m.stage ELSE 'unverified' END,
+                interval_step=CASE WHEN s.new_signature IS NULL THEN m.interval_step ELSE 0 END,
+                due_at=CASE WHEN s.new_signature IS NULL THEN m.due_at ELSE $6 END,
+                last_feedback_at=CASE WHEN s.new_signature IS NULL THEN m.last_feedback_at END
+             FROM unnest($1::uuid[], $2::uuid[], $3::bool[], $4::bytea[])
+                AS s(id,publication_id,available,new_signature)
+             WHERE m.id=s.id AND (s.new_signature IS NOT NULL OR
+                (m.content_available,m.checked_publication_id,m.checked_cefr_level)
+                IS DISTINCT FROM (s.available,s.publication_id,$5))",
+        )
+        .bind(self.ids)
+        .bind(self.publications)
+        .bind(self.available)
+        .bind(self.resets)
+        .bind(level)
+        .bind(at)
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+        Ok(())
+    }
+}
+
 pub(super) async fn start(
     state: &AppState,
     auth: &AuthUser,
@@ -254,17 +305,15 @@ pub(super) async fn start(
     let visible =
         crate::learning_tasks::repository::sources_for_entries(&mut tx, auth, &lists, &entries)
             .await?;
+    let mut scan = ContentScan::default();
     let mut prepared = Vec::new();
     for mut m in selected {
         if !visible.available(&m.question()) {
             continue;
         }
         m.publication_id = visible.entries[&m.entry_id].publication_id;
-        let candidate = m.candidate(&context, &visible)?;
-        sqlx::query("UPDATE learning_memories SET content_available=$2,checked_publication_id=$3,checked_cefr_level=$4 WHERE id=$1")
-            .bind(m.id).bind(candidate.is_some()).bind(m.publication_id).bind(&context.cefr_level)
-            .execute(&mut *tx).await.map_err(AppError::internal)?;
-        let Some(c) = candidate else {
+        let Some(c) = m.candidate(&context, &visible)? else {
+            scan.add(&m, false, None);
             continue;
         };
         let sig = signature(
@@ -280,11 +329,11 @@ pub(super) async fn start(
         let revision = m.revision + i64::from(changed);
         if changed {
             m.stage = Stage::Unverified;
-            sqlx::query("UPDATE learning_memories SET memory_epoch=$2,content_signature=$3,stage='unverified',interval_step=0,due_at=$4,last_feedback_at=NULL,revision=$5,content_available=true WHERE id=$1")
-                .bind(m.id).bind(epoch).bind(&sig).bind(at).bind(revision).execute(&mut *tx).await.map_err(AppError::internal)?;
         }
+        scan.add(&m, true, changed.then(|| sig.clone()));
         prepared.push((m, c, sig, epoch, revision));
     }
+    scan.save(&mut tx, &context.cefr_level, at).await?;
     // Interleave at most half a normal batch with relearning, then fill unused slots.
     let mut order: Vec<usize> = Vec::new();
     if input.mode == ReviewMode::Due {
@@ -426,7 +475,10 @@ async fn receipt(
     .fetch_one(pool)
     .await
     .map_err(AppError::internal)?;
-    let due:DateTime<Utc>=sqlx::query_scalar("SELECT GREATEST(m.due_at,COALESCE(m.last_feedback_at+interval '10 minutes',m.due_at),CASE WHEN m.stage='relearning' AND m.retest_day=((clock_timestamp() AT TIME ZONE 'Asia/Shanghai')-interval '4 hours')::date AND m.retest_issued>=2 THEN ((m.retest_day+1)::timestamp+interval '4 hours') AT TIME ZONE 'Asia/Shanghai' ELSE m.due_at END) FROM learning_memories m JOIN learning_review_items i ON i.memory_id=m.id WHERE i.id=$1").bind(a.item_id).fetch_one(pool).await.map_err(AppError::internal)?;
+    let due: DateTime<Utc> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT {} FROM learning_memories m JOIN learning_review_items i ON i.memory_id=m.id WHERE i.id=$1",
+        queries::READY_AT
+    ))).bind(a.item_id).fetch_one(pool).await.map_err(AppError::internal)?;
     Ok(ReviewReceipt {
         answer_id: a.id,
         item_id: a.item_id,

@@ -100,8 +100,7 @@ pub async fn records(
             "invalid invitation pagination",
         ));
     }
-    let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
-    lock_user(&mut tx, &auth).await?;
+    let mut tx = auth.read_snapshot(&state.pool).await?;
     let total: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM invitation_reward_records WHERE inviter_user_id=$1",
     )
