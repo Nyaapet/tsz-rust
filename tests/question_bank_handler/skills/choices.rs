@@ -79,6 +79,9 @@ async fn skill_bank_sentence_has_one_answer(pool: PgPool) {
     f.state.learning_skills_enabled = true;
     let entry = bank(&f, &pool).await;
     let list = list_for(&f, &[entry]).await;
+    // A custom neighbour must never enter the platform question's options.
+    sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,custom_word,position) VALUES($1,gen_random_uuid(),$2,1)")
+        .bind(list).bind(json!({"word":"moon","definition":"月亮"})).execute(&pool).await.unwrap();
     let run = start(&f, json!(list), "single_choice").await;
     let q = question(&f, &run).await;
     assert_eq!(q, question(&f, &run).await);
@@ -89,6 +92,7 @@ async fn skill_bank_sentence_has_one_answer(pool: PgPool) {
     );
     let options = choice["options"].as_array().unwrap();
     assert_eq!(options.len(), 4);
+    assert!(options.iter().all(|o| o["definition"] != "月亮"));
     assert!(options.iter().any(|o| o["definition"] == "河岸"));
     let correct: Vec<_> = options
         .iter()

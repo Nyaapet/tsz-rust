@@ -175,8 +175,9 @@ pub(crate) async fn prepare(
             .await?
         };
         if config.text && kind == Kind::Choice {
+            let peers = super::custom::choice_peers(&custom, &sources, &ctx, &selections)?;
             for c in &custom {
-                if let Some(choice) = super::custom::custom_choice(c, &custom) {
+                if let Some(choice) = super::custom::custom_choice(c, &peers) {
                     part.candidates.push(choice);
                 } else {
                     *reasons

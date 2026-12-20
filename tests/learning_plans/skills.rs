@@ -861,6 +861,12 @@ async fn skill_direct_preview_matches_replacement_after_reconfirmation(pool: PgP
 async fn skill_custom_choice_tracks_peer_edits(pool: PgPool) {
     let (mut s, a, list) = fixture(&pool, 1).await;
     s.learning_skills_enabled = true;
+    // Keep this fixture custom-only so every question depends on all three peers.
+    sqlx::query("DELETE FROM wordlist_items WHERE wordlist_id=$1 AND entry_id IS NOT NULL")
+        .bind(list)
+        .execute(&pool)
+        .await
+        .unwrap();
     let mut b = preview_body(list, None);
     b["practice_mode"] = json!("skill_v1");
     b["skill_config"] = json!({"entry":"wordlist","question_types":["single_choice"]});
@@ -1271,4 +1277,107 @@ async fn dictation_negotiation_hides_unavailable_and_incompatible_plans(pool: Pg
             .0,
         409
     );
+}
+
+#[sqlx::test]
+async fn skill_custom_mixed_options(pool: PgPool) {
+    let (mut s, a, list) = fixture(&pool, 1).await;
+    s.learning_skills_enabled = true;
+    let mut b = preview_body(list, None);
+    b["practice_mode"] = json!("skill_v1");
+    b["skill_config"] = json!({"entry":"wordlist","question_types":["single_choice"]});
+    for (i, (word, definition)) in [("riverbank", "河岸"), ("moon", "月亮"), ("torch", "火把")]
+        .iter()
+        .enumerate()
+    {
+        sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,custom_word,position) VALUES($1,gen_random_uuid(),$2,$3)").bind(list).bind(json!({"word":word,"definition":definition})).bind(1+i as i32).execute(&pool).await.unwrap();
+    }
+    let p = api(&s, &a, "POST", &format!("{PLANS}/preview"), b.clone()).await;
+    assert_eq!(p["skill_preview"]["main_count"], 3, "{p}");
+    b["preview_fingerprint"] = p["preview_fingerprint"].clone();
+    b["name"] = json!("混合词表");
+    b["idempotency_key"] = json!(Uuid::now_v7());
+    let plan = api(&s, &a, "POST", PLANS, b).await;
+    let id = plan["task"]["id"].as_str().unwrap();
+    let run = api(
+        &s,
+        &a,
+        "POST",
+        &format!("{PLANS}/{id}/runs"),
+        start_body(None),
+    )
+    .await;
+    let url = format!(
+        "/api/v1/me/learning-runs/{}/questions",
+        run["id"].as_str().unwrap()
+    );
+    let page = api(&s, &a, "GET", &url, Value::Null).await;
+    let q = &page["items"][0];
+    let choice = &q["meaning_choice"];
+    assert_eq!(choice["custom"], true, "{page}");
+    let opts = choice["options"].as_array().unwrap();
+    assert_eq!(opts.len(), 4);
+    let wrong = opts
+        .iter()
+        .find(|v| v["definition"] == "第0个中文释义")
+        .unwrap();
+    let r = api(
+        &s,
+        &a,
+        "POST",
+        &answer_path(&run),
+        answer_body(q, wrong["option_id"].as_str().unwrap()),
+    )
+    .await;
+    assert_eq!(r["question"]["feedback"]["is_correct"], false, "{r}");
+    sqlx::query("DELETE FROM wordlist_items WHERE wordlist_id=$1 AND entry_id IS NOT NULL")
+        .bind(list)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let page = api(&s, &a, "GET", &url, Value::Null).await;
+    assert_eq!(page["items"][1]["content_available"], false, "{page}");
+}
+
+#[sqlx::test]
+async fn skill_custom_requires_three_distinct_list_words(pool: PgPool) {
+    let (mut s, a, list) = fixture(&pool, 3).await;
+    s.learning_skills_enabled = true;
+    let mut b = preview_body(list, None);
+    b["practice_mode"] = json!("skill_v1");
+    b["skill_config"] = json!({"entry":"wordlist","question_types":["single_choice"]});
+    sqlx::query("INSERT INTO wordlist_items(wordlist_id,item_id,custom_word,position) VALUES($1,gen_random_uuid(),$2,1)")
+        .bind(list).bind(json!({"word":"riverbank","definition":"河岸"})).execute(&pool).await.unwrap();
+    let path = format!("{PLANS}/preview");
+    // Three senses of apple are still only one word.
+    let p = api(&s, &a, "POST", &path, b.clone()).await;
+    assert_eq!(p["skill_preview"]["main_count"], 0, "{p}");
+    let moon = wordlists_support::next::published_entry(&pool, "moon", &["月亮"]).await;
+    let torch = wordlists_support::next::published_entry(&pool, "torch", &["火把"]).await;
+    let other = api(
+        &s,
+        &a,
+        "POST",
+        "/api/v1/me/wordlists",
+        wordlists_support::create_body(&[moon, torch]),
+    )
+    .await;
+    let mut mixed = b.clone();
+    mixed["skill_config"]["entry"] = json!("plan");
+    mixed["wordlist_ids"] = json!([list, other["id"]]);
+    let p = api(&s, &a, "POST", &path, mixed).await;
+    assert_eq!(p["skill_preview"]["main_count"], 0, "{p}");
+    for (i, entry) in [moon, torch].iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO wordlist_items(wordlist_id,item_id,entry_id,position) VALUES($1,$2,$2,$3)",
+        )
+        .bind(list)
+        .bind(entry)
+        .bind(2 + i as i32)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let p = api(&s, &a, "POST", &path, b).await;
+    assert_eq!(p["skill_preview"]["main_count"], 1, "{p}");
 }

@@ -290,6 +290,34 @@ pub async fn sources(
 }
 /// Grace is scoped to a run, not a task or user: only a run that was already in
 /// flight when the wordlist was deleted may finish from its frozen questions.
+// A custom question has no entry_id of its own. Lock and validate any
+// platform distractors through the same list-scoped access as other sources.
+fn question_entries(q: &QuestionRow) -> impl Iterator<Item = Uuid> + '_ {
+    q.entry_id.into_iter().chain(
+        q.answer_snapshot
+            .get("custom_options")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .chain(
+                q.answer_snapshot
+                    .get("custom_variants")
+                    .and_then(|v| v.as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_array())
+                    .flatten(),
+            )
+            .filter_map(|o| {
+                o.get("platform")?
+                    .get("entry")?
+                    .as_str()?
+                    .parse::<Uuid>()
+                    .ok()
+            }),
+    )
+}
+
 pub async fn sources_for_questions(
     tx: &mut Tx<'_>,
     auth: &AuthUser,
@@ -298,7 +326,7 @@ pub async fn sources_for_questions(
     questions: &[QuestionRow],
 ) -> Result<SourceAccess, AppError> {
     let refs: Vec<_> = questions.iter().collect();
-    let entries: Vec<_> = questions.iter().filter_map(|q| q.entry_id).collect();
+    let entries: Vec<_> = questions.iter().flat_map(question_entries).collect();
     let mut access = source_access(
         tx,
         auth.subject,
@@ -324,7 +352,7 @@ pub async fn sources_for_units(
     ids: &[Uuid],
     questions: &[&QuestionRow],
 ) -> Result<SourceAccess, AppError> {
-    let entries: Vec<_> = questions.iter().filter_map(|q| q.entry_id).collect();
+    let entries: Vec<_> = questions.iter().flat_map(|q| question_entries(q)).collect();
     let access =
         source_access(tx, auth.subject, ids, SourceScope::Selected(&entries), None).await?;
     with_unit_choices(tx, access, questions).await
@@ -338,7 +366,7 @@ pub(super) async fn projection_sources(
     ids: &[Uuid],
     questions: &[&QuestionRow],
 ) -> Result<SourceAccess, AppError> {
-    let entries: Vec<_> = questions.iter().filter_map(|q| q.entry_id).collect();
+    let entries: Vec<_> = questions.iter().flat_map(|q| question_entries(q)).collect();
     let access = source_access(tx, student, ids, SourceScope::Projection(&entries), None).await?;
     with_unit_choices(tx, access, questions).await
 }
@@ -586,8 +614,16 @@ impl BoardSources {
         fingerprints: std::sync::Arc<BoardFingerprints>,
     ) -> Result<Option<Self>, AppError> {
         let entries: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT DISTINCT entry_id FROM learning_cycle_units
-             WHERE cycle_id=ANY($1) AND entry_id IS NOT NULL ORDER BY entry_id LIMIT 1001",
+            "SELECT entry_id FROM learning_cycle_units
+             WHERE cycle_id=ANY($1) AND entry_id IS NOT NULL
+             UNION
+             SELECT (opt#>>'{platform,entry}')::uuid FROM learning_cycle_units u
+             CROSS JOIN LATERAL jsonb_path_query(
+                 jsonb_build_array(u.answer_snapshot->'custom_options') ||
+                 COALESCE(u.answer_snapshot->'custom_variants','[]'::jsonb), '$[*][*]'
+             ) opt
+             WHERE u.cycle_id=ANY($1) AND u.custom_item_id IS NOT NULL AND opt ? 'platform'
+             ORDER BY entry_id LIMIT 1001",
         )
         .bind(cycles)
         .fetch_all(&mut **tx)
@@ -647,7 +683,7 @@ pub(super) async fn board_run_sources(
     questions: &[QuestionRow],
     cache: &BoardFingerprints,
 ) -> Result<SourceAccess, AppError> {
-    let mut entries: Vec<_> = questions.iter().filter_map(|q| q.entry_id).collect();
+    let mut entries: Vec<_> = questions.iter().flat_map(question_entries).collect();
     if entries.is_empty() {
         // No publication locks or fingerprints are needed for a custom-only run.
         return sources_for_questions(tx, auth, lists, run, questions).await;
@@ -1171,7 +1207,7 @@ pub fn question_view(
                     snapshot
                         .custom_options
                         .iter()
-                        .find(|o| Some(o.item_id) == q.custom_item_id)
+                        .find(|o| o.item_id.is_some() && o.item_id == q.custom_item_id)
                         .map(|o| o.option_id.clone())
                 }),
             explanation: snapshot

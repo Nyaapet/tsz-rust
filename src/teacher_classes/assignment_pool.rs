@@ -200,14 +200,6 @@ pub(super) async fn prepare(
                 question::custom_candidate(item, grant.revision, grant.public_generation).ok()
             })
             .collect();
-        let custom_choices: Vec<_> = if draft.question_types.contains(&Kind::SingleChoice) {
-            peers
-                .iter()
-                .filter_map(|p| custom::custom_choice(p, &peers))
-                .collect()
-        } else {
-            vec![]
-        };
         for profile in profiles {
             let pool = pools.entry(profile.clone()).or_default();
             let settings = sources::settings(profile)?;
@@ -284,8 +276,12 @@ pub(super) async fn prepare(
                     pool.add(kind, c)
                 }
                 if kind == Kind::SingleChoice {
-                    for c in &custom_choices {
-                        pool.add(kind, c.clone())
+                    let options = custom::choice_peers(&peers, &materials, &settings, &selections)?;
+                    for c in peers
+                        .iter()
+                        .filter_map(|p| custom::custom_choice(p, &options))
+                    {
+                        pool.add(kind, c)
                     }
                 }
             }
