@@ -360,7 +360,7 @@ pub(crate) fn dictation_supported_text(text: &str) -> bool {
     })
 }
 
-fn dictation_tokens(text: &str) -> Vec<String> {
+pub(crate) fn dictation_tokens(text: &str) -> Vec<String> {
     key_v1(text)
         .split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '-'))
         .map(|token| token.trim_matches(['\'', '-']))

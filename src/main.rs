@@ -1,3 +1,4 @@
+use std::io::Read;
 use tsz_rust::config;
 use tsz_rust::deployment_migrations;
 use tsz_rust::platform;
@@ -30,6 +31,26 @@ async fn run() -> anyhow::Result<()> {
         if command == "deploy-info" {
             anyhow::ensure!(arguments.next().is_none(), "too many arguments");
             println!("{}", serde_json::to_string(&deployment_migrations::info())?);
+            return Ok(());
+        }
+        if command == "dictation-offline-review" {
+            let apply = match arguments.next().as_deref() {
+                Some("check") => false,
+                Some("apply") => true,
+                _ => anyhow::bail!("offline review operation must be check or apply"),
+            };
+            let expected_sha = arguments
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("offline review requires the manifest SHA-256"))?;
+            anyhow::ensure!(arguments.next().is_none(), "too many arguments");
+            use tsz_rust::dictation_batches::{MAX_OFFLINE_MANIFEST_BYTES, run_offline_review};
+            let mut manifest = Vec::new();
+            std::io::stdin()
+                .lock()
+                .take(MAX_OFFLINE_MANIFEST_BYTES as u64 + 1)
+                .read_to_end(&mut manifest)?;
+            let report = run_offline_review(apply, &manifest, &expected_sha).await?;
+            println!("{}", serde_json::to_string(&report)?);
             return Ok(());
         }
         if command == "lexicon-rich-text-repair" {
