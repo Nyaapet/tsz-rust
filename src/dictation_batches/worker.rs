@@ -290,7 +290,9 @@ impl Job {
                     return Err(err);
                 }
                 let reason = err.to_string().chars().take(200).collect::<String>();
-                // A publication conflict requires a new, explicit human decision.
+                if offline::reject_publication(&mut tx, self.id, entry, &reason).await? {
+                    return self.finish(tx, Review).await;
+                }
                 // The original decisions remain in the audit events.
                 sqlx::query(
                     "UPDATE dictation_batch_items SET accepted=NULL,error=$3
