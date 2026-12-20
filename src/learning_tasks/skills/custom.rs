@@ -64,7 +64,8 @@ pub(crate) fn custom_choice(target: &Candidate, peers: &[Candidate]) -> Option<C
     local.shuffle(&mut StdRng::from_seed(seed));
     // Freeze enough distinct sets for recognition without copying the entire
     // list into each question. A different option order alone is not evidence.
-    let mut picked: Option<Candidate> = None;
+    let mut picked = None;
+    let mut variants = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for offset in 0..local.len().min(32) {
         let Some(candidate) = draw(target, &local, offset) else {
@@ -80,19 +81,18 @@ pub(crate) fn custom_choice(target: &Candidate, peers: &[Candidate]) -> Option<C
         if !seen.insert(definitions) {
             continue;
         }
-        if let Some(first) = &mut picked {
-            first
-                .answer
-                .custom_variants
-                .push(candidate.answer.custom_options);
-        } else {
+        if picked.is_none() {
             picked = Some(candidate);
+        } else {
+            variants.push(candidate.answer.custom_options);
         }
         if seen.len() == 3 || local.len() == 4 {
             break;
         }
     }
-    picked
+    let mut picked = picked?;
+    picked.answer.custom_variants = Some(variants);
+    Some(picked)
 }
 
 fn same_word(a: &Candidate, b: &Candidate) -> bool {
@@ -173,7 +173,7 @@ pub(crate) fn available(a: &AnswerSnapshot, access: &SourceAccess, q: &QuestionR
             .any(|o| o.item_id == q.custom_item_id)
         && a.custom_options
             .iter()
-            .chain(a.custom_variants.iter().flatten())
+            .chain(a.custom_variants.iter().flatten().flatten())
             .all(|o| {
                 if let Some(p) = &o.platform {
                     return o.item_id.is_none()
@@ -208,8 +208,10 @@ pub(super) fn rotate(
     membership: Uuid,
     history: &[Vec<u8>],
 ) -> Result<(), AppError> {
-    if !a.custom_variants.is_empty() {
-        let mut sets = std::mem::take(&mut a.custom_variants);
+    if let Some(mut sets) = a.custom_variants.take() {
+        if sets.is_empty() {
+            return Ok(());
+        }
         sets.push(std::mem::take(&mut a.custom_options));
         sets.shuffle(&mut rand::rng());
         for options in sets {
@@ -242,7 +244,7 @@ pub(super) fn rotate(
 }
 
 pub(crate) fn shuffle(a: &mut AnswerSnapshot) {
-    a.custom_variants.clear();
+    a.custom_variants = None;
     a.custom_options.shuffle(&mut rand::rng());
     for o in &mut a.custom_options {
         o.option_id = Uuid::now_v7().to_string();

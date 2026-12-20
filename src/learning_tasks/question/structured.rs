@@ -261,7 +261,7 @@ impl ContextualSingleReplayRow {
         let mut snapshot = AnswerSnapshot {
             translation: None,
             custom_options: vec![],
-            custom_variants: vec![],
+            custom_variants: None,
             post_answer_form: false,
             full_structure: None,
             dictation: None,

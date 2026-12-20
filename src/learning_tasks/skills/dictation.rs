@@ -330,7 +330,7 @@ pub(crate) async fn candidates(
                             translation: None,
                             translation_variants: vec![],
                             custom_options: vec![],
-                            custom_variants: vec![],
+                            custom_variants: None,
                             post_answer_form: false,
                             custom_word: None,
                             wordlist_fallback: false,

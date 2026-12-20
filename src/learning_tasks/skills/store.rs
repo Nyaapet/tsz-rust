@@ -108,10 +108,9 @@ pub(crate) async fn freeze_slots(
     type Frozen = (Uuid, sqlx::types::Json<AnswerSnapshot>, Vec<Vec<u8>>, Uuid);
     let frozen:Vec<Frozen>=sqlx::query_as("SELECT q.id,q.answer_snapshot,g.material_history,q.source_membership_id FROM learning_questions q JOIN learning_skill_goals g ON q.cycle_unit_id=g.unit_id WHERE q.run_id=$1 AND (q.answer_snapshot ? 'custom_options' OR q.answer_snapshot ? 'multi_select' OR q.answer_snapshot#>>'{choice,strategy_version}'='skill_choice_v1')").bind(run).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
     let mut peers = vec![];
-    if frozen
-        .iter()
-        .any(|(_, s, h, _)| !s.custom_options.is_empty() && !h.is_empty())
-    {
+    if frozen.iter().any(|(_, s, h, _)| {
+        !s.custom_options.is_empty() && s.custom_variants.is_none() && !h.is_empty()
+    }) {
         let members:std::collections::HashSet<Uuid>=sqlx::query_scalar("SELECT source_membership_id FROM learning_cycle_units WHERE cycle_id=$1 AND custom_item_id IS NOT NULL").bind(cycle).fetch_all(&mut **tx).await.map_err(AppError::internal)?.into_iter().collect();
         peers = crate::learning_tasks::service::structured_custom(access)
             .into_iter()

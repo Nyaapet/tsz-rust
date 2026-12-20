@@ -301,7 +301,7 @@ pub(crate) async fn project(
                     answer: AnswerSnapshot {
                         translation: Some(example),
                         custom_options: vec![],
-                        custom_variants: vec![],
+                        custom_variants: None,
                         post_answer_form: false,
                         full_structure: None,
                         dictation: None,
