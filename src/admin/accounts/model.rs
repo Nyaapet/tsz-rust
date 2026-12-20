@@ -30,6 +30,10 @@ pub struct AdminAccountAdminResponse {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AdminAccountUserResponse {
+    /// 仅列表返回。通知 SSE 已连接或最后一次断开未满 30 秒。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub is_online: Option<bool>,
     pub id: Uuid,
     /// 完整手机号仅对 users.read_sensitive 可见；无权限或未绑定时省略。
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -68,6 +72,8 @@ pub struct AdminAccountUserResponse {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AdminUserListResponse {
+    /// 全站在线账号数，不受筛选与分页影响。
+    pub online_count: usize,
     pub items: Vec<AdminAccountUserResponse>,
     pub page: crate::api::PaginationMeta,
 }
@@ -102,6 +108,8 @@ pub struct AdminUserIdPath {
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct UserListQueryParams {
+    /// 按通知 SSE 在线状态筛选，省略时返回全部。
+    pub is_online: Option<bool>,
     /// 按用户持有的角色筛选
     pub role: Option<UserRole>,
     /// 手机号、邮箱或昵称的字面子串匹配；无 users.read_sensitive 时仅匹配昵称。

@@ -1783,6 +1783,7 @@ mod tests {
             .as_array()
             .expect("用户列表接口应声明查询参数");
         for name in [
+            "is_online",
             "role",
             "q",
             "registered_from",
@@ -1810,10 +1811,12 @@ mod tests {
         );
         let user_list_properties =
             &json["components"]["schemas"]["AdminUserListResponse"]["properties"];
+        assert_eq!(user_list_properties["online_count"]["type"], "integer");
         assert!(user_list_properties["items"].is_object());
         assert!(user_list_properties["page"].is_object());
         let user_properties =
             &json["components"]["schemas"]["AdminAccountUserResponse"]["properties"];
+        assert_eq!(user_properties["is_online"]["type"], "boolean");
         for field in [
             "id",
             "phone",
