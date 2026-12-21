@@ -359,6 +359,23 @@ async fn starter_course_rechecks_publication_and_enrollment(pool: PgPool) {
     let group = &first["next_group"];
     assert_eq!(group["position"], 1, "{first}");
     let input = json!({"group_id":group["id"],"fingerprint":group["fingerprint"]});
+    let (_, outsider) = account_deletion_support::setup_bound(&pool).await;
+    api(
+        &state,
+        &outsider,
+        "POST",
+        "/api/v1/me/learning-settings",
+        json!({"cefr_level":"Pre-A1","english_variant":"AmE"}),
+    )
+    .await;
+    let blocked = api(&state, &outsider, "GET", COURSE, Value::Null).await;
+    assert!(blocked["next_group"].is_null());
+    assert_eq!(
+        send(&state, &outsider, "POST", PRACTICE, input.clone(), true)
+            .await
+            .0,
+        403
+    );
     let (a, b) = tokio::join!(
         api(&state, &auth, "POST", PRACTICE, input.clone()),
         api(&state, &auth, "POST", PRACTICE, input.clone())

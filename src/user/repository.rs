@@ -37,12 +37,8 @@ pub enum SaveLearningSettingsError {
     InvalidSession,
     #[error("learning settings require a student profile")]
     StudentRequired,
-    #[error("Pre-A1 is not available")]
-    PreA1Unavailable,
     #[error("CEFR level cannot be changed")]
     LevelLocked,
-    #[error("starter course unavailable")]
-    Course(crate::error::AppError),
     #[error("learning settings already initialized")]
     AlreadyInitialized,
     #[error("learning settings required")]
@@ -185,7 +181,6 @@ impl UserRepository {
         user_id: Uuid,
         security_version: i64,
         write: LearningSettingsWrite,
-        skills_enabled: bool,
     ) -> Result<LearningSettings, SaveLearningSettingsError> {
         let mut tx = self.pool.begin().await?;
         // Lock the user because a first-time learner may not have a profile row yet.
@@ -225,15 +220,6 @@ impl UserRepository {
                 LearningSettingsWrite::Initialize(settings)
                 | LearningSettingsWrite::Legacy(settings),
             ) => {
-                // Retry of a completed initialization never depends on pilot membership.
-                if settings.cefr_level == CefrLevel::PreA1
-                    && (!skills_enabled
-                        || !crate::learning_tasks::plans::starter::admissible(&mut tx, user_id)
-                            .await
-                            .map_err(SaveLearningSettingsError::Course)?)
-                {
-                    return Err(SaveLearningSettingsError::PreA1Unavailable);
-                }
                 sqlx::query_as::<_, LearningSettings>(
                     "INSERT INTO student_profiles (user_id, cefr_level, english_variant) \
                      VALUES ($1, $2, $3) \

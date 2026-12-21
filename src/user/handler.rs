@@ -165,16 +165,8 @@ pub async fn me(
     } else {
         None
     };
-    let can_select_pre_a1 =
-        if student && learning_settings.is_none() && state.learning_skills_enabled {
-            let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
-            let ready =
-                crate::learning_tasks::plans::starter::admissible(&mut tx, auth.subject).await?;
-            tx.commit().await.map_err(AppError::internal)?;
-            ready
-        } else {
-            false
-        };
+    // Level selection is a preference, not admission to a course.
+    let can_select_pre_a1 = student && learning_settings.is_none();
     Ok(Json(MeResponse {
         can_select_pre_a1: can_select_pre_a1.then_some(true),
         active_role: user.active_role,
@@ -245,26 +237,15 @@ async fn write_learning_settings(
     settings: LearningSettingsWrite,
 ) -> Result<Json<LearningSettingsResponse>, AppError> {
     let learning_settings = UserRepository::new(state.pool.clone())
-        .write_learning_settings(
-            auth.subject,
-            auth.security_version,
-            settings,
-            state.learning_skills_enabled,
-        )
+        .write_learning_settings(auth.subject, auth.security_version, settings)
         .await
         .map_err(|error| match error {
-            SaveLearningSettingsError::Course(error) => error,
             SaveLearningSettingsError::InvalidSession => {
                 AppError::unauthorized(ErrorCode::InvalidToken, "invalid token")
             }
             SaveLearningSettingsError::StudentRequired => AppError::forbidden(
                 ErrorCode::Forbidden,
                 "learning settings require a student profile",
-            ),
-            SaveLearningSettingsError::PreA1Unavailable => AppError::conflict(
-                ErrorCode::PreA1Unavailable,
-                Some("cefr_level"),
-                "Pre-A1 is not available",
             ),
             SaveLearningSettingsError::LevelLocked => AppError::conflict(
                 ErrorCode::CefrLevelLocked,
