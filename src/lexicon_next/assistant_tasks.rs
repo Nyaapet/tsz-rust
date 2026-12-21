@@ -136,6 +136,17 @@ async fn bind_entry(
     })
 }
 
+fn require_supported_basis(entry: &super::model::NextEntry) -> Result<(), AppError> {
+    super::require_pre_a1(
+        false,
+        super::requires_pre_a1(&entry.draft)
+            || entry
+                .sentence_resources
+                .iter()
+                .flatten()
+                .any(|s| super::sentences::has_pre_a1(&s.draft)),
+    )
+}
 async fn basis(
     conn: &mut PgConnection,
     entry: Uuid,
@@ -155,6 +166,7 @@ async fn basis(
     entry.sentence_resources = Some(super::sentence_drafts::resources(conn, &entry.draft).await?);
     entry.dialect_senses =
         Some(super::dialect_pairs::project(conn, id, entry.revision, false).await?);
+    require_supported_basis(&entry)?;
     Ok(Basis {
         entry,
         lifecycle: access.lifecycle,
@@ -794,6 +806,7 @@ async fn audio_step(
         &current.entry.draft,
         vec![change],
         run.as_deref(),
+        false,
     )
     .await?;
     current.entry.sentence_resources =
@@ -1055,6 +1068,7 @@ async fn work(state: &AppState, job: &Claim) -> Result<(), AppError> {
         authorization: Arc::default(),
     };
     let saved: Basis = from(job.basis.clone())?;
+    require_supported_basis(&saved.entry)?;
     if job.stage == "audio" {
         return audio_step(state, &auth, job, &saved).await;
     }
@@ -1082,6 +1096,7 @@ async fn work(state: &AppState, job: &Claim) -> Result<(), AppError> {
                 SaveOptions {
                     assistant: Some(&baseline),
                     capabilities: SaveCapabilities {
+                        pre_a1: false,
                         sentences: true,
                         sentence_drafts: true,
                         relations: true,

@@ -105,6 +105,7 @@ pub(crate) async fn task_prompts(
     tx: &mut Tx<'_>,
     ids: &[Uuid],
     locale: FollowAlongLocale,
+    level: &str,
 ) -> Result<HashMap<Uuid, TaskPrompt>, AppError> {
     let eligible: Vec<Uuid> = sqlx::query_scalar(
         "SELECT p.entry_id FROM private_practice.dictionary_publications p
@@ -125,7 +126,7 @@ pub(crate) async fn task_prompts(
     projection.rollback().await.map_err(AppError::internal)?;
     Ok(published
         .into_iter()
-        .filter_map(|entry| snapshot(entry, Uuid::nil(), locale))
+        .filter_map(|entry| snapshot(entry, Uuid::nil(), locale, level))
         .map(|q| {
             (
                 q.entry_id,
@@ -194,6 +195,7 @@ pub async fn candidates(
     tx: &mut Tx<'_>,
     list: Uuid,
     locale: FollowAlongLocale,
+    level: &str,
     resume_after: Option<i32>,
 ) -> Result<Vec<Question>, AppError> {
     let mut candidates = Vec::with_capacity(MAX_QUESTIONS);
@@ -239,7 +241,7 @@ pub async fn candidates(
                 let Some(&membership) = memberships.get(&entry.content.entry_id) else {
                     continue;
                 };
-                if let Some(mut question) = snapshot(entry, membership, locale) {
+                if let Some(mut question) = snapshot(entry, membership, locale, level) {
                     question.position = candidates.len() as i32 + 1;
                     candidates.push(question);
                     if candidates.len() == MAX_QUESTIONS {
@@ -321,6 +323,7 @@ fn snapshot(
     entry: DictionaryEntry,
     membership_id: Uuid,
     locale: FollowAlongLocale,
+    level: &str,
 ) -> Option<Question> {
     let (pos, form, variant, audio) = base_audio(&entry, locale)?;
     let ipa = variant
@@ -334,7 +337,9 @@ fn snapshot(
         .senses
         .iter()
         .filter(|sense| form.sense_ids.contains(&sense.id))
+        .filter(|s| level != "Pre-A1" || s.level == "Pre-A1")
         .flat_map(|sense| &sense.definitions)
+        .filter(|d| level != "Pre-A1" || d.level == "Pre-A1")
         .filter(|definition| definition.definition_mode == "zh_definition")
     {
         for row in &definition.texts {
@@ -346,6 +351,9 @@ fn snapshot(
                 });
             }
         }
+    }
+    if level == "Pre-A1" && meanings.is_empty() {
+        return None;
     }
     Some(Question {
         id: Uuid::now_v7(),

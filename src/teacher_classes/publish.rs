@@ -20,7 +20,7 @@ pub(super) fn fingerprint(value: &impl Serialize) -> Result<String> {
     Ok(URL_SAFE_NO_PAD.encode(hash_json(value)?))
 }
 
-#[derive(Serialize, sqlx::FromRow, PartialEq)]
+#[derive(Clone, Serialize, sqlx::FromRow, PartialEq)]
 struct Recipient {
     member_id: Uuid,
     student_id: Uuid,
@@ -110,17 +110,77 @@ fn counts(scope: &Scope) -> BTreeMap<String, i64> {
     counts
 }
 
+// Existing goals remain readable when admissions pause. Only new projections are gated.
+async fn enabled_profiles(
+    tx: &mut Tx<'_>,
+    mut profiles: BTreeSet<String>,
+) -> Result<BTreeSet<String>> {
+    if profiles.iter().any(|p| p.starts_with("Pre-A1/"))
+        && !sqlx::query_scalar::<_, bool>(
+            "SELECT admitting FROM pre_a1_controls WHERE singleton FOR SHARE",
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::internal)?
+    {
+        profiles.retain(|p| !p.starts_with("Pre-A1/"));
+    }
+    Ok(profiles)
+}
+
+async fn lock_recipients(tx: &mut Tx<'_>, people: &[Recipient]) -> Result<()> {
+    let ids: Vec<_> = people.iter().map(|p| p.student_id).collect();
+    sqlx::query("SELECT id FROM users WHERE id=ANY($1) ORDER BY id FOR SHARE NOWAIT")
+        .bind(ids)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|err| {
+            if err.as_database_error().and_then(|db| db.code()).as_deref() == Some("55P03") {
+                changed()
+            } else {
+                AppError::internal(err)
+            }
+        })?;
+    Ok(())
+}
+
 async fn fixed_scope(
     tx: &mut Tx<'_>,
     owner: Uuid,
     id: Uuid,
     edit: &SourceEdit,
+    write: bool,
 ) -> Result<(SourcePreview, Scope, Vec<Recipient>)> {
     if sources::revision(tx, id).await? != edit.revision {
         return Err(changed());
     }
-    let people = roster(tx, &[id]).await?;
-    let profiles = sources::profiles();
+    let mut people = roster(tx, &[id]).await?;
+    let original = write.then(|| people.clone());
+    // Preserve the assigned profile even when a student was promoted afterwards.
+    let assigned: BTreeMap<Uuid, String> = sqlx::query_as(
+        "SELECT r.member_id,w.profile FROM class_works w JOIN class_recipients r ON w.id=r.work_id
+        WHERE w.task_id=$1 AND w.profile IS NOT NULL AND w.closed_progress IS NULL",
+    )
+    .bind(id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::internal)?
+    .into_iter()
+    .collect();
+    for person in &mut people {
+        if let Some(profile) = assigned.get(&person.member_id) {
+            person.profile = Some(profile.clone())
+        }
+    }
+    let mut profiles = sources::profiles();
+    profiles.extend(
+        people
+            .iter()
+            .filter_map(|p| p.profile.as_ref())
+            .filter(|p| p.starts_with("Pre-A1/"))
+            .cloned(),
+    );
+    let profiles = enabled_profiles(tx, profiles).await?;
     let scope = sources::prepare(
         tx,
         owner,
@@ -131,6 +191,12 @@ async fn fixed_scope(
         QuestionMode::Spelling,
     )
     .await?;
+    if let Some(original) = original {
+        lock_recipients(tx, &original).await?;
+        if roster(tx, &[id]).await? != original {
+            return Err(changed());
+        }
+    }
     let sizes = counts(&scope);
     let mut active: BTreeSet<_> = people.iter().filter_map(|r| r.profile.as_ref()).collect();
     if active.is_empty() {
@@ -141,7 +207,18 @@ async fn fixed_scope(
         .map(|p| sizes.get(*p).copied().unwrap_or(0))
         .collect();
     let delta: Vec<_> = active.iter().filter_map(|p| scope.deltas.get(*p)).collect();
+    let missing = people
+        .iter()
+        .filter(|person| {
+            person
+                .profile
+                .as_deref()
+                .is_some_and(|p| p.starts_with("Pre-A1/") && !sizes.contains_key(p))
+        })
+        .count();
     let preview = SourcePreview {
+        missing_starter_students: (missing > 0 && !scope.grants.is_empty())
+            .then_some(missing as i64),
         fingerprint: fingerprint(&(id, edit, &people, &scope.digest))?,
         member_count: people.len() as i64,
         added: delta.iter().map(|d| d.0).max().unwrap_or(0),
@@ -164,7 +241,7 @@ pub(super) async fn preview_sources(
 ) -> Result<SourcePreview> {
     let mut tx = teacher(state, owner).await?;
     owned(&mut tx, owner, id, false).await?;
-    Ok(fixed_scope(&mut tx, owner, id, &input).await?.0)
+    Ok(fixed_scope(&mut tx, owner, id, &input, false).await?.0)
 }
 
 pub(super) async fn save_sources(
@@ -182,7 +259,18 @@ pub(super) async fn save_sources(
         return Ok(());
     }
     let name = owned(&mut tx, owner, id, true).await?;
-    if input.revision > 0 {
+    let repair = input.revision > 0
+        && input.refresh_ids.is_empty()
+        && !input.wordlist_ids.is_empty()
+        && sqlx::query_scalar::<_, Uuid>(
+            "SELECT wordlist_id FROM class_sources WHERE task_id=$1 ORDER BY position",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(AppError::internal)?
+            == input.wordlist_ids;
+    if input.revision > 0 && !repair {
         reports::archive_fixed(&mut tx, id).await?;
     }
     let edit = SourceEdit {
@@ -190,9 +278,38 @@ pub(super) async fn save_sources(
         refresh_ids: input.refresh_ids,
         revision: input.revision,
     };
-    let (preview, scope, people) = fixed_scope(&mut tx, owner, id, &edit).await?;
+    let (preview, scope, people) = fixed_scope(&mut tx, owner, id, &edit, true).await?;
     if input.fingerprint != preview.fingerprint {
         return Err(changed());
+    }
+    if preview.missing_starter_students.is_some() {
+        return Err(invalid("启蒙学生没有可练目标，请更换词表或调整接收对象"));
+    }
+    if repair {
+        let old: BTreeSet<String> =
+            sqlx::query_scalar("SELECT DISTINCT profile FROM class_goals WHERE task_id=$1")
+                .bind(id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(AppError::internal)?
+                .into_iter()
+                .collect();
+        let additional: Vec<_> = scope
+            .goals
+            .into_iter()
+            .filter(|g| g.profile.starts_with("Pre-A1/") && !old.contains(&g.profile))
+            .collect();
+        if !additional.is_empty() {
+            sources::insert_goals(&mut tx, id, &additional).await?;
+            sqlx::query("UPDATE class_tasks SET revision=revision+1 WHERE id=$1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(AppError::internal)?;
+        }
+        distribute(&mut tx, id, &people).await?;
+        record(&mut tx, owner, input.idempotency_key, hash, id).await?;
+        return tx.commit().await.map_err(AppError::internal);
     }
     if !scope.grants.is_empty() && scope.goals.is_empty() {
         return Err(invalid("没有可练的学习目标"));
@@ -285,8 +402,15 @@ async fn assignment(
         .iter()
         .map(|r| (r.student_id, r.profile.as_ref()))
         .collect();
-    let profiles = learners.values().filter_map(|p| p.cloned()).collect();
+    let profiles =
+        enabled_profiles(tx, learners.values().filter_map(|p| p.cloned()).collect()).await?;
     let scope = sources::prepare(tx, owner, None, &d.wordlist_ids, &[], &profiles, mode).await?;
+    if write {
+        lock_recipients(tx, &people).await?;
+        if roster(tx, &d.class_ids).await? != people {
+            return Err(changed());
+        }
+    }
     let sizes = counts(&scope);
     let eligible: Vec<_> = learners
         .values()
@@ -363,6 +487,14 @@ pub(super) async fn publish(
         let (preview, scope, people) = assignment(state, &mut tx, owner, d, true).await?;
         if input.fingerprint != preview.fingerprint {
             return Err(changed());
+        }
+        let sizes = counts(&scope);
+        if people.iter().any(|p| {
+            p.profile
+                .as_deref()
+                .is_some_and(|l| l.starts_with("Pre-A1/") && !sizes.contains_key(l))
+        }) {
+            return Err(invalid("启蒙学生没有可练目标，请更换词表或调整接收对象"));
         }
         if preview.insufficient_days || preview.participating == 0 {
             return Err(invalid("请检查接收学生和可用学习日"));

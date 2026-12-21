@@ -37,7 +37,7 @@ pub struct NextDefinition {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "non_null_string"
     )]
-    #[schema(nullable = false, pattern = "^(A1|A2|B1|B2|C1|C2)$")]
+    #[schema(nullable = false, pattern = "^(Pre-A1|A1|A2|B1|B2|C1|C2)$")]
     pub level: Option<String>,
     /// true is an explicit choice; omission means no choice has been made.
     #[serde(
@@ -546,6 +546,12 @@ pub struct NextCapabilities {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub example_review: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub pre_a1_editing: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub pre_a1_publishing: Option<bool>,
     pub publishing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]

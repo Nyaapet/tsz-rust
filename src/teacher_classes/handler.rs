@@ -285,17 +285,20 @@ pub async fn source(
 }
 
 #[utoipa::path(post,path="/api/v1/teacher/classes/{id}/wordlists/preview",tag="teacher-classes",
- params(("id"=Uuid,Path)), request_body=SourceEdit,
+ params(("id"=Uuid,Path),("x-tsz-next-pre-a1"=Option<String>,Header,description="v1 includes missing_starter_students")), request_body=SourceEdit,
  responses((status=200,body=SourcePreview),(status=400),(status=401),(status=403),(status=404),(status=409),(status=422)),security(("bearer_auth"=[])))]
 pub async fn preview_sources(
     State(state): State<AppState>,
     auth: AuthUser,
     ApiPath(id): ApiPath<Uuid>,
+    headers: axum::http::HeaderMap,
     ApiJson(input): ApiJson<SourceEdit>,
 ) -> Result<Json<SourcePreview>, AppError> {
-    Ok(Json(
-        super::publish::preview_sources(&state, auth.subject, id, input).await?,
-    ))
+    let mut preview = super::publish::preview_sources(&state, auth.subject, id, input).await?;
+    if !headers.get("x-tsz-next-pre-a1").is_some_and(|v| v == "v1") {
+        preview.missing_starter_students = None;
+    }
+    Ok(Json(preview))
 }
 
 #[utoipa::path(put,path="/api/v1/teacher/classes/{id}/wordlists",tag="teacher-classes",

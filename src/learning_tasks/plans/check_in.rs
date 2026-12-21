@@ -109,7 +109,7 @@ pub(crate) async fn refresh_check_in_replacements(
         return Ok(());
     }
     let affected: Vec<Affected> = sqlx::query_as(
-        "SELECT t.* FROM learning_tasks t
+        "SELECT t.*,t.settings_snapshot->>'cefr_level' AS plan_level FROM learning_tasks t
          WHERE t.task_type='daily' AND t.question_type='multi_select_en_to_zh'
            AND t.state='active' AND (t.ends_at IS NULL OR t.ends_at>clock_timestamp())
            AND NOT EXISTS (SELECT FROM private_practice.grants g WHERE g.wordlist_id=ANY(t.wordlist_ids))
@@ -130,7 +130,7 @@ pub(crate) async fn backfill_replacements(pool: &PgPool) -> Result<(), AppError>
     loop {
         let mut tx = pool.begin().await.map_err(AppError::internal)?;
         let batch:Vec<Affected>=sqlx::query_as(
-            "SELECT t.* FROM learning_tasks t JOIN learning_cycles c ON c.task_id=t.id AND c.state='active'
+            "SELECT t.*,t.settings_snapshot->>'cefr_level' AS plan_level FROM learning_tasks t JOIN learning_cycles c ON c.task_id=t.id AND c.state='active'
              WHERE ($1::uuid IS NULL OR t.id>$1) AND t.task_type='daily' AND t.question_type='multi_select_en_to_zh'
                AND t.state='active' AND (t.ends_at IS NULL OR t.ends_at>clock_timestamp())
                AND NOT EXISTS(SELECT FROM private_practice.grants g WHERE g.wordlist_id=ANY(t.wordlist_ids))

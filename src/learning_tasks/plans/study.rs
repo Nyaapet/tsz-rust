@@ -373,7 +373,7 @@ async fn candidates(
                  SELECT id,started_at,state,expires_at FROM learning_runs
                  WHERE task_id=t.id AND user_id=t.user_id ORDER BY started_at DESC,id DESC LIMIT 1
              ) r ON true
-             WHERE t.user_id=$1 AND t.state=$2 AND (t.direct_practice_key IS NULL OR
+             WHERE t.user_id=$1 AND t.state=$2 AND NOT EXISTS(SELECT FROM starter_plans sp WHERE sp.task_id=t.id) AND (t.direct_practice_key IS NULL OR
                  ($3 AND r.state='active' AND (r.expires_at IS NULL OR r.expires_at>$4)))
              ORDER BY last_at DESC NULLS LAST,t.end_date ASC NULLS LAST,t.created_at DESC,t.id",
         )

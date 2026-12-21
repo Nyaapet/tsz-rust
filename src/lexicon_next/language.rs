@@ -63,6 +63,8 @@ pub fn capabilities() -> NextCapabilities {
         generation_candidates: None,
         section_generation_candidates: None,
         example_review: None,
+        pre_a1_editing: None,
+        pre_a1_publishing: None,
         dictionary_refresh: None,
         publishing: true,
         form_editor: None,

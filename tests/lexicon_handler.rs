@@ -19012,3 +19012,65 @@ async fn v3_phoneme_speech_roundtrips_and_survives_legacy_saves(pool: PgPool) {
     .await;
     assert_eq!(loaded["word"]["revision"], saved["word"]["revision"]);
 }
+
+#[sqlx::test]
+async fn pre_a1_v3_requires_negotiation_for_existing_meanings(pool: PgPool) {
+    let redis = platform::connect_redis(&test_redis_url()).await.unwrap();
+    let state = fixture_state(pool.clone(), redis)
+        .with_smart_lexicon_v3_flags_for_test(SmartLexiconV3Flags::all_enabled());
+    let actor = seed_admin(&pool).await;
+    let bearer = token(&state, actor);
+    let entry = create_v3_with_complete_forms(&state, &pool, &bearer).await;
+    let id = entry["word"]["id"].as_str().unwrap();
+    let path = format!("{ROOT}/entries/{id}/steps/meanings");
+    let mut draft =
+        complete_v3_meanings_fixture(entry["word"]["forms"]["pos"][0]["pos_id"].clone());
+    let mut legacy = json!({"schema_version":3,"intent":"save","base_revision":entry["word"]["revision"],"content":draft});
+    draft["pos"][0]["senses"][0]["level"] = json!("Pre-A1");
+    draft["pos"][0]["senses"][0]["definitions"][0]["level"] = json!("Pre-A1");
+    sqlx::query("UPDATE pre_a1_controls SET editing=true")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut modern = legacy.clone();
+    modern["content"] = draft.clone();
+    let request = Request::builder()
+        .method(Method::PUT)
+        .uri(&path)
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-tsz-next-pre-a1", "v1")
+        .body(Body::from(modern.to_string()))
+        .unwrap();
+    let response = tsz_rust::router(state.clone())
+        .oneshot(request)
+        .await
+        .unwrap();
+    let status = response.status();
+    let saved: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(status, 200, "{saved}");
+    legacy["base_revision"] = saved["word"]["revision"].clone();
+    let (status, problem) = call(&state, Method::PUT, &path, &bearer, None, Some(legacy)).await;
+    assert_eq!(status, 422, "{problem}");
+    assert_eq!(problem["code"], "capability_unavailable");
+    let forms = json!({"schema_version":3,"base_revision":saved["word"]["revision"],"intent":"save","content":entry["word"]["forms"]});
+    let request = Request::builder()
+        .method(Method::PUT)
+        .uri(format!("{ROOT}/entries/{id}/steps/forms"))
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-tsz-next-pre-a1", "v1")
+        .body(Body::from(forms.to_string()))
+        .unwrap();
+    let response = tsz_rust::router(state.clone())
+        .oneshot(request)
+        .await
+        .unwrap();
+    let status = response.status();
+    let changed: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(status, 200, "{changed}");
+    let level:String=sqlx::query_scalar("SELECT meanings#>>'{pos,0,senses,0,level}' FROM lexicon.entry_editor_projection WHERE entry_id=$1").bind(Uuid::parse_str(id).unwrap()).fetch_one(&pool).await.unwrap();
+    assert_eq!(level, "Pre-A1");
+}

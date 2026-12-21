@@ -29,7 +29,7 @@ impl Catalogue {
         // pagination path is required for a large teaching catalogue.
         let large: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM learning_source.next_choice_candidates
-              WHERE answer_profile=$1 AND level<=$2 OFFSET $3)",
+              WHERE answer_profile=$1 AND level = ANY(public.cefr_levels_through($2)) OFFSET $3)",
         )
         .bind(profile)
         .bind(level)
@@ -46,7 +46,7 @@ impl Catalogue {
                     lexicon.question_candidate_key_v1(c.spelling) AS term,c.part_of_speech AS pos
              FROM learning_source.choice_candidates c
              WHERE c.archived_at IS NULL AND c.teaching_eligible AND c.answer_profile=$1
-               AND c.level<=$2 AND EXISTS (SELECT FROM learning_source.identities i WHERE i.next_id=c.entry_id)
+               AND c.level = ANY(public.cefr_levels_through($2)) AND EXISTS (SELECT FROM learning_source.identities i WHERE i.next_id=c.entry_id)
              LIMIT $3"
         ).bind(profile).bind(level).bind(LIMIT+1).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
         if rows.len() > LIMIT as usize {

@@ -354,16 +354,20 @@ pub async fn sources_for_questions(
     run: &RunRow,
     questions: &[QuestionRow],
 ) -> Result<SourceAccess, AppError> {
+    question_sources_for_user(tx, auth.subject, ids, run, questions).await
+}
+
+pub(super) async fn question_sources_for_user(
+    tx: &mut Tx<'_>,
+    user: Uuid,
+    ids: &[Uuid],
+    run: &RunRow,
+    questions: &[QuestionRow],
+) -> Result<SourceAccess, AppError> {
     let refs: Vec<_> = questions.iter().collect();
     let entries: Vec<_> = questions.iter().flat_map(question_entries).collect();
-    let mut access = source_access(
-        tx,
-        auth.subject,
-        ids,
-        SourceScope::Selected(&entries),
-        Some(run),
-    )
-    .await?;
+    let mut access =
+        source_access(tx, user, ids, SourceScope::Selected(&entries), Some(run)).await?;
     add_choice_sources(
         tx,
         &mut access,

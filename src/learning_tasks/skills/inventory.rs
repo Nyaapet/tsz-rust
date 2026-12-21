@@ -70,11 +70,22 @@ pub(crate) async fn prepare(
     auth: &AuthUser,
     input: &PreviewLearningPlan,
 ) -> Result<(CandidatePool, i64, LearningContext, SkillPreview), AppError> {
+    let (ctx, access, count) = service::plan_sources(tx, auth, &input.wordlist_ids).await?;
+    prepare_in_context(tx, auth.subject, input, ctx, access, count).await
+}
+
+pub(crate) async fn prepare_in_context(
+    tx: &mut Tx<'_>,
+    user_id: Uuid,
+    input: &PreviewLearningPlan,
+    ctx: LearningContext,
+    access: crate::learning_tasks::repository::SourceAccess,
+    count: i64,
+) -> Result<(CandidatePool, i64, LearningContext, SkillPreview), AppError> {
     let config = input
         .skill_config
         .as_ref()
         .ok_or_else(|| invalid("缺少练习配置"))?;
-    let (ctx, access, count) = service::plan_sources(tx, auth, &input.wordlist_ids).await?;
     let sources = access.learning_sources(&ctx.english_variant)?;
     let selections:HashMap<(Uuid,Uuid),_>=sqlx::query_as::<_,(Uuid,Uuid,Json<WordlistMeaningSelection>)>("SELECT wordlist_id,entry_id,meaning_selection FROM wordlist_items WHERE wordlist_id=ANY($1) AND entry_id IS NOT NULL AND meaning_selection IS NOT NULL")
  .bind(&input.wordlist_ids).fetch_all(&mut **tx).await.map_err(AppError::internal)?.into_iter().map(|(l,e,s)|((l,e),s)).collect();
@@ -100,7 +111,7 @@ pub(crate) async fn prepare(
             WHERE r.id=$1 AND r.user_id=$2 AND r.practice_mode='skill_v1' AND r.state='completed'
             AND t.wordlist_ids=$3 AND e.graded AND NOT e.independent
             AND (q.custom_item_id IS NULL OR (i.item_id=q.custom_item_id AND i.custom_word=q.answer_snapshot->'custom_word'))")
- .bind(run).bind(auth.subject).bind(&input.wordlist_ids).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
+ .bind(run).bind(user_id).bind(&input.wordlist_ids).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
         Some(keys.into_iter().collect::<HashSet<_>>())
     } else {
         None

@@ -77,7 +77,7 @@ pub(crate) fn valid_percent(value: &str) -> bool {
 }
 
 pub(crate) fn valid_level(value: &str) -> bool {
-    matches!(value, "A1" | "A2" | "B1" | "B2" | "C1" | "C2")
+    crate::cefr::rank(value).is_some()
 }
 
 pub(super) fn unique_node(

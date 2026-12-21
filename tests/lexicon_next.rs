@@ -8004,3 +8004,113 @@ async fn grammar_multi_sub_pos_negotiation(pool: PgPool) {
     assert_eq!(row["sub_pos_codes"], json!(["N-COUNT"]));
     assert!(row.get("sub_pos").is_none());
 }
+
+#[sqlx::test]
+async fn starter_flags_are_opt_in_default_off_and_separate(pool: PgPool) {
+    let actor = admin(&pool, &["words.access"]).await;
+    let state = AppState::for_test(pool.clone());
+    let (_, old) = request(&state, actor, "GET", "/capabilities", &Value::Null, &[]).await;
+    assert!(old.get("pre_a1_editing").is_none());
+    assert!(old.get("pre_a1_publishing").is_none());
+    let headers = [("x-tsz-next-pre-a1", "v1")];
+    for (editing, publishing) in [(false, false), (true, false), (false, true), (true, true)] {
+        {
+            sqlx::query("UPDATE pre_a1_controls SET editing=$1,publishing=$2")
+                .bind(editing)
+                .bind(publishing)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let (status, cap) = request(
+            &state,
+            actor,
+            "GET",
+            "/capabilities",
+            &Value::Null,
+            &headers,
+        )
+        .await;
+        assert_eq!(status, 200, "{cap}");
+        assert_eq!(cap["pre_a1_editing"], editing);
+        assert_eq!(cap["pre_a1_publishing"], publishing);
+        let mut tx = pool.begin().await.unwrap();
+        let result=sqlx::query("INSERT INTO lexicon_next.sentences(id,target_language,owner_id,revision,document,create_digest) VALUES(gen_random_uuid(),'en',$1,1,$2,'fixture')")
+            .bind(actor).bind(json!({"schema_version":1,"variants":[{"level":"Pre-A1"}]})).execute(&mut *tx).await;
+        assert_eq!(result.is_ok(), editing);
+        if let Err(e) = result {
+            assert_eq!(
+                e.as_database_error().unwrap().constraint(),
+                Some("pre_a1_control")
+            )
+        }
+        tx.rollback().await.unwrap();
+    }
+    let (status, _) = request(
+        &state,
+        admin(&pool, &[]).await,
+        "GET",
+        "/capabilities",
+        &Value::Null,
+        &headers,
+    )
+    .await;
+    assert_eq!(status, 403);
+}
+
+#[sqlx::test]
+async fn pre_a1_legacy_save_cannot_erase_hidden_levels(pool: PgPool) {
+    let actor = admin(&pool, EDIT).await;
+    let state = AppState::for_test(pool.clone());
+    sqlx::query("UPDATE pre_a1_controls SET editing=true")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let entry = create(&state, actor).await;
+    let path = format!("/entries/{}", entry["id"].as_str().unwrap());
+    let mut content = draft();
+    content["senses"][0]["level"] = json!("Pre-A1");
+    content["senses"][0]["definitions"][2]["level"] = json!("Pre-A1");
+    let modern = [
+        ("x-tsz-next-sense-metadata", "v1"),
+        ("x-tsz-next-definitions", "v1"),
+        ("x-tsz-next-pre-a1", "v1"),
+    ];
+    let old = &modern[..2];
+    let body = json!({"expected_revision":1,"draft":content});
+    let (status, saved) = request(&state, actor, "PUT", &path, &body, &modern).await;
+    assert_eq!(status, 200, "{saved}");
+    let (status, legacy) = request(&state, actor, "GET", &path, &Value::Null, old).await;
+    assert_eq!(status, 200, "{legacy}");
+    assert!(legacy["draft"]["senses"][0].get("level").is_none());
+    assert!(
+        legacy["draft"]["senses"][0]["definitions"][2]
+            .get("level")
+            .is_none()
+    );
+    let mut overwrite = json!({"expected_revision":saved["revision"],"draft":legacy["draft"]});
+    overwrite["draft"]["senses"][0]["definitions"][2]["text"] = json!("旧客户端编辑");
+    for headers in [old, &[]] {
+        let (status, problem) = request(&state, actor, "PUT", &path, &overwrite, headers).await;
+        assert_eq!(status, 422, "{problem}");
+        assert_eq!(problem["code"], "capability_unavailable");
+        let (_, current) = request(&state, actor, "GET", &path, &Value::Null, &modern).await;
+        assert_eq!(current, saved);
+    }
+    // An unupgraded process may still be serving when the schema changes.
+    let err=sqlx::query("INSERT INTO lexicon_next.draft_revisions(entry_id,revision,actor_id,document) VALUES($1,3,$2,$3)")
+       .bind(Uuid::parse_str(entry["id"].as_str().unwrap()).unwrap()).bind(actor).bind(&overwrite["draft"]).execute(&pool).await.unwrap_err();
+    assert_eq!(
+        err.as_database_error().unwrap().constraint(),
+        Some("pre_a1_editor_required")
+    );
+    let mut modern_edit = json!({"expected_revision":2,"draft":saved["draft"]});
+    modern_edit["draft"]["senses"][0]["definitions"][2]["text"] = json!("中心");
+    let (status, updated) = request(&state, actor, "PUT", &path, &modern_edit, &modern).await;
+    assert_eq!(status, 200, "{updated}");
+    assert_eq!(updated["revision"], 3);
+    assert_eq!(
+        updated["draft"]["senses"][0]["definitions"][2]["level"],
+        "Pre-A1"
+    );
+}

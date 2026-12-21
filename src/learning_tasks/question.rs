@@ -122,11 +122,7 @@ pub struct CandidatePool {
     pub candidates: Vec<Candidate>,
     pub exclusions: LearningExclusions,
 }
-fn rank(level: &str) -> Option<usize> {
-    ["A1", "A2", "B1", "B2", "C1", "C2"]
-        .iter()
-        .position(|l| *l == level)
-}
+use crate::cefr::rank;
 fn definition_level(d: &WordDefinitionV3) -> &str {
     match d {
         WordDefinitionV3::ZhDefinition { level, .. }
@@ -349,7 +345,9 @@ pub(super) fn build_with_policy(
                     pool.exclusions.context_dependent += 1;
                     continue;
                 }
-                if structured && !structured::within_level(&sense.level, &context.cefr_level) {
+                if (structured || context.cefr_level == "Pre-A1")
+                    && !structured::within_level(&sense.level, &context.cefr_level)
+                {
                     pool.exclusions.no_chinese_definition += 1;
                     continue;
                 }
@@ -363,7 +361,7 @@ pub(super) fn build_with_policy(
                         .and_then(definition_text)
                 };
                 let selected = standard_definition.or_else(|| {
-                    if !all_content {
+                    if !all_content || context.cefr_level == "Pre-A1" {
                         return None;
                     }
                     sense
@@ -726,5 +724,17 @@ mod tests {
         assert!(leaks(&format!("{} ＣＡＴ", "中".repeat(201)), "cat"));
         assert!(leaks("换行\nＤＯＮ’Ｔ", "don't"));
         assert!(!leaks("类别 category", "cat"));
+    }
+}
+
+#[test]
+fn pre_a1_order_and_unknown_levels() {
+    let levels = ["Pre-A1", "A1", "A2", "B1", "B2", "C1", "C2"];
+    for (i, a) in levels.iter().enumerate() {
+        for (j, b) in levels.iter().enumerate() {
+            assert_eq!(structured::within_level(a, b), i <= j, "{a} / {b}");
+        }
+        assert!(!structured::within_level("bad", a));
+        assert!(!structured::within_level(a, "unknown"));
     }
 }

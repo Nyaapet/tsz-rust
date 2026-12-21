@@ -402,7 +402,13 @@ fn resolve_prompt(frame: &FrameEvidence<'_>, scope: &Scope<'_>) -> Result<Choice
                     .any(|k| question::leaks(&r.definition, k))
         })
         .collect();
-    targets.sort_by_key(|r| (r.definition.chars().count(), r.source.definition_id));
+    targets.sort_by_key(|r| {
+        (
+            r.level == "Pre-A1",
+            r.definition.chars().count(),
+            r.source.definition_id,
+        )
+    });
     let target = *targets.first().ok_or(if selected.is_some() {
         "unselected_meaning"
     } else {

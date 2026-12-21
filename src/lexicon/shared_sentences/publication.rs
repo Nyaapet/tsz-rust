@@ -463,9 +463,10 @@ async fn publish_command(
     id: Uuid,
     key: Uuid,
     input: SentencePublicationInput,
-    historical_id: Option<Uuid>,
+    restore: Option<(Uuid, bool)>,
 ) -> Result<SharedSentence, AppError> {
     let actor = reviewer.actor_id;
+    let historical_id = restore.map(|(id, _)| id);
     let scope = if historical_id.is_some() {
         "lexicon.shared_sentence.rollback"
     } else {
@@ -514,6 +515,12 @@ async fn publish_command(
                 "已发布例句须先撤回，只有草稿可以恢复历史版本",
             ));
         }
+        crate::cefr::authorize_pre_a1_edit(
+            &mut tx,
+            restore.is_some_and(|(_, supports)| supports),
+            current.content.sentence.level == "Pre-A1" || content.sentence.level == "Pre-A1",
+        )
+        .await?;
         validate(&content)?;
         validate_targets(&mut tx, &content, None, None).await?;
         audio::normalize(&mut tx, actor, id, &mut content.sentence.en_text).await?;
@@ -596,7 +603,7 @@ pub async fn publish(
 }
 
 /// 将历史快照恢复到草稿；已公开例句必须先撤回，不创建或激活发布版本。
-#[utoipa::path(post,path="/api/v1/admin/lexicon/sentences/{id}/publications/{publication_id}/rollback",tag="admin-lexicon",security(("bearer_auth"=[])),params(("id"=Uuid,Path),("publication_id"=Uuid,Path),("Idempotency-Key"=Uuid,Header),("X-TSZ-Voice-Models"=Option<String>,Header,description="v1 支持已验证模型；旧读取隐藏模型配置并保护旧写"),("X-TSZ-Voice-Versions"=Option<String>,Header,description="v1 返回命名版本；v2 另返回正式音频引用；v3 支持分组继承；v4 支持显式官方 ID 局部池与推荐来源；v5 支持多选推荐来源。与 X-TSZ-Voice-Locales:v1 组合支持原生英语地区及补充音频；旧客户端读取兼容视图并拒绝有损保存。 v5 为旧整份多选推荐模型；v6 使用逐侧继承/独立、推荐来源数组、发音来源及归属；旧客户端读取兼容视图并保护旧写。",example="v1"),("X-TSZ-Sentence-Formatting"=Option<String>,Header,description="v1 返回完整句子格式；缺省或未知值隐藏新增格式，并保护旧保存。",example="v1")),request_body=SentencePublicationInput,responses((status=200,body=SharedSentence),(status=403,description="无发布权或非创建者"),(status=409,description="版本或引用冲突")))]
+#[utoipa::path(post,path="/api/v1/admin/lexicon/sentences/{id}/publications/{publication_id}/rollback",tag="admin-lexicon",security(("bearer_auth"=[])),params(("x-tsz-next-pre-a1"=Option<String>,Header,description="v1 required to edit or restore Pre-A1 material."),("id"=Uuid,Path),("publication_id"=Uuid,Path),("Idempotency-Key"=Uuid,Header),("X-TSZ-Voice-Models"=Option<String>,Header,description="v1 支持已验证模型；旧读取隐藏模型配置并保护旧写"),("X-TSZ-Voice-Versions"=Option<String>,Header,description="v1 返回命名版本；v2 另返回正式音频引用；v3 支持分组继承；v4 支持显式官方 ID 局部池与推荐来源；v5 支持多选推荐来源。与 X-TSZ-Voice-Locales:v1 组合支持原生英语地区及补充音频；旧客户端读取兼容视图并拒绝有损保存。 v5 为旧整份多选推荐模型；v6 使用逐侧继承/独立、推荐来源数组、发音来源及归属；旧客户端读取兼容视图并保护旧写。",example="v1"),("X-TSZ-Sentence-Formatting"=Option<String>,Header,description="v1 返回完整句子格式；缺省或未知值隐藏新增格式，并保护旧保存。",example="v1")),request_body=SentencePublicationInput,responses((status=200,body=SharedSentence),(status=403,description="无发布权或非创建者"),(status=409,description="版本或引用冲突")))]
 pub async fn rollback(
     State(state): State<AppState>,
     auth: AdminAuth,
@@ -620,7 +627,7 @@ pub async fn rollback(
             id,
             key,
             input,
-            Some(publication),
+            Some((publication, crate::cefr::supports_pre_a1(&headers))),
         )
         .await?,
     )

@@ -137,7 +137,7 @@ pub struct NextSentenceAnnotation {
 pub struct NextSentenceVariant {
     pub id: Uuid,
     pub locale: String,
-    #[schema(pattern = "^(A1|A2|B1|B2|C1|C2)$")]
+    #[schema(pattern = "^(Pre-A1|A1|A2|B1|B2|C1|C2)$")]
     pub level: String,
     pub content: RichTextV3,
     pub translations: Vec<NextSentenceTranslation>,

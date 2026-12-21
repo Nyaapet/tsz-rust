@@ -668,6 +668,7 @@ async fn page_rows(
     sqlx::query_as(
         "SELECT id,wordlist_ids FROM learning_tasks
          WHERE user_id=$1 AND state=$2 AND private_practice.readable(user_id,wordlist_ids)
+            AND NOT EXISTS(SELECT FROM starter_plans sp WHERE sp.task_id=learning_tasks.id)
             AND question_type <> ALL($3::text[]) AND ($4 OR generation_policy<>'mastery_v1')
             AND ($5 OR choice_policy IS DISTINCT FROM 'mixed_tiered_v1')
             AND ($6 OR follow_along_mode IS NULL) AND ($7 OR translation_mode IS NULL)
@@ -841,6 +842,7 @@ pub async fn list(
     let mut total: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM learning_tasks
          WHERE user_id=$1 AND state=$2 AND private_practice.readable(user_id,wordlist_ids)
+            AND NOT EXISTS(SELECT FROM starter_plans sp WHERE sp.task_id=learning_tasks.id)
             AND direct_practice_key IS NULL
             AND ($8 OR generation_policy<>'skill_v1') AND ($9 OR skill_text_config IS NULL) AND ($10 OR NOT COALESCE(skill_text_config->'question_types' ? 'dictation',false)) AND question_type <> ALL($3::text[]) AND ($4 OR generation_policy<>'mastery_v1')
             AND ($5 OR choice_policy IS DISTINCT FROM 'mixed_tiered_v1')

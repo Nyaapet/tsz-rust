@@ -64,7 +64,7 @@ pub struct NextExampleOptions {
     #[schema(minimum = 1, maximum = 12)]
     count: u8,
     /// Distinct CEFR levels. Leave empty for automatic selection.
-    #[schema(max_items = 6, value_type = Vec<CefrLevel>)]
+    #[schema(max_items = 7, value_type = Vec<CefrLevel>)]
     levels: Vec<String>,
     #[schema(max_length = 500)]
     scene: String,
@@ -81,7 +81,7 @@ fn valid_level(level: &str) -> bool {
 impl NextExampleOptions {
     fn valid(&self) -> bool {
         (1..=12).contains(&self.count)
-            && self.levels.len() <= 6
+            && self.levels.len() <= crate::cefr::LEVELS.len()
             && self
                 .levels
                 .iter()
@@ -377,6 +377,8 @@ pub struct GenerationCapability {
     pub dictionary_refresh: bool,
     #[serde(default)]
     pub example_review: bool,
+    #[serde(default)]
+    pub pre_a1_v1: bool,
 }
 
 #[derive(Default)]
@@ -693,6 +695,20 @@ async fn prepare<'a>(
     } else {
         GenerationCapability::default()
     };
+    if input
+        .example_options
+        .as_ref()
+        .is_some_and(|o| o.levels.iter().any(|l| l == "Pre-A1"))
+        && (!availability.pre_a1_v1
+            || !sqlx::query_scalar::<_, bool>(
+                "SELECT editing FROM pre_a1_controls WHERE singleton",
+            )
+            .fetch_one(&state.pool)
+            .await
+            .map_err(AppError::internal)?)
+    {
+        return Err(unavailable());
+    }
     // Never fall back to the legacy scope: it would reuse a different candidate.
     if input.example_options.is_some() && !(availability.generation && availability.example_review)
     {
@@ -855,6 +871,21 @@ fn validate_binding(output: &NextAgentResult, input: &NextAgentInput) -> Result<
         || output.base_revision != input.base_revision
         || output.snapshot_id != input.snapshot_id
         || !output.requires_human_review
+    {
+        return Err(unavailable());
+    }
+    // Do not let an older, six-band request acquire a new wire value from a model.
+    let proposals = &output.proposals;
+    if proposals.senses.iter().any(|s| s.level == "Pre-A1")
+        || proposals
+            .definitions
+            .iter()
+            .any(|d| d.english_level == Some(CefrLevel::PreA1))
+        || (proposals.examples.iter().any(|e| e.level == "Pre-A1")
+            && !input
+                .example_options
+                .as_ref()
+                .is_some_and(|o| o.levels.iter().any(|l| l == "Pre-A1")))
     {
         return Err(unavailable());
     }
@@ -1227,6 +1258,17 @@ mod tests {
     }
 
     #[test]
+    fn pre_a1_generation_requires_explicit_service_capability() {
+        let old: GenerationCapability =
+            serde_json::from_value(json!({"generation":true,"example_review":true})).unwrap();
+        let new: GenerationCapability = serde_json::from_value(
+            json!({"generation":true,"example_review":true,"pre_a1_v1":true}),
+        )
+        .unwrap();
+        assert!(!old.pre_a1_v1);
+        assert!(new.pre_a1_v1);
+    }
+    #[test]
     fn translated_examples_need_a_unique_translation_for_every_original_index() {
         let input: NextAgentInput = serde_json::from_value(json!({
             "run_id": Uuid::now_v7(), "base_revision":1,"snapshot_id":"a".repeat(64),
@@ -1250,6 +1292,16 @@ mod tests {
         assert!(validate_binding(&output, &input).is_err());
         output.proposals.translations[0].example = 0;
         validate_binding(&output, &input).unwrap();
+        output.proposals.examples[0].level = "Pre-A1".into();
+        assert!(validate_binding(&output, &input).is_err());
+        let mut explicit = input;
+        explicit
+            .example_options
+            .as_mut()
+            .unwrap()
+            .levels
+            .push("Pre-A1".into());
+        validate_binding(&output, &explicit).unwrap();
     }
 
     #[test]

@@ -5981,3 +5981,57 @@ async fn concurrent_public_previews_preserve_private_memberships(pool: PgPool) {
         assert_eq!(count, 1);
     }
 }
+
+#[sqlx::test]
+async fn pre_a1_excludes_higher_sense_even_with_easy_gloss(pool: PgPool) {
+    let f = fixture(&pool).await;
+    sqlx::query("UPDATE student_profiles SET cefr_level='Pre-A1' WHERE user_id=$1")
+        .bind(f.auth.subject)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE pre_a1_controls SET editing=true,publishing=true")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Four choices would be possible only by borrowing the fourth, A1, sense.
+    for (i, id) in f.entries.iter().enumerate() {
+        wordlists_support::next::republish(&pool, *id, |draft| {
+            if i < 3 {
+                draft["senses"][0]["level"] = json!("Pre-A1");
+            }
+            draft["senses"][0]["definitions"][0]["level"] = json!("Pre-A1");
+        })
+        .await;
+    }
+    let mut request = preview(&f);
+    request["choice_policy"] = json!("strict_tiered_v1");
+    request["practice_mode"] = json!("mastery_v1");
+    for _ in 0..2 {
+        let (status, body) = call_with_capabilities(
+            &f,
+            "POST",
+            "/api/v1/me/learning-plans/preview",
+            request.clone(),
+            DIRECT_CHOICE_CAPS,
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["can_create"], false, "{body}");
+        assert_eq!(body["eligible_count"], 0, "{body}");
+    }
+    wordlists_support::next::republish(&pool, f.entries[3], |draft| {
+        draft["senses"][0]["level"] = json!("Pre-A1");
+    })
+    .await;
+    let (status, body) = call_with_capabilities(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans/preview",
+        request,
+        DIRECT_CHOICE_CAPS,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["can_create"], true, "{body}");
+}

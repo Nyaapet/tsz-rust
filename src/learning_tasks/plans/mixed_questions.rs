@@ -520,7 +520,7 @@ async fn available_slots(
         FollowAlongLocale::EnUs
     };
     let prompts = if extra.follow_along.is_some() {
-        task_prompts(tx, &entries, locale).await?
+        task_prompts(tx, &entries, locale, &context.cefr_level).await?
     } else {
         Default::default()
     };

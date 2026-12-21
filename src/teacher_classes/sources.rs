@@ -372,11 +372,36 @@ pub(super) async fn prepare(
             goals.insert(key, g);
         }
     }
+    // Older fixed tasks have no Pre-A1 projections. Rebuild only absent profiles
+    // when the teacher explicitly confirms the same source set, without refresh.
+    let keep_sources = existing.is_some()
+        && refresh.is_empty()
+        && old.keys().copied().collect::<BTreeSet<_>>() == desired;
+    let missing_profiles: BTreeSet<String> = profiles
+        .iter()
+        .filter(|profile| {
+            keep_sources
+                && profile.starts_with("Pre-A1/")
+                && !previous.keys().any(|(p, _)| p == *profile)
+        })
+        .cloned()
+        .collect();
     let mut grants = Vec::new();
     for id in ids {
         if let Some(g) = old.remove(id)
             && !refresh.contains(id)
         {
+            if !missing_profiles.is_empty() {
+                let current = grant(tx, owner, *id).await?;
+                if current.revision != g.revision
+                    || current.grant_generation != g.grant_generation
+                    || current.public_generation != g.public_generation
+                    || current.content_hash != g.content_hash
+                {
+                    return Err(changed());
+                }
+                project(tx, owner, &current, &missing_profiles, mode, &mut goals).await?;
+            }
             grants.push(g);
             continue;
         }
@@ -489,7 +514,11 @@ pub(super) async fn store(tx: &mut Tx<'_>, task: Uuid, scope: &Scope) -> Result<
         .execute(&mut **tx)
         .await
         .map_err(AppError::internal)?;
-    for batch in scope.goals.chunks(250) {
+    insert_goals(tx, task, &scope.goals).await
+}
+
+pub(super) async fn insert_goals(tx: &mut Tx<'_>, task: Uuid, goals: &[Goal]) -> Result<()> {
+    for batch in goals.chunks(250) {
         sqlx::query("INSERT INTO class_goals(id,task_id,profile,unit_key,position,entry_id,archive_generation,exercise,sources,memberships)
         SELECT id,$1,profile,unit_key,position,entry_id,archive_generation,exercise,sources,memberships FROM jsonb_to_recordset($2)
         AS g(id uuid,profile text,unit_key text,position integer,entry_id uuid,archive_generation bigint,exercise jsonb,sources uuid[],memberships uuid[])")

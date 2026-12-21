@@ -148,6 +148,17 @@ pub async fn with_demo(
     locale: &str,
     side: &str,
 ) -> String {
+    with_demo_draft(pool, store, entry, locale, side, |_| {}).await
+}
+
+pub async fn with_demo_draft(
+    pool: &PgPool,
+    store: &dyn ObjectStore,
+    entry: Uuid,
+    locale: &str,
+    side: &str,
+    edit: impl FnOnce(&mut Value),
+) -> String {
     let mut tx = pool.begin().await.unwrap();
     let mut snapshot: Value = sqlx::query_scalar(
         "SELECT snapshot FROM lexicon_next.dictionary_publications WHERE entry_id=$1",
@@ -163,6 +174,7 @@ pub async fn with_demo(
     let key = format!("fixtures/{asset}.mp3");
     sqlx::query("INSERT INTO lexicon.audio_assets(id,object_key,source_key,content_type,size_bytes,locale,gender,original_name,created_by_admin_id) VALUES($1,$2,$2,'audio/mpeg',3,$3,'female','fixture.mp3',$4)")
         .bind(asset).bind(&key).bind(locale).bind(actor).execute(&mut *tx).await.unwrap();
+    edit(&mut snapshot["draft"]);
     snapshot["draft"]["form_editor"]["contents"][0]["regional_variants"][side]["pronunciations"]
         [0]["audio_assets"] = json!([{
         "id":asset,"locale":locale,"gender":"female","content_type":"audio/mpeg","size_bytes":3,

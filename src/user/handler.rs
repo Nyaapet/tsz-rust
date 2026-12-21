@@ -72,6 +72,9 @@ pub struct MeResponse {
     pub active_role: UserRole,
     #[schema(required = true)]
     pub learning_settings: Option<LearningSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub can_select_pre_a1: Option<bool>,
     pub onboarded: bool,
 }
 
@@ -93,7 +96,7 @@ pub struct UpdateLearningVariant {
     responses((status = 200, body = LearningSettingsResponse),
         (status = 401, description = "invalid_token"),
         (status = 403, description = "student or phone binding required"),
-        (status = 409, description = "cefr_level_locked or learning_settings_already_initialized"),
+        (status = 409, description = "cefr_level_locked, learning_settings_already_initialized or pre_a1_unavailable"),
         (status = 422, description = "invalid request body")))]
 pub async fn initialize_learning_settings(
     State(state): State<AppState>,
@@ -162,7 +165,18 @@ pub async fn me(
     } else {
         None
     };
+    let can_select_pre_a1 =
+        if student && learning_settings.is_none() && state.learning_skills_enabled {
+            let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
+            let ready =
+                crate::learning_tasks::plans::starter::admissible(&mut tx, auth.subject).await?;
+            tx.commit().await.map_err(AppError::internal)?;
+            ready
+        } else {
+            false
+        };
     Ok(Json(MeResponse {
+        can_select_pre_a1: can_select_pre_a1.then_some(true),
         active_role: user.active_role,
         user,
         onboarded: !student || learning_settings.is_some(),
@@ -195,21 +209,62 @@ pub async fn update_learning_settings(
     write_learning_settings(state, auth, LearningSettingsWrite::Legacy(settings)).await
 }
 
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PromoteLevel {
+    pub idempotency_key: uuid::Uuid,
+    #[serde(deserialize_with = "crate::user::model::deserialize_string_enum")]
+    pub target_level: PromotionTarget,
+}
+#[derive(Deserialize, ToSchema)]
+pub enum PromotionTarget {
+    A1,
+}
+
+#[utoipa::path(post,path="/api/v1/me/learning-settings/promote",tag="user",
+ security(("bearer_auth"=[])),request_body=PromoteLevel,
+ responses((status=200,body=LearningSettingsResponse),(status=401,description="invalid_token"),
+ (status=403,description="student or phone binding required"),(status=409,description="cefr_level_locked or learning_settings_required"),
+ (status=422,description="invalid request body")))]
+pub async fn promote(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiJson(input): ApiJson<PromoteLevel>,
+) -> Result<Json<LearningSettingsResponse>, AppError> {
+    write_learning_settings(
+        state,
+        auth,
+        LearningSettingsWrite::Promote(input.idempotency_key),
+    )
+    .await
+}
+
 async fn write_learning_settings(
     state: AppState,
     auth: AuthUser,
     settings: LearningSettingsWrite,
 ) -> Result<Json<LearningSettingsResponse>, AppError> {
     let learning_settings = UserRepository::new(state.pool.clone())
-        .write_learning_settings(auth.subject, auth.security_version, settings)
+        .write_learning_settings(
+            auth.subject,
+            auth.security_version,
+            settings,
+            state.learning_skills_enabled,
+        )
         .await
         .map_err(|error| match error {
+            SaveLearningSettingsError::Course(error) => error,
             SaveLearningSettingsError::InvalidSession => {
                 AppError::unauthorized(ErrorCode::InvalidToken, "invalid token")
             }
             SaveLearningSettingsError::StudentRequired => AppError::forbidden(
                 ErrorCode::Forbidden,
                 "learning settings require a student profile",
+            ),
+            SaveLearningSettingsError::PreA1Unavailable => AppError::conflict(
+                ErrorCode::PreA1Unavailable,
+                Some("cefr_level"),
+                "Pre-A1 is not available",
             ),
             SaveLearningSettingsError::LevelLocked => AppError::conflict(
                 ErrorCode::CefrLevelLocked,

@@ -48,6 +48,12 @@ async fn wordlist_practice_migration_roundtrip_refuses_custom_fact_loss(pool: Pg
 #[sqlx::test]
 async fn empty_down_up_roundtrip(pool: PgPool) {
     sqlx::raw_sql(include_str!(
+        "../migrations/20261221161002_starter_course.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
         "../migrations/20261220143000_initial_choice_batches.down.sql"
     ))
     .execute(&pool)
@@ -286,4 +292,72 @@ async fn skill_schema_preserves_legacy_and_guards_down(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(modes, ["mastery_v1", "skill_v1"]);
+}
+
+#[sqlx::test]
+async fn pre_a1_snapshot_round_trip_preserves_history_and_guards_new_data(pool: PgPool) {
+    let down = include_str!("../migrations/20261221161003_learning_settings_snapshot.down.sql");
+    let up = include_str!("../migrations/20261221161003_learning_settings_snapshot.up.sql");
+    sqlx::raw_sql(down).execute(&pool).await.unwrap();
+    let user = uuid::Uuid::now_v7();
+    sqlx::query("INSERT INTO users(id,email,password_hash,display_name) VALUES($1,'test@example.test','hash','schema')").bind(user).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO learning_tasks(id,user_id,name,task_type,wordlist_ids,create_key,create_hash,generation_policy) SELECT gen_random_uuid(),$1,'old','longterm',ARRAY[gen_random_uuid()],gen_random_uuid(),'hash',policy FROM unnest(ARRAY['legacy_v1','coverage_v1']) policy").bind(user).execute(&pool).await.unwrap();
+    for _ in 0..2 {
+        sqlx::raw_sql(up).execute(&pool).await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM learning_tasks WHERE settings_snapshot IS NULL"
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            2
+        );
+        sqlx::raw_sql(down).execute(&pool).await.unwrap();
+    }
+    sqlx::raw_sql(up).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE learning_tasks SET settings_snapshot=jsonb_build_object('cefr_level','Pre-A1','english_variant','BrE')").execute(&pool).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let err = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
+    assert!(err.to_string().contains("Pre-A1"), "{err}");
+    tx.rollback().await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM learning_tasks WHERE settings_snapshot->>'cefr_level'='Pre-A1'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        2
+    );
+}
+
+#[sqlx::test]
+async fn pre_a1_deployment_undo_restores_ledger_and_is_atomic_on_refusal(pool: PgPool) {
+    use tsz_rust::deployment_migrations::undo;
+    const BASE: i64 = 20261221160000;
+    const NEW: i64 = 20261221161003;
+    let report = undo(&pool, BASE, NEW).await.unwrap();
+    assert_eq!(report.current_version, BASE);
+    let original: String = sqlx::query_scalar(
+        "SELECT pg_get_functiondef('check_in_personal(uuid,date)'::regprocedure)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!original.contains("settings_snapshot"));
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    let user = uuid::Uuid::now_v7();
+    sqlx::query("INSERT INTO users(id,email,password_hash,display_name) VALUES($1,'test@example.test','hash','schema')").bind(user).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO pre_a1_pilot_students(user_id) VALUES($1)")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let err = undo(&pool, BASE, NEW).await.unwrap_err();
+    assert!(format!("{err:#}").contains("enrollment exists"), "{err:#}");
+    let intact:(i64,bool,bool)=sqlx::query_as("SELECT (SELECT count(*) FROM _sqlx_migrations WHERE version>$1 AND success),
+        EXISTS(SELECT FROM pre_a1_pilot_students WHERE user_id=$2),
+        EXISTS(SELECT FROM information_schema.columns WHERE table_name='learning_tasks' AND column_name='settings_snapshot') AND EXISTS(SELECT FROM pre_a1_controls)").bind(BASE).bind(user).fetch_one(&pool).await.unwrap();
+    assert_eq!(intact, (4, true, true));
 }

@@ -2082,6 +2082,16 @@ impl LexiconService {
         crate::lexicon::shared_forms::preserve_pronunciation_slots(&mut tx, entry_id, &mut forms)
             .await?;
         let mut meanings = historical.meanings;
+        crate::cefr::authorize_pre_a1_edit(
+            &mut tx,
+            self.pre_a1_supported,
+            crate::cefr::contains_pre_a1(&record.meanings)
+                || crate::cefr::contains_pre_a1(
+                    &serde_json::to_value(&meanings).map_err(serialization_error)?,
+                ),
+        )
+        .await?;
+
         canonicalize_v3_forms(&mut forms)?;
         normalize_form_regularity(&mut forms, None);
         crate::lexicon::v3_contract::normalize_sentence_translations(&mut meanings);
@@ -2656,6 +2666,12 @@ impl LexiconService {
         };
         let previous_meanings = serde_json::to_value(&meanings).map_err(serialization_error)?;
         let meanings = proposed_meanings;
+        crate::cefr::authorize_pre_a1_edit(
+            &mut transaction,
+            self.pre_a1_supported,
+            crate::cefr::contains_pre_a1(&previous_meanings),
+        )
+        .await?;
         crate::admin::permissions::content::require_changes(
             &authorization,
             "words",
@@ -2926,6 +2942,15 @@ impl LexiconService {
                 current_revision: record.revision,
             });
         }
+        crate::cefr::authorize_pre_a1_edit(
+            &mut transaction,
+            self.pre_a1_supported,
+            crate::cefr::contains_pre_a1(&record.meanings)
+                || crate::cefr::contains_pre_a1(
+                    &serde_json::to_value(&content).map_err(serialization_error)?,
+                ),
+        )
+        .await?;
         let mut compatibility_meanings: DraftMeaningsStepContentV3 =
             serde_json::from_value(record.meanings).map_err(serialization_error)?;
         crate::lexicon::v3_contract::normalize_sentence_translations(&mut compatibility_meanings);
@@ -6027,6 +6052,8 @@ async fn replace_dubbing_audio_internal(
     } else {
         crate::speech::audio_updates::ensure_audio_only(&before, value)?;
     }
+    // This worker just verified an audio-only change against the locked revision.
+    crate::cefr::authorize_pre_a1_edit(tx, true, crate::cefr::contains_pre_a1(&before[1])).await?;
     let mut forms = decode_audio_forms(&value[0])?;
     let meanings: DraftMeaningsStepContentV3 =
         serde_json::from_value(value[1].clone()).map_err(crate::error::AppError::internal)?;

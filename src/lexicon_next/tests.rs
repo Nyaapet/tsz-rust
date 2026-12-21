@@ -117,6 +117,75 @@ fn representative_language_structures_preserve_core_identity_without_enabling_ca
 }
 
 #[test]
+fn legacy_entry_projection_hides_pre_a1_levels_until_negotiated() {
+    let entry = NextEntry {
+        dialect_senses: None,
+        sentence_resources: None,
+        creation_detection: None,
+        id: Uuid::now_v7(),
+        medium_locale: None,
+        target_language: "en".into(),
+        kind: NextEntryKind::Word,
+        owner_id: Uuid::now_v7(),
+        revision: 1,
+        updated_at: chrono::Utc::now(),
+        draft: NextDraft {
+            form_question_eligibility: vec![],
+            grammar_structures: None,
+            sense_groups: None,
+            schema_version: 1,
+            headword: "cat".into(),
+            forms: vec![],
+            form_editor: None,
+            senses: vec![NextSense {
+                tag_ids: None,
+                relation_tags: None,
+                form_group_ids: None,
+                component_usages: None,
+                relations: None,
+                sentence_ids: None,
+                no_equivalents: vec![],
+                level: Some("Pre-A1".into()),
+                frequency: None,
+                depends_on_context: None,
+                sub_pos: None,
+                sense_group_id: None,
+                id: Uuid::now_v7(),
+                part_of_speech: None,
+                definitions: vec![NextDefinition {
+                    level: Some("Pre-A1".into()),
+                    grammar_unbound: None,
+                    content: None,
+                    associations: None,
+                    voice_profile: None,
+                    audio_assets: vec![],
+                    id: Uuid::now_v7(),
+                    grammar_structure_id: None,
+                    locale: "zh-Hans".into(),
+                    text: "猫".into(),
+                    style: NextDefinitionStyle::Definition,
+                }],
+                equivalents: vec![],
+            }],
+        },
+    };
+    let legacy = super::entry_for_client(entry.clone(), &axum::http::HeaderMap::new()).unwrap();
+    assert_eq!(legacy.draft.senses[0].level, None);
+    assert_eq!(legacy.draft.senses[0].definitions[0].level, None);
+
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("x-tsz-next-pre-a1", "v1".parse().unwrap());
+    headers.insert("x-tsz-next-sense-metadata", "v1".parse().unwrap());
+    headers.insert("x-tsz-next-definitions", "v1".parse().unwrap());
+    let negotiated = super::entry_for_client(entry, &headers).unwrap();
+    assert_eq!(negotiated.draft.senses[0].level.as_deref(), Some("Pre-A1"));
+    assert_eq!(
+        negotiated.draft.senses[0].definitions[0].level.as_deref(),
+        Some("Pre-A1")
+    );
+}
+
+#[test]
 fn openapi_declares_closed_drafts_and_distinct_endpoints() {
     use utoipa::OpenApi;
     let spec = serde_json::to_value(crate::openapi::ApiDoc::openapi()).unwrap();

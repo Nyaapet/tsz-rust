@@ -134,11 +134,14 @@ async fn authorize(
         ));
     }
     let query = if claim.kind == "entry" {
-        "SELECT created_by_admin_id FROM lexicon.entries WHERE id=$1 AND archived_at IS NULL AND content_schema_version=3"
+        r#"SELECT e.created_by_admin_id, jsonb_path_exists(p.meanings, '$.**.level ? (@ == "Pre-A1")')
+           FROM lexicon.entries e JOIN lexicon.entry_editor_projection p ON p.entry_id=e.id
+           WHERE e.id=$1 AND e.archived_at IS NULL AND e.content_schema_version=3"#
     } else {
-        "SELECT created_by_admin_id FROM lexicon.shared_sentences WHERE id=$1 AND deleted_at IS NULL"
+        "SELECT created_by_admin_id, (content->>'level'='Pre-A1') IS TRUE
+         FROM lexicon.shared_sentences WHERE id=$1 AND deleted_at IS NULL"
     };
-    let owner: Uuid = sqlx::query_scalar(query)
+    let (owner, starter): (Uuid, bool) = sqlx::query_as(query)
         .bind(claim.owner)
         .fetch_optional(&mut **tx)
         .await
@@ -151,7 +154,9 @@ async fn authorize(
             "sentences.edit"
         },
         owner,
-    )
+    )?;
+    // Renew checks the live content again before each provider call.
+    crate::cefr::authorize_pre_a1_edit(tx, true, starter).await
 }
 
 async fn snapshot(conn: &mut sqlx::PgConnection, claim: &Claim) -> Result<(i64, Value), AppError> {

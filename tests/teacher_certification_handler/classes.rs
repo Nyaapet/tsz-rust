@@ -2015,3 +2015,169 @@ mod assignment_practice;
 
 #[path = "assignment_reports.rs"]
 mod assignment_reports;
+
+#[sqlx::test]
+async fn starter_missing_class_profile_requires_teacher_confirmation(pool: PgPool) {
+    let (owner, learner, class, list) = class_task_fixture(pool.clone()).await;
+    let state = AppState::for_test(pool.clone());
+    let token = state.token_manager.generate(owner, "student").unwrap();
+    let url = format!("{CLASSES}/{class}/wordlists");
+    let make = |revision: i64| json!({"wordlist_ids":[list],"revision":revision,"refresh_ids":[]});
+    let mut input = make(0);
+    let p = send(
+        &state,
+        "POST",
+        &format!("{url}/preview"),
+        &token,
+        input.clone(),
+    )
+    .await
+    .1;
+    input["fingerprint"] = p["fingerprint"].clone();
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    assert_eq!(send(&state, "PUT", &url, &token, input).await.0, 204, "{p}");
+    let prior: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM class_goals WHERE task_id=$1 AND profile NOT LIKE 'Pre-A1/%' ORDER BY id",
+    )
+    .bind(class)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(prior.len(), 12);
+    let existing = state.token_manager.generate(learner, "student").unwrap();
+    let original = student_read(&state, &existing, "/api/v1/me/class-tasks").await;
+    let work = original["items"][0]["id"].as_str().unwrap();
+    let issued = student_read(
+        &state,
+        &existing,
+        &format!("/api/v1/me/class-tasks/{work}/next"),
+    )
+    .await;
+    assert!(issued["question"]["id"].is_string(), "{issued}");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM class_goals WHERE task_id=$1 AND profile LIKE 'Pre-A1/%'"
+        )
+        .bind(class)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        0
+    );
+    let child = user(&pool).await;
+    sqlx::query("INSERT INTO student_profiles(user_id,cefr_level,english_variant) VALUES($1,'Pre-A1','AmE')").bind(child).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO class_members(id,class_id,student_id,status,joined_at) VALUES(gen_random_uuid(),$1,$2,'approved',now())").bind(class).bind(child).execute(&pool).await.unwrap();
+    let daily = json!({"class_ids":[class],"name":"练习","kind":"daily","question_type":"spelling","wordlist_ids":[list],"start_date":null,"end_date":null,"daily_count":1});
+    let (status, summary) = send(
+        &state,
+        "POST",
+        "/api/v1/teacher/tasks/preview",
+        &token,
+        daily,
+    )
+    .await;
+    assert_eq!(status, 200, "{summary}");
+    assert_eq!(
+        summary["participating"], 1,
+        "disabled pilot should not generate an extra profile"
+    );
+    let mut next = make(1);
+    let preview = send(
+        &state,
+        "POST",
+        &format!("{url}/preview"),
+        &token,
+        next.clone(),
+    )
+    .await
+    .1;
+    assert_eq!(preview["min_questions"], 0, "{preview}");
+    assert!(
+        preview.get("missing_starter_students").is_none(),
+        "{preview}"
+    );
+    // Even an old teacher whose preview omits the warning must not commit zero supply.
+    let mut old_confirmation = next.clone();
+    old_confirmation["fingerprint"] = preview["fingerprint"].clone();
+    old_confirmation["idempotency_key"] = json!(Uuid::now_v7());
+    let (status, problem) = send(&state, "PUT", &url, &token, old_confirmation).await;
+    assert_eq!(status, 422, "{problem}");
+    let modern = |body: Value| {
+        let req = Request::builder()
+            .method("POST")
+            .uri(format!("{url}/preview"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-tsz-next-pre-a1", "v1")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let router = tsz_rust::router(state.clone());
+        async move {
+            let response = router.oneshot(req).await.unwrap();
+            assert_eq!(response.status(), 200);
+            serde_json::from_slice::<Value>(
+                &response.into_body().collect().await.unwrap().to_bytes(),
+            )
+            .unwrap()
+        }
+    };
+    assert_eq!(modern(next.clone()).await["missing_starter_students"], 1);
+    sqlx::query("UPDATE pre_a1_controls SET admitting=true")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let preview = modern(next.clone()).await;
+    assert_eq!(preview["min_questions"], 1, "{preview}");
+    next["fingerprint"] = preview["fingerprint"].clone();
+    next["idempotency_key"] = json!(Uuid::now_v7());
+    assert_eq!(send(&state, "PUT", &url, &token, next.clone()).await.0, 204);
+    assert_eq!(send(&state, "PUT", &url, &token, next).await.0, 204);
+    let current: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM class_goals WHERE task_id=$1 AND profile NOT LIKE 'Pre-A1/%' ORDER BY id",
+    )
+    .bind(class)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(current, prior);
+    let extra: Vec<String> = sqlx::query_scalar(
+        "SELECT profile FROM class_goals WHERE task_id=$1 AND profile LIKE 'Pre-A1/%'",
+    )
+    .bind(class)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(extra, ["Pre-A1/AmE"]);
+    let reply = json!({"question_id":issued["question"]["id"],"answer":"one","idempotency_key":Uuid::now_v7()});
+    let (status, feedback) = send(
+        &state,
+        "POST",
+        &format!("/api/v1/me/class-tasks/{work}/answers"),
+        &existing,
+        reply,
+    )
+    .await;
+    assert_eq!(status, 200, "{feedback}");
+    assert_eq!(feedback["correct"], true);
+    let student = state.token_manager.generate(child, "student").unwrap();
+    let (code, _) = send(
+        &state,
+        "POST",
+        "/api/v1/me/learning-settings/promote",
+        &student,
+        json!({"target_level":"A1","idempotency_key":Uuid::now_v7()}),
+    )
+    .await;
+    assert_eq!(code, 200);
+    for (user, expected) in [(child, "Pre-A1/AmE"), (learner, "A1/BrE")] {
+        let profile: String = sqlx::query_scalar(
+            "SELECT profile FROM class_works WHERE task_id=$1 AND student_id=$2",
+        )
+        .bind(class)
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(profile, expected);
+    }
+}

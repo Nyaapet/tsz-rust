@@ -81,6 +81,7 @@ pub(super) async fn save_changes(
     draft: &NextDraft,
     changes: Vec<NextSentenceDraftChange>,
     run: Option<&str>,
+    pre_a1: bool,
 ) -> Result<(), AppError> {
     if changes.is_empty() {
         return Ok(());
@@ -98,6 +99,7 @@ pub(super) async fn save_changes(
         .collect();
     let mut groups = BTreeMap::<Uuid, Vec<NextSentenceDraftChange>>::new();
     for mut change in changes {
+        super::require_pre_a1(pre_a1, change.variant.level == "Pre-A1")?;
         if change.expected_revision.is_some_and(|v| v < 1)
             || change.id.is_nil()
             || !refs.contains(&change.id)
@@ -138,6 +140,7 @@ pub(super) async fn save_changes(
             }
             document =
                 serde_json::from_value::<NextSentenceDraft>(value).map_err(AppError::internal)?;
+            super::authorize_pre_a1_edit(conn, pre_a1, sentences::has_pre_a1(&document)).await?;
         } else {
             access.require("sentences.create")?;
             if expected.is_some() {

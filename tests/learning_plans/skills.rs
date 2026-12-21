@@ -1424,3 +1424,6 @@ async fn skill_custom_requires_three_distinct_list_words(pool: PgPool) {
     let p = api(&s, &a, "POST", &path, b).await;
     assert_eq!(p["skill_preview"]["main_count"], 1, "{p}");
 }
+
+#[path = "skills/pre_a1.rs"]
+mod pre_a1;

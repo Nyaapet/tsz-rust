@@ -299,6 +299,7 @@ pub async fn copy_draft(
     let mut timing = SaveTiming::new(save.draft.senses.len());
     let options = || repository::SaveOptions {
         capabilities: repository::SaveCapabilities {
+            pre_a1: true,
             sentence_drafts: true,
             relations: true,
             pairs: true,

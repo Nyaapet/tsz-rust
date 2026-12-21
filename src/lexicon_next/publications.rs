@@ -52,6 +52,14 @@ fn decode(
     }
     let mut snapshot: NextPublicationSnapshot =
         serde_json::from_value(snapshot).map_err(AppError::internal)?;
+    super::require_pre_a1(
+        super::supports_pre_a1(headers),
+        super::requires_pre_a1(&snapshot.draft)
+            || snapshot
+                .sentence_resources
+                .iter()
+                .any(|s| super::sentences::has_pre_a1(&s.draft)),
+    )?;
     super::grammar::project(
         &mut snapshot.draft,
         super::supports_grammar_multi_sub_pos(headers),
@@ -147,7 +155,7 @@ fn for_reader(
     publication
 }
 
-#[utoipa::path(get, path="/api/v1/admin/lexicon-next/entries/{id}/publication", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-grammar"=Option<String>,Header,description="v1 enables grammar structures and definition bindings."),("x-tsz-next-grammar-multi-sub-pos"=Option<String>,Header,description="v1 with x-tsz-next-grammar: v1 enables sub_pos_codes arrays. Unnegotiated clients cannot read or overwrite multiple tags."),("x-tsz-next-definition-associations"=Option<String>,Header,description="v1 includes associations on English definitions. Requires x-tsz-next-definitions: v1. Omit associations to preserve links for an unchanged definition, or send [] to remove links."),("x-tsz-next-definitions"=Option<String>,Header,description="v1 enables negotiation of additional definition fields."),("x-tsz-next-sense-group-subtitles"=Option<String>,Header,description="v1 negotiates optional bilingual sense group subtitles. Omission hides them and preserves them by group ID on draft saves."),("x-tsz-next-dedicated-forms"=Option<String>,Header,description="v1 exposes bindings between dedicated form groups and senses."),("X-TSZ-Reading-Spelling-Speech"=Option<String>,Header,description="v1 exposes per-reading spelling audio settings"),("x-tsz-next-published-sentence-texts"=Option<String>,Header,description="v1 returns frozen plain text and translations for word readers without sentences.access. Full sentence resources always require sentences.access."),("x-tsz-next-component-usages"=Option<String>,Header,description="v1 includes phrase component word links by sense."),("x-tsz-next-form-questions"=Option<String>,Header,description="v1 exposes concrete form question eligibility"),("id"=Uuid, Path),("x-tsz-next-dialect-pairs"=Option<String>, Header, description="v1: only reciprocal currently published peers are navigable")), responses((status=200, body=NextPublicationState), (status=401), (status=403), (status=404),(status=422,description="Upgrade required for multiple grammar tags.")))]
+#[utoipa::path(get, path="/api/v1/admin/lexicon-next/entries/{id}/publication", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-pre-a1"=Option<String>,Header,description="v1 enables Pre-A1 levels. Unnegotiated readers receive a restricted view or capability_unavailable. Saving a draft containing hidden levels requires v1."),("x-tsz-next-grammar"=Option<String>,Header,description="v1 enables grammar structures and definition bindings."),("x-tsz-next-grammar-multi-sub-pos"=Option<String>,Header,description="v1 with x-tsz-next-grammar: v1 enables sub_pos_codes arrays. Unnegotiated clients cannot read or overwrite multiple tags."),("x-tsz-next-definition-associations"=Option<String>,Header,description="v1 includes associations on English definitions. Requires x-tsz-next-definitions: v1. Omit associations to preserve links for an unchanged definition, or send [] to remove links."),("x-tsz-next-definitions"=Option<String>,Header,description="v1 enables negotiation of additional definition fields."),("x-tsz-next-sense-group-subtitles"=Option<String>,Header,description="v1 negotiates optional bilingual sense group subtitles. Omission hides them and preserves them by group ID on draft saves."),("x-tsz-next-dedicated-forms"=Option<String>,Header,description="v1 exposes bindings between dedicated form groups and senses."),("X-TSZ-Reading-Spelling-Speech"=Option<String>,Header,description="v1 exposes per-reading spelling audio settings"),("x-tsz-next-published-sentence-texts"=Option<String>,Header,description="v1 returns frozen plain text and translations for word readers without sentences.access. Full sentence resources always require sentences.access."),("x-tsz-next-component-usages"=Option<String>,Header,description="v1 includes phrase component word links by sense."),("x-tsz-next-form-questions"=Option<String>,Header,description="v1 exposes concrete form question eligibility"),("id"=Uuid, Path),("x-tsz-next-dialect-pairs"=Option<String>, Header, description="v1: only reciprocal currently published peers are navigable")), responses((status=200, body=NextPublicationState), (status=401), (status=403), (status=404),(status=422,description="Upgrade required for multiple grammar tags.")))]
 pub async fn read(
     State(state): State<AppState>,
     auth: AdminAuth,
@@ -462,6 +470,22 @@ async fn prepare(
             .map(|v| issue(v.node_id, &v.field, &v.message)),
     );
     let sentence_resources = locked_sentences(tx, access, &entry).await?;
+    if super::requires_pre_a1(&entry.draft)
+        || sentence_resources
+            .iter()
+            .any(|s| super::sentences::has_pre_a1(&s.draft))
+    {
+        super::require_pre_a1(super::supports_pre_a1(headers), true)?;
+        if !sqlx::query_scalar::<_, bool>(
+            "SELECT publishing FROM pre_a1_controls WHERE singleton FOR SHARE",
+        )
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::internal)?
+        {
+            return Err(language::unavailable());
+        }
+    }
     for variant in entry
         .draft
         .grammar_structures
@@ -1105,7 +1129,7 @@ fn completeness(id: Uuid, draft: &NextDraft, medium: &str) -> Vec<NextPublicatio
     issues
 }
 
-#[utoipa::path(post, path="/api/v1/admin/lexicon-next/entries/{id}/publication-preview", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-grammar"=Option<String>,Header,description="v1 enables grammar structures and definition bindings."),("x-tsz-next-grammar-multi-sub-pos"=Option<String>,Header,description="v1 with x-tsz-next-grammar: v1 enables sub_pos_codes arrays. Unnegotiated clients cannot read or overwrite multiple tags."),("x-tsz-next-sentence-review-items"=Option<String>,Header,description="v1 exposes precise example review locations without changing the publication gate"),("x-tsz-follow-along-readiness"=Option<String>, Header, description="v1 exposes follow-along readiness by accent"),("id"=Uuid, Path),("X-TSZ-Test-Run"=Option<String>, Header, description="正式配音使用词条所属的隔离批次")), request_body=NextPublicationBase, responses((status=200, body=NextPublicationPreview), (status=401), (status=403), (status=404), (status=409), (status=422), (status=503)))]
+#[utoipa::path(post, path="/api/v1/admin/lexicon-next/entries/{id}/publication-preview", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-pre-a1"=Option<String>,Header,description="v1 enables Pre-A1 levels. Unnegotiated readers receive a restricted view or capability_unavailable. Saving a draft containing hidden levels requires v1."),("x-tsz-next-grammar"=Option<String>,Header,description="v1 enables grammar structures and definition bindings."),("x-tsz-next-grammar-multi-sub-pos"=Option<String>,Header,description="v1 with x-tsz-next-grammar: v1 enables sub_pos_codes arrays. Unnegotiated clients cannot read or overwrite multiple tags."),("x-tsz-next-sentence-review-items"=Option<String>,Header,description="v1 exposes precise example review locations without changing the publication gate"),("x-tsz-follow-along-readiness"=Option<String>, Header, description="v1 exposes follow-along readiness by accent"),("id"=Uuid, Path),("X-TSZ-Test-Run"=Option<String>, Header, description="正式配音使用词条所属的隔离批次")), request_body=NextPublicationBase, responses((status=200, body=NextPublicationPreview), (status=401), (status=403), (status=404), (status=409), (status=422), (status=503)))]
 pub(crate) async fn preview(
     axum::Extension(deadline): axum::Extension<crate::reliability::PublicationPreviewDeadline>,
     State(state): State<AppState>,
@@ -1401,7 +1425,7 @@ pub(super) async fn preview_entry(
     }
 }
 
-#[utoipa::path(post, path="/api/v1/admin/lexicon-next/entries/{id}/publications", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-grammar"=Option<String>,Header,description="v1 enables grammar structures and definition bindings."),("x-tsz-next-grammar-multi-sub-pos"=Option<String>,Header,description="v1 with x-tsz-next-grammar: v1 enables sub_pos_codes arrays. Unnegotiated clients cannot read or overwrite multiple tags."),("x-tsz-next-definition-associations"=Option<String>,Header,description="v1 includes associations on English definitions. Requires x-tsz-next-definitions: v1. Omit associations to preserve links for an unchanged definition, or send [] to remove links."),("x-tsz-next-definitions"=Option<String>,Header,description="v1 enables negotiation of additional definition fields."),("x-tsz-next-sense-group-subtitles"=Option<String>,Header,description="v1 negotiates optional bilingual sense group subtitles. Omission hides them and preserves them by group ID on draft saves."),("x-tsz-next-dedicated-forms"=Option<String>,Header,description="v1 exposes bindings between dedicated form groups and senses."),("X-TSZ-Reading-Spelling-Speech"=Option<String>,Header,description="v1 exposes per-reading spelling audio settings"),("x-tsz-next-published-sentence-texts"=Option<String>,Header,description="v1 includes frozen sentence texts on a restricted response, including idempotent replay."),("X-TSZ-Test-Run"=Option<String>, Header, description="专用测试管理员的独占批次"),("x-tsz-next-component-usages"=Option<String>,Header,description="v1 includes phrase component word links by sense."),("x-tsz-next-form-questions"=Option<String>,Header,description="v1 exposes concrete form question eligibility"),("id"=Uuid, Path)), request_body=NextPublishInput, responses((status=200, body=NextPublication), (status=401), (status=403), (status=404), (status=409), (status=422), (status=503)))]
+#[utoipa::path(post, path="/api/v1/admin/lexicon-next/entries/{id}/publications", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-pre-a1"=Option<String>,Header,description="v1 enables Pre-A1 levels. Unnegotiated readers receive a restricted view or capability_unavailable. Saving a draft containing hidden levels requires v1."),("x-tsz-next-grammar"=Option<String>,Header,description="v1 enables grammar structures and definition bindings."),("x-tsz-next-grammar-multi-sub-pos"=Option<String>,Header,description="v1 with x-tsz-next-grammar: v1 enables sub_pos_codes arrays. Unnegotiated clients cannot read or overwrite multiple tags."),("x-tsz-next-definition-associations"=Option<String>,Header,description="v1 includes associations on English definitions. Requires x-tsz-next-definitions: v1. Omit associations to preserve links for an unchanged definition, or send [] to remove links."),("x-tsz-next-definitions"=Option<String>,Header,description="v1 enables negotiation of additional definition fields."),("x-tsz-next-sense-group-subtitles"=Option<String>,Header,description="v1 negotiates optional bilingual sense group subtitles. Omission hides them and preserves them by group ID on draft saves."),("x-tsz-next-dedicated-forms"=Option<String>,Header,description="v1 exposes bindings between dedicated form groups and senses."),("X-TSZ-Reading-Spelling-Speech"=Option<String>,Header,description="v1 exposes per-reading spelling audio settings"),("x-tsz-next-published-sentence-texts"=Option<String>,Header,description="v1 includes frozen sentence texts on a restricted response, including idempotent replay."),("X-TSZ-Test-Run"=Option<String>, Header, description="专用测试管理员的独占批次"),("x-tsz-next-component-usages"=Option<String>,Header,description="v1 includes phrase component word links by sense."),("x-tsz-next-form-questions"=Option<String>,Header,description="v1 exposes concrete form question eligibility"),("id"=Uuid, Path)), request_body=NextPublishInput, responses((status=200, body=NextPublication), (status=401), (status=403), (status=404), (status=409), (status=422), (status=503)))]
 pub async fn publish(
     State(state): State<AppState>,
     auth: AdminAuth,

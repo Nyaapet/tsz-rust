@@ -65,39 +65,13 @@ pub(super) async fn create_receipt(
         Ok(None)
     }
 }
-pub(super) async fn pool_for(
+pub(super) async fn legacy_pool(
     tx: &mut Tx<'_>,
     auth: &AuthUser,
     ids: &[Uuid],
+    level: Option<&str>,
 ) -> Result<(CandidatePool, i64, LearningContext), AppError> {
-    pool_for_type(tx, auth, ids, false).await
-}
-pub(super) async fn pool_for_type(
-    tx: &mut Tx<'_>,
-    auth: &AuthUser,
-    ids: &[Uuid],
-    choice: bool,
-) -> Result<(CandidatePool, i64, LearningContext), AppError> {
-    pool_for_policy(
-        tx,
-        auth,
-        ids,
-        choice.then_some(crate::question_bank::learning::CHOICE),
-        false,
-        None,
-        Default::default(),
-    )
-    .await
-}
-pub(super) async fn pool_for_plan(
-    tx: &mut Tx<'_>,
-    auth: &AuthUser,
-    ids: &[Uuid],
-    question_type: Option<&str>,
-    policy: Option<&str>,
-    extra: super::plans::dto::ExtraQuestions,
-) -> Result<(CandidatePool, i64, LearningContext), AppError> {
-    pool_for_policy(tx, auth, ids, question_type, true, policy, extra).await
+    pool_for_policy(tx, auth, ids, level, None, Default::default()).await
 }
 pub(super) async fn plan_sources(
     tx: &mut Tx<'_>,
@@ -117,16 +91,21 @@ pub(super) async fn plan_sources(
     Ok((context, access, count))
 }
 
-async fn pool_for_policy(
+pub(super) async fn pool_for_policy(
     tx: &mut Tx<'_>,
     auth: &AuthUser,
     ids: &[Uuid],
-    question_type: Option<&str>,
-    wordlist: bool,
-    policy: Option<&str>,
+    level: Option<&str>,
+    plan: Option<&super::plans::dto::PreviewLearningPlan>,
     extra: super::plans::dto::ExtraQuestions,
 ) -> Result<(CandidatePool, i64, LearningContext), AppError> {
-    let (context, access, entry_count) = plan_sources(tx, auth, ids).await?;
+    let (mut context, access, entry_count) = plan_sources(tx, auth, ids).await?;
+    if let Some(level) = level {
+        context.cefr_level = level.to_owned();
+    }
+    let policy = plan.and_then(|p| p.choice_policy.as_deref());
+    let question_type = plan.and_then(|p| p.question_type.as_deref());
+    let wordlist = plan.is_some();
     let candidates = if extra.follow_along.is_some() || extra.translation.is_some() {
         super::plans::mixed_questions::pool(tx, &access, &context, question_type, policy, extra)
             .await?
@@ -400,7 +379,8 @@ pub async fn preview(
         input.ends_at,
     )?;
     let mut tx = begin(pool, auth, &input.wordlist_ids).await?;
-    let (candidates, entry_count, settings) = pool_for(&mut tx, auth, &input.wordlist_ids).await?;
+    let (candidates, entry_count, settings) =
+        legacy_pool(&mut tx, auth, &input.wordlist_ids, None).await?;
     let eligible_count = candidates.candidates.len() as i64;
     let at = now(&mut tx).await?;
     let can_start = eligible_count >= i64::from(input.daily_question_count.unwrap_or(1))
@@ -452,11 +432,11 @@ pub async fn create(
         if input.task_type == LearningTaskType::Daily && access.practice_run.is_none() {
             crate::check_ins::ensure_supply(&mut tx, &input.wordlist_ids).await?;
         }
-        sqlx::query("INSERT INTO learning_tasks(id,user_id,name,task_type,wordlist_ids,daily_question_count,ends_at,create_key,create_hash,legacy_supply_ready)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,true)")
+        sqlx::query("INSERT INTO learning_tasks(id,user_id,name,task_type,wordlist_ids,daily_question_count,ends_at,create_key,create_hash,legacy_supply_ready,settings_snapshot)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,true,$10)")
             .bind(id).bind(auth.subject).bind(input.name.trim()).bind(input.task_type)
             .bind(&input.wordlist_ids).bind(input.daily_question_count).bind(input.ends_at)
-            .bind(input.idempotency_key).bind(h).execute(&mut *tx)
+            .bind(input.idempotency_key).bind(h).bind(serde_json::to_value(learner(&mut tx, auth).await?).map_err(AppError::internal)?).execute(&mut *tx)
             .await.map_err(AppError::internal)?;
         id
     };
@@ -623,13 +603,21 @@ pub async fn start(
     let run_id = if let Some(run) = recover {
         run
     } else {
-        let (mut candidates, _, settings) = match pool_for(&mut tx, auth, &lists).await {
-            Ok(result) => result,
-            Err(error) => {
-                tx.commit().await.map_err(AppError::internal)?;
-                return Err(error);
-            }
-        };
+        let level: Option<String> = sqlx::query_scalar(
+            "SELECT settings_snapshot->>'cefr_level' FROM learning_tasks WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(AppError::internal)?;
+        let (mut candidates, _, settings) =
+            match legacy_pool(&mut tx, auth, &lists, level.as_deref()).await {
+                Ok(result) => result,
+                Err(error) => {
+                    tx.commit().await.map_err(AppError::internal)?;
+                    return Err(error);
+                }
+            };
         let count = t
             .daily_question_count
             .unwrap_or(candidates.candidates.len() as i32);

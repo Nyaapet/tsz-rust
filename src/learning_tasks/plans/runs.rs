@@ -109,6 +109,9 @@ pub(super) async fn start_with_cache(
     let adaptive = m.generation_policy == super::adaptive::MODE;
     let skill = m.generation_policy == super::skills::MODE;
     let multi = t.question_type.as_deref() == Some(choice_learning::MULTI_SELECT);
+    if skill {
+        super::starter::ensure_startable(&mut tx, id).await?;
+    }
     let mut recover = None;
     let mut remainder = None;
     if let Some(last) = last {

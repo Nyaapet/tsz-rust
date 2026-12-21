@@ -298,6 +298,9 @@ pub struct ClassTaskQuestionTypes {
 #[derive(Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SourcePreview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub missing_starter_students: Option<i64>,
     pub fingerprint: String,
     pub member_count: i64,
     pub added: i64,

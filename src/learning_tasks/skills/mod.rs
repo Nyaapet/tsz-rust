@@ -18,7 +18,7 @@ use super::{
     repository::{Tx, invalid},
 };
 use crate::{error::AppError, question_bank::learning as choice};
-pub(crate) use inventory::prepare;
+pub(crate) use inventory::{prepare, prepare_in_context};
 pub(super) fn recognition_keys(c: &super::question::Candidate) -> Vec<String> {
     inventory::recognition(
         c,
