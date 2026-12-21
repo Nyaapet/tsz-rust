@@ -647,9 +647,13 @@ async fn prepare(
                          SELECT 1 FROM lexicon_next.form_audio_preparation_assets r
                          WHERE r.asset_id=a.id AND r.entry_id=wanted.resource_id))
                      OR (wanted.resource_id=$3 AND a.id=ANY($5) AND EXISTS (
-                         SELECT 1 FROM lexicon_next.dictionary_publications p
-                         JOIN lexicon_next.publication_audio_references r ON r.publication_id=p.publication_id
-                         WHERE p.entry_id=$3 AND r.resource_id=$3 AND r.asset_id=a.id))
+                         SELECT 1 FROM lexicon_next.entries e
+                         JOIN LATERAL (
+                             SELECT id FROM lexicon_next.publications WHERE entry_id=e.id
+                             ORDER BY lifecycle_revision DESC LIMIT 1
+                         ) p ON true
+                         JOIN lexicon_next.publication_audio_references r ON r.publication_id=p.id
+                         WHERE e.id=$3 AND e.status='published' AND r.resource_id=$3 AND r.asset_id=a.id))
                      OR EXISTS (SELECT 1 FROM lexicon_next.sentence_audio_asset_references r
                                 WHERE r.asset_id=a.id AND r.sentence_id=wanted.resource_id))
              )

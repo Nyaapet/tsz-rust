@@ -1042,3 +1042,175 @@ async fn text_only_revision_reuses_current_published_form_audio_without_provider
     assert!(has_issue(&blocked, "form_audio_unprepared"));
     assert_eq!(speech.calls.load(Ordering::SeqCst), 2);
 }
+
+async fn published_text_revision(
+    pool: &PgPool,
+) -> (AppState, Arc<LocalSpeech>, Uuid, String, Value, Value) {
+    let (state, speech, actor, path, saved) = configured_draft(pool, true).await;
+    let (_, prepared) = completed_check(&state, actor, &path, &saved).await;
+    assert_eq!(prepared["can_publish"], true, "{prepared}");
+    let (status, first) = full_call(
+        &state,
+        actor,
+        "POST",
+        &format!("{path}/publications"),
+        command(&prepared),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let mut draft = saved["draft"].clone();
+    draft["senses"][0]["definitions"][0]["text"] = json!("An updated definition.");
+    if let Some(content) = draft["senses"][0]["definitions"][0].get_mut("content") {
+        content["text"] = json!("An updated definition.");
+    }
+    let (status, changed) = full_call(
+        &state,
+        actor,
+        "PUT",
+        &path,
+        json!({"expected_revision":saved["revision"],"draft":draft}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    (state, speech, actor, path, first, changed)
+}
+
+#[sqlx::test]
+async fn failed_or_interrupted_preparation_does_not_prevent_valid_published_reuse(pool: PgPool) {
+    let (state, speech, actor, path, first, changed) = published_text_revision(&pool).await;
+    let entry: Uuid = serde_json::from_value(changed["id"].clone()).unwrap();
+    let revision = changed["revision"].as_i64().unwrap();
+    let lifecycle = first["lifecycle_revision"].as_i64().unwrap();
+    sqlx::query("INSERT INTO lexicon_next.form_audio_preparations(entry_id,job_id,revision,lifecycle_revision,catalog_key,state,failure)
+        SELECT $1,$2,$3,$4,g.revision::text || ':' || COALESCE((SELECT md5(string_agg(to_jsonb(v)::text, ',' ORDER BY v.id)) FROM speech.voices v WHERE v.enabled AND v.provider='azure'),''),'failed','previous attempt failed'
+        FROM speech.dubbing_groups g WHERE singleton")
+        .bind(entry).bind(Uuid::now_v7()).bind(revision).bind(lifecycle).execute(&pool).await.unwrap();
+    let input =
+        json!({"base_revision":revision,"base_lifecycle_revision":lifecycle,"poll_only":true});
+    let url = format!("{path}/publication-preview");
+    let (status, failed) = full_call(&state, actor, "POST", &url, input.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{failed}");
+    assert_eq!(failed["can_publish"], true, "{failed}");
+
+    sqlx::query("UPDATE lexicon_next.form_audio_preparations SET state='running',failure=NULL,heartbeat=clock_timestamp()-interval '3 minutes' WHERE entry_id=$1")
+        .bind(entry).execute(&pool).await.unwrap();
+    let (status, stale) = full_call(&state, actor, "POST", &url, input.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{stale}");
+    assert_eq!(stale["can_publish"], true, "{stale}");
+
+    sqlx::query("UPDATE lexicon_next.form_audio_preparations SET heartbeat=clock_timestamp() WHERE entry_id=$1")
+        .bind(entry).execute(&pool).await.unwrap();
+    let (status, running) = full_call(&state, actor, "POST", &url, input).await;
+    assert_eq!(status, StatusCode::OK, "{running}");
+    assert_eq!(running["can_publish"], false, "{running}");
+    assert!(has_issue(&running, "form_audio_preparing"));
+    assert_eq!(speech.calls.load(Ordering::SeqCst), 2);
+}
+
+#[sqlx::test]
+async fn registered_test_entry_reuses_its_own_current_published_audio(pool: PgPool) {
+    use tsz_rust::{platform::storage::ObjectStorageConfig, test_resources::TestResourcesConfig};
+    let (mut state, speech, actor, path, first, changed) = published_text_revision(&pool).await;
+    let run = "form-audio-reuse-fixture";
+    let entry: Uuid = serde_json::from_value(changed["id"].clone()).unwrap();
+    let expected = ready_assets(&pool, actor).await;
+    assert_eq!(expected.len(), 2);
+    // This SQLx database and its synthetic assets are isolated. Represent a
+    // previously published test-run asset without calling any real storage.
+    sqlx::query("INSERT INTO lexicon_next.test_resource_runs(run_id,actor_id) VALUES($1,$2)")
+        .bind(run)
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    tsz_rust::test_resources::register_entry(&mut pool.acquire().await.unwrap(), run, actor, entry)
+        .await
+        .unwrap();
+    for (_, asset) in &expected {
+        sqlx::query("UPDATE lexicon.audio_generations SET test_run_id=$2 WHERE asset_id=$1")
+            .bind(asset)
+            .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE lexicon.audio_assets SET object_key=$2 || object_key WHERE id=$1")
+            .bind(asset)
+            .bind(format!("temporary-tests/{run}/audio/"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let storage = ObjectStorageConfig::from_pairs(
+        [
+            ("OBJECT_STORAGE_SPACES", "audio"),
+            ("OBJECT_STORAGE_AUDIO_BACKEND", "oss"),
+            (
+                "OBJECT_STORAGE_AUDIO_OSS_ENDPOINT",
+                "https://example.invalid",
+            ),
+            ("OBJECT_STORAGE_AUDIO_OSS_REGION", "test"),
+            ("OBJECT_STORAGE_AUDIO_OSS_BUCKET", "fixture-bucket"),
+            ("OBJECT_STORAGE_AUDIO_OSS_ROOT", "/audio"),
+            ("OBJECT_STORAGE_AUDIO_OSS_ACCESS_KEY_ID", "fixture-id"),
+            (
+                "OBJECT_STORAGE_AUDIO_OSS_ACCESS_KEY_SECRET",
+                "fixture-secret",
+            ),
+            ("OBJECT_STORAGE_AUDIO_PRIVACY", "private"),
+            ("OBJECT_STORAGE_AUDIO_MAX_OBJECT_SIZE_BYTES", "1024"),
+            ("OBJECT_STORAGE_AUDIO_PRESIGN_TTL_SECONDS", "60"),
+            ("OBJECT_STORAGE_AUDIO_CACHE_CONTROL", "none"),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned())),
+    )
+    .unwrap();
+    let mut pairs = [
+        ("TEST_RESOURCES_OSS_ENDPOINT", "https://example.invalid"),
+        ("TEST_RESOURCES_OSS_REGION", "test"),
+        ("TEST_RESOURCES_OSS_ACCESS_KEY_ID", "fixture-id"),
+        ("TEST_RESOURCES_OSS_ACCESS_KEY_SECRET", "fixture-secret"),
+    ]
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .to_vec();
+    pairs.push(("TEST_RESOURCES_ADMIN_IDS".into(), actor.to_string()));
+    state.test_resources = TestResourcesConfig::from_pairs(&pairs, &storage)
+        .unwrap()
+        .map(Arc::new);
+    state.test_resource_purge_enabled = true;
+    let headers = [
+        ("x-tsz-test-run", run),
+        ("x-tsz-next-publications", "v1"),
+        ("x-tsz-next-forms", "v1"),
+        ("x-tsz-next-grammar", "v1"),
+        ("x-tsz-next-dialect-pairs", "v1"),
+        ("x-tsz-reading-spelling-speech", "v1"),
+    ];
+    let input = json!({"base_revision":changed["revision"],"base_lifecycle_revision":first["lifecycle_revision"],"poll_only":true});
+    let (status, preview) = request(
+        &state,
+        actor,
+        "POST",
+        &format!("{path}/publication-preview"),
+        &input,
+        &headers,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["can_publish"], true, "{preview}");
+    let (status, second) = request(
+        &state,
+        actor,
+        "POST",
+        &format!("{path}/publications"),
+        &command(&preview),
+        &headers,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    let ids=sqlx::query_scalar::<_,Uuid>("SELECT asset_id FROM lexicon_next.publication_audio_references WHERE publication_id=$1 ORDER BY asset_id")
+        .bind(serde_json::from_value::<Uuid>(second["id"].clone()).unwrap()).fetch_all(&pool).await.unwrap();
+    let mut expected_ids: Vec<_> = expected.iter().map(|x| x.1).collect();
+    expected_ids.sort();
+    assert_eq!(ids, expected_ids);
+    assert_eq!(speech.calls.load(Ordering::SeqCst), 2);
+}

@@ -418,9 +418,13 @@ pub(crate) async fn reuse_published(
     test_run: Option<&str>,
 ) -> Result<Option<Vec<Uuid>>, AppError> {
     let published: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT r.asset_id FROM lexicon_next.dictionary_publications p
-         JOIN lexicon_next.publication_audio_references r ON r.publication_id=p.publication_id
-         WHERE p.entry_id=$1 AND r.resource_id=$1 ORDER BY r.asset_id",
+        "SELECT r.asset_id FROM lexicon_next.entries e
+         JOIN LATERAL (
+             SELECT id FROM lexicon_next.publications WHERE entry_id=e.id
+             ORDER BY lifecycle_revision DESC LIMIT 1
+         ) p ON true
+         JOIN lexicon_next.publication_audio_references r ON r.publication_id=p.id
+         WHERE e.id=$1 AND e.status='published' AND r.resource_id=$1 ORDER BY r.asset_id",
     )
     .bind(entry)
     .fetch_all(&mut *conn)

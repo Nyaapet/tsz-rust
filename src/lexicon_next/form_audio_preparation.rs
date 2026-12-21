@@ -107,7 +107,14 @@ pub(super) async fn load(
     .fetch_optional(&mut *conn)
     .await
     .map_err(AppError::internal)?;
-    let Some(row) = row else {
+    // A failed or abandoned historical preparation must not force a fresh
+    // render if the current published assets already match every effect.
+    // Keep a valid ready receipt or a live job authoritative.
+    let may_reuse = row.as_ref().is_none_or(|row| {
+        let state = row.get::<&str, _>("state");
+        state == "failed" || (state == "running" && row.get::<bool, _>("interrupted"))
+    });
+    if may_reuse {
         let run = crate::test_resources::entry_run(conn, entry).await?;
         if let Some(assets) =
             next_forms::reuse_published(conn, entry, editor, run.as_deref()).await?
@@ -117,6 +124,8 @@ pub(super) async fn load(
                 test_run: run,
             });
         }
+    }
+    let Some(row) = row else {
         return Ok(Status::Missing(key));
     };
     match row.get::<&str, _>("state") {
