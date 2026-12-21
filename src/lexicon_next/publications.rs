@@ -672,7 +672,7 @@ async fn prepare(
         issues.push(issue(
             id,
             "metadata",
-            "语体或行业配置已失效，请重新选择后发布",
+            "语体、行业或标签配置已失效，请重新选择后发布",
         ));
     }
     // Other content types retain their non-blocking audio warnings.
@@ -885,7 +885,7 @@ fn collect_taxonomies(value: &Value, ids: &mut BTreeSet<Uuid>) -> Result<(), App
     match value {
         Value::Object(fields) => {
             for (key, child) in fields {
-                if matches!(key.as_str(), "register_ids" | "domain_ids") {
+                if matches!(key.as_str(), "register_ids" | "domain_ids" | "tag_ids") {
                     for id in child.as_array().ok_or_else(language::invalid)? {
                         ids.insert(
                             serde_json::from_value(id.clone()).map_err(|_| language::invalid())?,

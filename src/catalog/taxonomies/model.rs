@@ -10,12 +10,14 @@ use crate::error::{AppError, ErrorCode};
 pub enum LexiconTaxonomyKind {
     Registers,
     Domains,
+    Tags,
 }
 impl LexiconTaxonomyKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Registers => "registers",
             Self::Domains => "domains",
+            Self::Tags => "tags",
         }
     }
 }

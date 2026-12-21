@@ -315,6 +315,8 @@ pub fn view(
                 .cloned()
                 .collect();
             NextSenseView {
+                tag_ids: sense.tag_ids.clone(),
+                relation_tags: sense.relation_tags.clone(),
                 component_usages: sense.component_usages.clone(),
                 relations: sense.relations.clone(),
                 sentence_ids: sense.sentence_ids.clone(),

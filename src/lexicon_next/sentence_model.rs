@@ -55,6 +55,13 @@ pub struct NextSentenceMetadata {
     pub register_ids: Vec<Uuid>,
     #[schema(max_items = 1000)]
     pub domain_ids: Vec<Uuid>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "non_null"
+    )]
+    #[schema(max_items = 1000, nullable = false)]
+    pub tag_ids: Option<Vec<Uuid>>,
     #[schema(max_items = 20)]
     pub sources: Vec<NextSentenceSource>,
 }

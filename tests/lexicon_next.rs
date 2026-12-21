@@ -5514,12 +5514,30 @@ async fn equivalent_call(
     body: Value,
     negotiated: bool,
 ) -> (StatusCode, Value) {
+    taxonomy_request(state, actor, method, path, body, negotiated, false).await
+}
+async fn taxonomy_request(
+    state: &AppState,
+    actor: Option<Uuid>,
+    method: &str,
+    path: &str,
+    body: Value,
+    negotiated: bool,
+    tags: bool,
+) -> (StatusCode, Value) {
     let mut req = Request::builder()
         .method(method)
         .uri(path)
         .header("content-type", "application/json");
     if negotiated {
         req = req.header("x-tsz-next-equivalents", "v1");
+    }
+    if tags {
+        req = req
+            .header("x-tsz-next-relations", "v1")
+            .header("x-tsz-next-sentences", "v1")
+            .header("x-tsz-next-sentence-details", "v1")
+            .header("x-tsz-next-sentence-drafts", "v1");
     }
     if let Some(actor) = actor {
         req = req.header(

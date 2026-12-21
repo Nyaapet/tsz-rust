@@ -81,6 +81,38 @@ pub(super) async fn prepare(
     let mut refs = BTreeMap::new();
     let now = Utc::now();
     for sense in &mut draft.senses {
+        // Reuse the revision FK set so older snapshots also protect their tags.
+        let saved = previous.senses.iter().find(|row| row.id == sense.id);
+        let relations: HashSet<_> = sense.relations.iter().flatten().map(|r| r.id).collect();
+        if sense.tag_ids.is_none() {
+            sense.tag_ids = saved.and_then(|s| s.tag_ids.clone());
+        }
+        if sense.relation_tags.is_none() {
+            sense.relation_tags = saved.and_then(|s| s.relation_tags.clone()).map(|mut rows| {
+                rows.retain(|r| relations.contains(&r.relation_id));
+                rows
+            });
+        }
+        let mut assigned = HashSet::new();
+        for row in sense.relation_tags.iter().flatten() {
+            if !relations.contains(&row.relation_id) || !assigned.insert(row.relation_id) {
+                return Err(invalid("拓展词不存在或标签分配重复"));
+            }
+        }
+        for ids in sense
+            .tag_ids
+            .iter()
+            .chain(sense.relation_tags.iter().flatten().map(|r| &r.tag_ids))
+        {
+            if ids.len() > 1000 || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
+                return Err(invalid("标签重复或数量超出限制"));
+            }
+            for id in ids {
+                if id.is_nil() || refs.insert(*id, "tags").is_some_and(|kind| kind != "tags") {
+                    return Err(invalid("标签类别不匹配"));
+                }
+            }
+        }
         let mut absent = HashSet::new();
         for locale in &sense.no_equivalents {
             super::language::require_medium(locale)?;
@@ -173,7 +205,9 @@ pub(super) async fn prepare(
         .await
         .map_err(AppError::internal)?;
         if actual.as_deref() != Some(kind) {
-            return Err(invalid("语体或行业配置不存在或类别不匹配，请重新加载目录"));
+            return Err(invalid(
+                "语体、行业或标签配置不存在或类别不匹配，请重新加载目录",
+            ));
         }
     }
     Ok(refs.into_keys().collect())

@@ -700,6 +700,11 @@ pub(super) fn merge_variant(
     next: &mut NextSentenceVariant,
     medium: &str,
 ) -> Result<(), AppError> {
+    if let Some(metadata) = &mut next.metadata
+        && metadata.tag_ids.is_none()
+    {
+        metadata.tag_ids = previous.metadata.as_ref().and_then(|m| m.tag_ids.clone());
+    }
     if previous.metadata.is_some() && next.metadata.is_none()
         || previous.translations.iter().any(|row| {
             row.locale == medium
