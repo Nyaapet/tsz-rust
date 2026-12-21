@@ -380,6 +380,120 @@ pub(crate) fn configured_readings(
         .collect()
 }
 
+// Use exactly the same profile interpretation for an actual render and a
+// non-generating reuse check.
+fn selection_profile(
+    selection: &mut Selection,
+    forms: &mut Value,
+) -> Result<VoiceProfileV3, AppError> {
+    selection.initialize(forms)?;
+    let path = format!("{}/voice_profile", selection.path);
+    let mut profile: VoiceProfileV3 =
+        serde_json::from_value(forms.pointer(&path).cloned().ok_or_else(invalid)?)
+            .map_err(AppError::internal)?;
+    // The editor interprets an explicitly stored, legacy-empty speech profile as inherited.
+    if profile.voices.is_empty() && profile.dubbing.is_none() {
+        let area = if matches!(selection.kind, "ipa_speech" | "ups_speech") {
+            "azure"
+        } else {
+            "word"
+        };
+        profile.dubbing = Some(
+            serde_json::from_value(json!({
+                "area":area,"uk":{"mode":"inherit"},"us":{"mode":"inherit"}
+            }))
+            .map_err(AppError::internal)?,
+        );
+    }
+    Ok(profile)
+}
+
+/// Resolve the live draft against the current voice catalog, but consume only
+/// ready assets already referenced by this entry's current publication.
+/// Work in a local copy so a partial match never enters the snapshot.
+pub(crate) async fn reuse_published(
+    conn: &mut PgConnection,
+    entry: Uuid,
+    editor: &mut SharedFormsStepContentV3,
+    test_run: Option<&str>,
+) -> Result<Option<Vec<Uuid>>, AppError> {
+    let published: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT r.asset_id FROM lexicon_next.entries e
+         JOIN LATERAL (
+             SELECT id FROM lexicon_next.publications WHERE entry_id=e.id
+             ORDER BY lifecycle_revision DESC LIMIT 1
+         ) p ON true
+         JOIN lexicon_next.publication_audio_references r ON r.publication_id=p.id
+         WHERE e.id=$1 AND e.status='published' AND r.resource_id=$1 ORDER BY r.asset_id",
+    )
+    .bind(entry)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(AppError::internal)?;
+    if published.is_empty() {
+        return Ok(None);
+    }
+
+    let groups: sqlx::types::Json<Vec<DubbingGroup>> =
+        sqlx::query_scalar("SELECT groups FROM speech.dubbing_groups WHERE singleton")
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(AppError::internal)?;
+    let catalog = Catalog {
+        groups: groups.0,
+        voices: PlaybackCatalogCache::new(),
+    };
+    let mut forms = serde_json::to_value(&*editor).map_err(AppError::internal)?;
+    let mut assets = BTreeSet::new();
+    for mut selection in selections(&forms) {
+        let mut profile = selection_profile(&mut selection, &mut forms)?;
+        let source = match source_at_for_accent(&forms, &selection.path, Some(selection.accent())) {
+            Ok(source) => source,
+            Err(_) => return Ok(None),
+        };
+        let planned = match plan_side(
+            conn,
+            entry,
+            &selection,
+            &profile,
+            &source,
+            &catalog,
+            AssetScope {
+                test_run,
+                published: &published,
+            },
+        )
+        .await
+        {
+            Ok(planned) => planned,
+            Err(error) if error.status_code().is_client_error() => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        for (setting, _) in &planned {
+            let Some(asset) = setting.audio_asset_id else {
+                return Ok(None);
+            };
+            if published.binary_search(&asset).is_err() {
+                return Ok(None);
+            }
+            assets.insert(asset);
+        }
+        freeze_side(
+            &mut profile,
+            selection.accent(),
+            planned.into_iter().map(|(setting, _)| setting).collect(),
+        );
+        let path = format!("{}/voice_profile", selection.path);
+        *forms.pointer_mut(&path).ok_or_else(invalid)? =
+            serde_json::to_value(profile).map_err(AppError::internal)?;
+    }
+    if assets.is_empty() {
+        return Ok(None);
+    }
+    *editor = serde_json::from_value(forms).map_err(AppError::internal)?;
+    Ok(Some(assets.into_iter().collect()))
+}
+
 pub(crate) async fn prepare(
     state: &AppState,
     auth: &AdminAuth,
@@ -416,31 +530,23 @@ pub(crate) async fn prepare(
     for (i, mut selection) in selections.into_iter().enumerate() {
         let progress = format!("正在准备{}配音（{}/{}）", selection.label(), i + 1, total);
         record_progress(state, auth, entry, job, selection.reading, &progress).await?;
-        selection.initialize(&mut forms)?;
+        let mut profile = selection_profile(&mut selection, &mut forms)?;
         let path = format!("{}/voice_profile", selection.path);
-        let mut profile: VoiceProfileV3 =
-            serde_json::from_value(forms.pointer(&path).cloned().ok_or_else(invalid)?)
-                .map_err(AppError::internal)?;
-        // The editor interprets an explicitly stored, legacy-empty speech profile as inherited.
-        if profile.voices.is_empty() && profile.dubbing.is_none() {
-            let area = if matches!(selection.kind, "ipa_speech" | "ups_speech") {
-                "azure"
-            } else {
-                "word"
-            };
-            profile.dubbing = Some(
-                serde_json::from_value(json!({
-                    "area":area,"uk":{"mode":"inherit"},"us":{"mode":"inherit"}
-                }))
-                .map_err(AppError::internal)?,
-            );
-        }
         let source = source_at_for_accent(&forms, &selection.path, Some(selection.accent()))
             .map_err(|e| selection.locate(e))?;
         let mut planned = {
             let mut conn = state.pool.acquire().await.map_err(AppError::internal)?;
             plan_side(
-                &mut conn, entry, &selection, &profile, &source, &catalog, test_run,
+                &mut conn,
+                entry,
+                &selection,
+                &profile,
+                &source,
+                &catalog,
+                AssetScope {
+                    test_run,
+                    published: &[],
+                },
             )
             .await
             .map_err(|e| selection.locate(e))?
@@ -534,6 +640,11 @@ struct Catalog {
     voices: PlaybackCatalogCache,
 }
 
+struct AssetScope<'a> {
+    test_run: Option<&'a str>,
+    published: &'a [Uuid],
+}
+
 async fn plan_side(
     conn: &mut PgConnection,
     entry: Uuid,
@@ -541,8 +652,12 @@ async fn plan_side(
     profile: &VoiceProfileV3,
     source: &GeneratedSpeechSource,
     catalog: &Catalog,
-    test_run: Option<&str>,
+    scope: AssetScope<'_>,
 ) -> Result<Vec<(VoiceSettingV3, Uuid)>, AppError> {
+    let AssetScope {
+        test_run,
+        published,
+    } = scope;
     let (accent, locale) = if selection.side == "uk" {
         ("gb", "en-GB")
     } else {
@@ -580,6 +695,7 @@ async fn plan_side(
         .voices
         .iter()
         .filter_map(|voice| voice.audio_asset_id)
+        .chain(published.iter().copied())
         .collect::<Vec<_>>();
     let mut result = Vec::with_capacity(voices.len());
     for mut setting in voices {
@@ -600,6 +716,7 @@ async fn plan_side(
             "SELECT a.id,a.object_key FROM lexicon.audio_generations g
              JOIN lexicon.audio_assets a ON a.id=g.asset_id
              WHERE (a.id=ANY($2) OR g.request_id=$3) AND g.effect_hash=$4
+               AND (cardinality($6::uuid[])=0 OR a.id=ANY($6))
                AND g.test_run_id IS NOT DISTINCT FROM $5 AND g.state='ready'
                AND a.reclamation_started_at IS NULL AND (
                  EXISTS (SELECT 1 FROM lexicon_next.audio_asset_references r WHERE r.entry_id=$1 AND r.asset_id=a.id)
@@ -612,6 +729,7 @@ async fn plan_side(
         .bind(request)
         .bind(&effect)
         .bind(test_run)
+        .bind(published)
         .fetch_optional(&mut *conn)
         .await
         .map_err(AppError::internal)?;

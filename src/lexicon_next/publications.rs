@@ -624,6 +624,15 @@ async fn prepare(
             .fetch_all(&mut **tx)
             .await
             .map_err(AppError::internal)?;
+        let reused = match &audio {
+            Status::Reused { assets, test_run } => {
+                // All snapshot assets are locked in the global order above.
+                form_audio_preparation::validate_assets(tx, id, assets, test_run.as_deref())
+                    .await?;
+                assets.as_slice()
+            }
+            _ => &[],
+        };
         let invalid = sqlx::query_scalar::<_, Uuid>(
             "SELECT wanted.resource_id
              FROM unnest($1::uuid[], $2::uuid[]) AS wanted(asset_id, resource_id)
@@ -637,6 +646,14 @@ async fn prepare(
                      OR (wanted.resource_id=$3 AND $4 AND EXISTS (
                          SELECT 1 FROM lexicon_next.form_audio_preparation_assets r
                          WHERE r.asset_id=a.id AND r.entry_id=wanted.resource_id))
+                     OR (wanted.resource_id=$3 AND a.id=ANY($5) AND EXISTS (
+                         SELECT 1 FROM lexicon_next.entries e
+                         JOIN LATERAL (
+                             SELECT id FROM lexicon_next.publications WHERE entry_id=e.id
+                             ORDER BY lifecycle_revision DESC LIMIT 1
+                         ) p ON true
+                         JOIN lexicon_next.publication_audio_references r ON r.publication_id=p.id
+                         WHERE e.id=$3 AND e.status='published' AND r.resource_id=$3 AND r.asset_id=a.id))
                      OR EXISTS (SELECT 1 FROM lexicon_next.sentence_audio_asset_references r
                                 WHERE r.asset_id=a.id AND r.sentence_id=wanted.resource_id))
              )
@@ -646,6 +663,7 @@ async fn prepare(
         .bind(&resource_ids)
         .bind(id)
         .bind(matches!(audio, Status::Ready))
+        .bind(reused)
         .fetch_all(&mut **tx)
         .await
         .map_err(AppError::internal)?;
