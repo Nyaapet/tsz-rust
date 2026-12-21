@@ -920,3 +920,125 @@ async fn assistant_waits_for_form_audio_without_blocking_list_writers(pool: PgPo
     assert!(token.is_none());
     assert_eq!(speech.calls.load(Ordering::SeqCst), 2);
 }
+
+#[sqlx::test]
+async fn text_only_revision_reuses_current_published_form_audio_without_provider(pool: PgPool) {
+    let (state, speech, actor, path, saved) = configured_draft(&pool, true).await;
+    let (_, prepared) = completed_check(&state, actor, &path, &saved).await;
+    assert_eq!(prepared["can_publish"], true, "{prepared}");
+    let (status, first) = full_call(
+        &state,
+        actor,
+        "POST",
+        &format!("{path}/publications"),
+        command(&prepared),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let expected = ready_assets(&pool, actor).await;
+    assert_eq!(expected.len(), 2);
+    assert_eq!(speech.calls.load(Ordering::SeqCst), 2);
+    // Legacy snapshots were rendered with another request-ID scheme. A
+    // current publication reference plus an equal rendering effect is enough.
+    for (_, asset) in &expected {
+        sqlx::query("UPDATE lexicon.audio_generations SET request_id=$2 WHERE asset_id=$1")
+            .bind(asset)
+            .bind(Uuid::now_v7())
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    let mut draft = saved["draft"].clone();
+    draft["senses"][0]["definitions"][0]["text"] = json!("A revised meaning.");
+    if let Some(content) = draft["senses"][0]["definitions"][0].get_mut("content") {
+        content["text"] = json!("A revised meaning.");
+    }
+    let (status, changed) = full_call(
+        &state,
+        actor,
+        "PUT",
+        &path,
+        json!({"expected_revision": saved["revision"],"draft":draft}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    let input = json!({"base_revision":changed["revision"], "base_lifecycle_revision":first["lifecycle_revision"], "poll_only":true});
+    let (status, preview) = full_call(
+        &state,
+        actor,
+        "POST",
+        &format!("{path}/publication-preview"),
+        input.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(
+        preview["can_publish"], true,
+        "published audio should be reused: {preview}"
+    );
+    assert_eq!(speech.calls.load(Ordering::SeqCst), 2);
+    let (status, reopened) = full_call(&state, actor, "GET", &path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        reopened["draft"], changed["draft"],
+        "read-only preview must not rewrite the draft"
+    );
+    // Recompute the current effect at confirmation, not simply trust a ready
+    // asset ID from the previous preview.
+    sqlx::query("UPDATE speech.voices SET provider_version=provider_version || '-changed' WHERE alias='en-gb-sonianeural'")
+        .execute(&pool).await.unwrap();
+    let (status, _) = full_call(
+        &state,
+        actor,
+        "POST",
+        &format!("{path}/publications"),
+        command(&preview),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(speech.calls.load(Ordering::SeqCst), 2);
+    sqlx::query("UPDATE speech.voices SET provider_version=left(provider_version,length(provider_version)-8) WHERE alias='en-gb-sonianeural'")
+        .execute(&pool).await.unwrap();
+    let (status, preview) = full_call(
+        &state,
+        actor,
+        "POST",
+        &format!("{path}/publication-preview"),
+        input,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["can_publish"], true);
+    let (status, second) = full_call(
+        &state,
+        actor,
+        "POST",
+        &format!("{path}/publications"),
+        command(&preview),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    let ids = sqlx::query_scalar::<_, Uuid>("SELECT asset_id FROM lexicon_next.publication_audio_references WHERE publication_id=$1 ORDER BY asset_id")
+        .bind(Uuid::parse_str(second["id"].as_str().unwrap()).unwrap()).fetch_all(&pool).await.unwrap();
+    let mut expected_ids: Vec<_> = expected.iter().map(|r| r.1).collect();
+    expected_ids.sort();
+    assert_eq!(ids, expected_ids);
+    assert_eq!(ready_assets(&pool, actor).await, expected);
+    assert_eq!(speech.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        second["snapshot"]["draft"]["senses"][0]["definitions"][0]["text"],
+        "A revised meaning."
+    );
+
+    // A different audio effect must never be accepted by the poll-only path.
+    let changed_voice = change_uk_rate(&state, actor, &path, &changed, -20).await;
+    let (status, blocked) = full_call(
+        &state, actor, "POST", &format!("{path}/publication-preview"),
+        json!({"base_revision":changed_voice["revision"], "base_lifecycle_revision":second["lifecycle_revision"], "poll_only":true}),
+    ).await;
+    assert_eq!(status, StatusCode::OK, "{blocked}");
+    assert_eq!(blocked["can_publish"], false, "{blocked}");
+    assert!(has_issue(&blocked, "form_audio_unprepared"));
+    assert_eq!(speech.calls.load(Ordering::SeqCst), 2);
+}

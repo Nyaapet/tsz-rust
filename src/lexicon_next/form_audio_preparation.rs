@@ -25,12 +25,16 @@ pub(super) enum Status {
         node: Uuid,
     },
     Ready,
+    Reused {
+        assets: Vec<Uuid>,
+        test_run: Option<String>,
+    },
 }
 
 impl Status {
     pub(super) fn blocking_issue(&self, entry: Uuid) -> Option<(Uuid, &str, &str)> {
         match self {
-            Self::Unneeded | Self::Ready => None,
+            Self::Unneeded | Self::Ready | Self::Reused { .. } => None,
             Self::Missing(_) => Some((
                 entry,
                 "form_audio_unprepared",
@@ -100,10 +104,19 @@ pub(super) async fn load(
     .bind(base.base_revision)
     .bind(base.base_lifecycle_revision)
     .bind(&key)
-    .fetch_optional(conn)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(AppError::internal)?;
     let Some(row) = row else {
+        let run = crate::test_resources::entry_run(conn, entry).await?;
+        if let Some(assets) =
+            next_forms::reuse_published(conn, entry, editor, run.as_deref()).await?
+        {
+            return Ok(Status::Reused {
+                assets,
+                test_run: run,
+            });
+        }
         return Ok(Status::Missing(key));
     };
     match row.get::<&str, _>("state") {
@@ -179,7 +192,7 @@ pub(crate) async fn retain_prepared_form_audio(
     tx.commit().await.map_err(AppError::internal)
 }
 
-async fn validate_assets(
+pub(super) async fn validate_assets(
     conn: &mut PgConnection,
     entry: Uuid,
     assets: &[Uuid],
