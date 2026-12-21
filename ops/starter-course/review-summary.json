@@ -130,6 +130,49 @@
   "sha256": {
     "word-review.csv": "4323d3d5976bf299b6e0d8cba70ce4657efda9efd0c7d18f0768cb38346cf7d5",
     "group-review.csv": "f5b9e213c82e28b9e66c96c3b3b158996bfdc362b16dce7fe8f633e9a06e6884",
-    "signoff-package.json": "9f998a69bfa15c9c1284285c4a9b69f05c67a44ca2bed742d13c32106919a9d2"
+    "signoff-package.json": "e9b8d80477ebb95a8eb54c6d11b63b20ace2f17bfb5776d544b383e2623be997",
+    "entry-review.csv": "f9a2b2d68bd527d5522509d4c14cc1927b28ed80cba419b7b6397ae8ec4ac67b",
+    "level-review.csv": "f4ca093ae7dd04b22c25d8d7154269b5c0f7b37aa1928324bed99c1050babc1f",
+    "entry-receipts.csv": "3f859cfef8c9e6a71ba46e8e122f8f0ad22b443f78f535b2bec6943fcc09e9ae"
+  },
+  "non_audio_review": {
+    "reviewer": "AI",
+    "reviewed": 100,
+    "level_reviewed": 27,
+    "reference_counts": {
+      "A1": 19,
+      "A2": 6,
+      "unlisted": 2
+    },
+    "recommended_levels": {
+      "Pre-A1": 96,
+      "A1": 4
+    },
+    "a1_only": [
+      "student",
+      "wind",
+      "lake",
+      "river"
+    ],
+    "groups_short_of_five": [
+      14,
+      15,
+      18
+    ],
+    "human_signoff": "pending",
+    "publish": "blocked"
+  },
+  "draft_intake": {
+    "environment": "tshb-test",
+    "publication": "not_requested",
+    "run": "pre-a1/non-audio/2026-12-21",
+    "counts": {
+      "新增": 34,
+      "更新": 66,
+      "已符合": 0,
+      "待处理": 0,
+      "失败": 0
+    },
+    "read_back": 100
   }
 }
