@@ -808,25 +808,31 @@ async fn pre_a1_sql_order_and_enrollment(pool: PgPool) {
             .unwrap();
         assert_eq!(allowed, levels[..=i]);
     }
-    let id = create_user(&pool, UserRole::Student).await;
+    check_initial_level(&pool, "POST").await;
+}
+
+#[sqlx::test]
+async fn legacy_put_can_select_pre_a1_without_a_course(pool: PgPool) {
+    check_initial_level(&pool, "PUT").await;
+}
+
+async fn check_initial_level(pool: &PgPool, method: &str) {
     let mut state = AppState::for_test(pool.clone());
-    state.learning_skills_enabled = true;
+    state.learning_skills_enabled = false;
+    let id = create_user(pool, UserRole::Student).await;
     let token = state.token_manager.generate(id, "student").unwrap();
     let initial = json!({"cefr_level":"Pre-A1","english_variant":"BrE"});
-    for method in ["POST", "PUT"] {
-        let (status, body) = learning_write(&state, &token, method, initial.clone()).await;
-        assert_eq!(status, StatusCode::CONFLICT, "{body}");
-        assert_eq!(body["code"], "pre_a1_unavailable");
-    }
-    sqlx::query("INSERT INTO pre_a1_pilot_students(user_id) VALUES($1)")
-        .bind(id)
-        .execute(&pool)
-        .await
-        .unwrap();
+    let (_, me) = learning_request(&state, Some(&token), None).await;
+    assert_eq!(me["can_select_pre_a1"], true);
+    let (status, body) = learning_write(&state, &token, method, initial.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, saved) = learning_request(&state, Some(&token), None).await;
+    assert_eq!(saved["learning_settings"], initial);
+    assert_ne!(saved["can_select_pre_a1"], true);
+    let changed = json!({"cefr_level":"B1","english_variant":"BrE"});
     assert_eq!(
-        learning_write(&state, &token, "POST", initial).await.0,
-        StatusCode::CONFLICT,
-        "a pilot without an available lesson must not be enrolled"
+        learning_write(&state, &token, method, changed).await.0,
+        StatusCode::CONFLICT
     );
 }
 

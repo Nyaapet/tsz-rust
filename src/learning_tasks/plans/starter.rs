@@ -226,7 +226,7 @@ async fn both(tx: &mut Tx<'_>, user: Uuid, items: &[Group], level: &str) -> Resu
     Ok(false)
 }
 
-pub(crate) async fn admissible(tx: &mut Tx<'_>, user: Uuid) -> Result<bool, AppError> {
+async fn admissible(tx: &mut Tx<'_>, user: Uuid) -> Result<bool, AppError> {
     let allowed=sqlx::query_scalar::<_,bool>("SELECT admitting FROM pre_a1_controls JOIN pre_a1_pilot_students ON user_id=$1 WHERE singleton FOR SHARE")
         .bind(user).fetch_optional(&mut **tx).await.map_err(AppError::internal)?.unwrap_or(false);
     if !allowed {
@@ -236,9 +236,19 @@ pub(crate) async fn admissible(tx: &mut Tx<'_>, user: Uuid) -> Result<bool, AppE
     Ok(both(tx, user, &items, "Pre-A1").await? && both(tx, user, &items, "A1").await?)
 }
 
+// A saved preference or promotion alone never grants course access.
+// Existing plans can continue when new admissions close.
 async fn enrolled(tx: &mut Tx<'_>, user: Uuid) -> Result<bool, AppError> {
-    sqlx::query_scalar("SELECT EXISTS(SELECT FROM pre_a1_pilot_students WHERE user_id=$1 UNION ALL SELECT FROM pre_a1_promotions WHERE user_id=$1 UNION ALL SELECT FROM student_profiles WHERE user_id=$1 AND cefr_level='Pre-A1')")
-        .bind(user).fetch_one(&mut **tx).await.map_err(AppError::internal)
+    let started: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT FROM starter_plans WHERE user_id=$1)")
+            .bind(user)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(AppError::internal)?;
+    if started {
+        return Ok(true);
+    }
+    admissible(tx, user).await
 }
 
 #[utoipa::path(get,path="/api/v1/me/starter-course",tag="learning_plans",security(("bearer_auth"=[])),
@@ -253,9 +263,6 @@ pub async fn course(
         return Ok(Json(result));
     }
     let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
-    if !enrolled(&mut tx, auth.subject).await? {
-        return Ok(Json(result));
-    }
     let initialized = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT FROM student_profiles WHERE user_id=$1 AND cefr_level IS NOT NULL)",
     )
@@ -265,6 +272,9 @@ pub async fn course(
     .map_err(AppError::internal)?;
     if !initialized {
         result.can_select_pre_a1 = admissible(&mut tx, auth.subject).await?;
+        return Ok(Json(result));
+    }
+    if !enrolled(&mut tx, auth.subject).await? {
         return Ok(Json(result));
     }
     // Serialize the course read with promotion and variant changes.
