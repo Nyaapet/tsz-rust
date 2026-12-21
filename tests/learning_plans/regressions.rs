@@ -1014,6 +1014,17 @@ async fn request_with_learning_capabilities(
     } else {
         legacy.into()
     };
+    with_capabilities(state, auth, method, path, body, &capabilities).await
+}
+
+async fn with_capabilities(
+    state: &AppState,
+    auth: &AuthUser,
+    method: &str,
+    path: &str,
+    body: Value,
+    capabilities: &str,
+) -> (axum::http::StatusCode, Value) {
     let token = state
         .token_manager
         .generate_with_version(auth.subject, "student", 0)
@@ -1341,4 +1352,287 @@ async fn study_board_custom_mastery_rechecks_each_cycle_snapshot(pool: PgPool) {
     assert_eq!(home["featured"]["action"], "start");
     assert_eq!(home["featured"]["total"], 1);
     assert_eq!(home["upcoming_total"], 0);
+}
+
+#[sqlx::test]
+async fn start_page_opt_in_and_replay_follow_question_visibility(pool: PgPool) {
+    let (state, auth, list) = fixture(&pool, 2).await;
+    let (plan, _) = create_plan(&state, &auth, list, Some(2)).await;
+    let path = format!(
+        "/api/v1/me/learning-plans/{}/runs",
+        plan["task"]["id"].as_str().unwrap()
+    );
+    let body = start_body(None);
+    let caps = "choice-v1, start-page-v1";
+    let mut id = Value::Null;
+    for answered in 0..=1 {
+        let (status, run) =
+            with_capabilities(&state, &auth, "POST", &path, body.clone(), caps).await;
+        assert_eq!(status, 200, "{run}");
+        let get = format!(
+            "/api/v1/me/learning-runs/{}/questions?page=1&page_size=50",
+            run["id"].as_str().unwrap()
+        );
+        let (status, page) = with_capabilities(&state, &auth, "GET", &get, Value::Null, caps).await;
+        assert_eq!(status, 200, "{page}");
+        assert_eq!(run["initial_questions"], page);
+        assert!(page.get("current_run").is_none());
+        let (status, mut combined) = with_capabilities(
+            &state,
+            &auth,
+            "GET",
+            &get,
+            Value::Null,
+            "choice-v1,run-page-v1",
+        )
+        .await;
+        assert_eq!(status, 200, "{combined}");
+        let mut current = combined
+            .as_object_mut()
+            .unwrap()
+            .remove("current_run")
+            .expect("opted-in page includes current run");
+        assert_eq!(combined, page);
+        let mut expected = run.clone();
+        expected
+            .as_object_mut()
+            .unwrap()
+            .remove("initial_questions");
+        for view in [&mut expected, &mut current] {
+            assert!(
+                view.as_object_mut()
+                    .unwrap()
+                    .remove("server_time")
+                    .is_some()
+            );
+        }
+        assert_eq!(current, expected);
+        assert_eq!(run["answered_count"], answered);
+        if answered == 0 {
+            id = run["id"].clone();
+            answer_n(&state, &auth, &run, 1).await;
+        } else {
+            assert_eq!(id, run["id"]);
+        }
+    }
+    sqlx::query(
+        "UPDATE wordlist_items SET learning_membership_id=gen_random_uuid() WHERE wordlist_id=$1",
+    )
+    .bind(list)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, replay) =
+        with_capabilities(&state, &auth, "POST", &path, body.clone(), caps).await;
+    assert_eq!(status, 200, "{replay}");
+    let items = replay["initial_questions"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(
+        items
+            .iter()
+            .all(|q| q["content_available"] == false && q["prompt"].is_null())
+    );
+    let (status, legacy) = call(&state, &auth, "POST", &path, body).await;
+    assert_eq!(status, 200, "{legacy}");
+    assert_eq!(id, legacy["id"]);
+    assert!(legacy.get("initial_questions").is_none());
+}
+
+#[test]
+fn start_page_contract_has_strict_flat_fields_and_retry_after() {
+    use utoipa::OpenApi;
+    let spec = serde_json::to_value(tsz_rust::openapi::ApiDoc::openapi()).unwrap();
+    let responses = &spec["paths"]["/api/v1/me/learning-plans/{id}/runs"]["post"]["responses"];
+    assert!(responses["429"]["headers"]["Retry-After"].is_object());
+    let schemas = &spec["components"]["schemas"];
+    let run = &schemas["LearningRun"];
+    let page = &schemas["LearningQuestionPageResponse"];
+    assert_eq!(page["additionalProperties"], false);
+    assert_eq!(
+        page["required"],
+        schemas["LearningQuestionPage"]["required"]
+    );
+    assert_eq!(
+        page["properties"]["current_run"]["$ref"],
+        "#/components/schemas/LearningRun"
+    );
+    assert!(
+        schemas["LearningQuestionPage"]["properties"]
+            .get("current_run")
+            .is_none()
+    );
+    let start = &schemas["StartLearningRunResponse"];
+    assert_eq!(start["additionalProperties"], false);
+    assert_eq!(start["required"], run["required"]);
+    for (name, field) in run["properties"].as_object().unwrap() {
+        assert_eq!(start["properties"][name], *field);
+    }
+    assert_eq!(
+        start["properties"]["initial_questions"]["$ref"],
+        "#/components/schemas/LearningQuestionPage"
+    );
+}
+
+#[sqlx::test]
+async fn daily_cap_counts_distinct_mastery_words_across_migration(pool: PgPool) {
+    // The two senses of one word are one mastery goal. A custom item adds
+    // another; losing its source must shrink the projected quota again.
+    let (state, auth, list) = fixture(&pool, 2).await;
+    sqlx::query(
+        "INSERT INTO wordlist_items(wordlist_id,item_id,custom_word,position) VALUES($1,$2,$3,1)",
+    )
+    .bind(list)
+    .bind(Uuid::now_v7())
+    .bind(json!({"word":"dawn","definition":"黎明"}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (plan, _) = create_plan(&state, &auth, list, Some(2)).await;
+    let task: Uuid = serde_json::from_value(plan["task"]["id"].clone()).unwrap();
+    sqlx::query("UPDATE learning_tasks SET generation_policy='mastery_v1' WHERE id=$1")
+        .bind(task)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for expected in [2, 1] {
+        for migration in [
+            include_str!("../../migrations/20261220154000_daily_check_in_cap.down.sql"),
+            include_str!("../../migrations/20261220154000_daily_check_in_cap.up.sql"),
+        ] {
+            sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+            sqlx::query("SELECT check_in_personal($1,check_in_day(statement_timestamp()))")
+                .bind(task)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let slots: Vec<(i32, i32)> =
+                sqlx::query_as("SELECT answered,total FROM check_in_slots WHERE task_id=$1")
+                    .bind(task)
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(slots, [(0, expected)]);
+        }
+        sqlx::query("DELETE FROM wordlist_items WHERE wordlist_id=$1 AND custom_word IS NOT NULL")
+            .bind(list)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+}
+
+async fn four_word_plan(pool: &PgPool, count: i32) -> (AppState, AuthUser, Uuid) {
+    use crate::wordlists_support::{create_body, next::published_entry};
+    let (state, auth, _) = fixture(pool, 1).await;
+    let mut entries = Vec::new();
+    for (word, gloss) in [
+        ("yellow", "黄色"),
+        ("green", "绿色"),
+        ("blue", "蓝色"),
+        ("red", "红色"),
+    ] {
+        entries.push(published_entry(pool, word, &[gloss]).await);
+    }
+    let (status, list) = call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/me/wordlists",
+        create_body(&entries),
+    )
+    .await;
+    assert_eq!(status, 200, "{list}");
+    let mut input = preview_body(
+        serde_json::from_value(list["id"].clone()).unwrap(),
+        Some(count),
+    );
+    input["question_type"] = json!("spelling_zh_to_en");
+    input["practice_mode"] = json!("mastery_v1");
+    let path = "/api/v1/me/learning-plans";
+    let (status, preview) = request(
+        &state,
+        &auth,
+        "POST",
+        &format!("{path}/preview"),
+        input.clone(),
+    )
+    .await;
+    assert_eq!(status, 200, "{preview}");
+    input["name"] = json!("按调度补足");
+    input["idempotency_key"] = json!(Uuid::now_v7());
+    input["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    let (status, plan) = request(&state, &auth, "POST", path, input).await;
+    assert_eq!(status, 200, "{plan}");
+    let id: Uuid = serde_json::from_value(plan["task"]["id"].clone()).unwrap();
+    (state, auth, id)
+}
+
+#[sqlx::test]
+async fn first_window_requires_opt_in_and_preserves_full_issue(pool: PgPool) {
+    for short in [true, false] {
+        let (state, auth, id) = four_word_plan(&pool, 3).await;
+        let path = format!("/api/v1/me/learning-plans/{id}/runs");
+        let input = start_body(None);
+        let base = "choice-v1,mastery-v1,wordlist-spelling-v1,strict-choice-v1,practice-config-v1,start-page-v1";
+        let caps = if short {
+            format!("{base},first-window-v1")
+        } else {
+            base.to_owned()
+        };
+        let (status, run) =
+            with_capabilities(&state, &auth, "POST", &path, input.clone(), &caps).await;
+        assert_eq!(status, 200, "{run}");
+        let first = &run["initial_questions"];
+        assert_eq!(run["target_count"], 3);
+        assert_eq!(first["pagination"]["total"], 3);
+        assert_eq!(first["pagination"]["page_size"], if short { 2 } else { 50 });
+        let n = if short { 2 } else { 3 };
+        assert_eq!(first["items"].as_array().unwrap().len(), n);
+        let (status, full) = with_capabilities(&state, &auth, "POST", &path, input, base).await;
+        assert_eq!(status, 200, "{full}");
+        assert_eq!(run["id"], full["id"]);
+        let items = full["initial_questions"]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(first["items"].as_array().unwrap(), &items[..n]);
+    }
+}
+
+#[sqlx::test]
+async fn first_mastery_batch_refills_after_a_scheduled_entry_is_withdrawn(pool: PgPool) {
+    use crate::wordlists_support::next::set_archived;
+    let (state, auth, id) = four_word_plan(&pool, 2).await;
+    let path = "/api/v1/me/learning-plans";
+    let ordered:Vec<Uuid>=sqlx::query_scalar("SELECT u.entry_id FROM learning_cycle_units u JOIN learning_cycles c ON c.id=u.cycle_id WHERE c.task_id=$1 ORDER BY u.position")
+        .bind(id).fetch_all(&pool).await.unwrap();
+    assert_eq!(ordered.len(), 4);
+    // Both withdrawals force the refill past the scheduler's limit + 1 probe.
+    set_archived(&pool, ordered[0], true).await;
+    set_archived(&pool, ordered[1], true).await;
+    let mut guard = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE learning_question_spelling_hints IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *guard)
+        .await
+        .unwrap();
+    let opened = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        request(
+            &state,
+            &auth,
+            "POST",
+            &format!("{path}/{id}/runs"),
+            start_body(None),
+        ),
+    )
+    .await;
+    guard.rollback().await.unwrap();
+    let (status, run) = opened.expect("first spelling run should not wait for historical hints");
+    assert_eq!(status, 200, "{run}");
+    let issued: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT entry_id FROM learning_questions WHERE run_id=$1 ORDER BY position",
+    )
+    .bind(serde_json::from_value::<Uuid>(run["id"].clone()).unwrap())
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(issued, &ordered[2..]);
 }

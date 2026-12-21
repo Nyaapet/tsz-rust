@@ -31,7 +31,7 @@ mod fields;
 mod skills;
 use fields::{Fields, Topics};
 
-pub(super) const VERSION: &str = "list_meanings_v1";
+pub(crate) const VERSION: &str = "list_meanings_v1";
 type Key = (Uuid, Uuid);
 type Membership = (Uuid, Uuid, Option<Json<WordlistMeaningSelection>>);
 type Synonyms = (HashSet<Uuid>, HashSet<String>);

@@ -104,6 +104,9 @@ pub struct Config {
     pub interface_languages: crate::i18n::InterfaceLanguages,
     #[serde(default = "default_port")]
     pub port: NonZeroU16,
+    /// Per-process application pool. Maintenance connections are separate.
+    #[serde(default)]
+    pub database_max_connections: Option<NonZeroU16>,
     #[serde(default = "default_bind_ip")]
     pub bind_ip: IpAddr,
     /// 部署候选在 loopback 上验收时关闭所有后台 worker，避免隔离窗口内产生业务写入。

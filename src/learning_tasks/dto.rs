@@ -379,6 +379,16 @@ pub struct LearningQuestionPage {
 }
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+pub struct LearningQuestionPageResponse {
+    pub items: Vec<LearningQuestion>,
+    pub pagination: PaginationMeta,
+    /// 与题目同一事务内读取的练习进度，仅 run-page-v1 客户端接收。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub current_run: Option<LearningRun>,
+}
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct LearningRunPage {
     pub items: Vec<LearningRun>,
     pub pagination: PaginationMeta,

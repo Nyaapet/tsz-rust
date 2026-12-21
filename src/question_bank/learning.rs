@@ -4,7 +4,7 @@ use crate::{
     error::AppError,
     learning_tasks::{
         dto::{LearningContext, LearningOption},
-        question::{AnswerSnapshot, Candidate, CandidatePool, LearningSource, LearningTarget},
+        question::{AnswerSnapshot, CandidatePool, LearningSource, LearningTarget},
         repository::Tx,
     },
     state::AppState,
@@ -530,6 +530,29 @@ pub(crate) async fn preview_snapshot(
     .await
 }
 
+pub(crate) fn public_snapshot(
+    content: super::dto::BankQuestionContent,
+    strict: bool,
+    supplemental_entries: Vec<Uuid>,
+) -> Result<ChoiceSnapshot, AppError> {
+    let digest =
+        Sha256::digest(serde_json::to_vec(&content.target.source).map_err(AppError::internal)?);
+    let mut identity = [0; 16];
+    identity.copy_from_slice(&digest[..16]);
+    Ok(ChoiceSnapshot {
+        usage: None,
+        usage_translation: None,
+        deferred: true,
+        question_id: Uuid::from_bytes(identity),
+        revision: 1,
+        content,
+        options: vec![],
+        correct_option_id: String::new(),
+        strategy_version: strict.then(|| STRATEGY_VERSION.into()),
+        supplemental_entries,
+    })
+}
+
 async fn select(
     tx: &mut Tx<'_>,
     mut pool: CandidatePool,
@@ -655,22 +678,11 @@ async fn select(
         }) {
             continue;
         }
-        let digest =
-            Sha256::digest(serde_json::to_vec(&target.source).map_err(AppError::internal)?);
-        let mut identity = [0; 16];
-        identity.copy_from_slice(&digest[..16]);
-        candidate.answer.choice = Some(ChoiceSnapshot {
-            usage: None,
-            usage_translation: None,
-            deferred: true,
-            question_id: Uuid::from_bytes(identity),
-            revision: 1,
+        candidate.answer.choice = Some(public_snapshot(
             content,
-            options: vec![],
-            correct_option_id: String::new(),
-            strategy_version: strict.then(|| STRATEGY_VERSION.into()),
-            supplemental_entries: algorithm.supplemental_entries.clone(),
-        });
+            strict,
+            algorithm.supplemental_entries.clone(),
+        )?);
         if let (Some(draws), Some(choice)) = (&draws, &candidate.answer.choice) {
             draws.insert(target, Ok(std::sync::Arc::new(choice.clone())));
         }
@@ -685,17 +697,29 @@ async fn select(
     pool.candidates = eligible;
     Ok(pool)
 }
+// The membership comes from the locked cycle, never from a shared draw.
+pub(crate) struct PreparedChoice {
+    pub membership: Uuid,
+    pub draw: std::sync::Arc<ChoiceSnapshot>,
+}
+
 /// Freeze options only for the learning units selected for this run, in the run transaction.
-pub async fn materialize(
+pub(crate) async fn materialize(
     tx: &mut Tx<'_>,
     units: &[&crate::learning_tasks::repository::QuestionRow],
-    prepared: &[Candidate],
+    prepared: (
+        &[PreparedChoice],
+        Option<&crate::learning_tasks::repository::BoardFingerprints>,
+    ),
     settings: &LearningContext,
     spelling_fallback: bool,
     meaning_choice: bool,
     structured: bool,
 ) -> Result<(), AppError> {
-    if !prepared.is_empty() && materialize_prepared(tx, units, prepared, settings).await? {
+    if let (choices, Some(cache)) = prepared
+        && !choices.is_empty()
+        && materialize_prepared(tx, units, choices, settings, cache).await?
+    {
         return Ok(());
     }
     let mut has_deferred = false;
@@ -795,8 +819,9 @@ pub(crate) fn freeze_options(choice: &mut ChoiceSnapshot) {
 async fn materialize_prepared(
     tx: &mut Tx<'_>,
     units: &[&crate::learning_tasks::repository::QuestionRow],
-    prepared: &[Candidate],
+    prepared: &[PreparedChoice],
     settings: &LearningContext,
+    cache: &crate::learning_tasks::repository::BoardFingerprints,
 ) -> Result<bool, AppError> {
     let mut contents = Vec::with_capacity(units.len());
     let mut ids = Vec::with_capacity(units.len());
@@ -813,8 +838,8 @@ async fn materialize_prepared(
         };
         let Some(draw) = prepared
             .iter()
-            .filter(|c| c.source_membership_id == unit.source_membership_id)
-            .filter_map(|c| c.answer.choice.as_ref())
+            .filter(|c| c.membership == unit.source_membership_id)
+            .map(|c| c.draw.as_ref())
             .find(|c| {
                 c.content.target == choice.content.target
                     && c.content.question_level == settings.cefr_level
@@ -832,7 +857,9 @@ async fn materialize_prepared(
         ids.push(unit.id);
         answers.push(serde_json::to_value(answer).map_err(AppError::internal)?);
     }
-    source::validate_batch(tx, &contents, &settings.english_variant).await?;
+    cache
+        .validate_draws(tx, &contents, &settings.english_variant)
+        .await?;
     let changed = sqlx::query(
         "UPDATE learning_cycle_units u SET answer_snapshot=b.answer
          FROM unnest($1::uuid[], $2::jsonb[]) AS b(id,answer) WHERE u.id=b.id",

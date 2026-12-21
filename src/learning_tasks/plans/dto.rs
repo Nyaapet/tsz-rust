@@ -504,3 +504,13 @@ pub enum LearningCycleState {
     Completed,
     Cancelled,
 }
+
+#[derive(Serialize, ToSchema)]
+pub struct StartLearningRunResponse {
+    #[serde(flatten)]
+    pub run: LearningRun,
+    /// 仅 start-page-v1 客户端接收。默认每页 50 题，另声明 first-window-v1 时可返回每页 2 题的首页，total 仍为整批题量。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub initial_questions: Option<LearningQuestionPage>,
+}

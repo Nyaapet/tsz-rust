@@ -17,6 +17,8 @@ async fn empty_roundtrip_and_content_prevents_destructive_down(pool: PgPool) {
         "\n",
         include_str!("../migrations/20261218100000_student_check_ins.down.sql"),
         "\n",
+        include_str!("../migrations/20261220160000_public_choice_draws.down.sql"),
+        "\n",
         include_str!("../migrations/20261220143000_initial_choice_batches.down.sql"),
         "\n",
         include_str!("../migrations/20261216110000_choice_preview_catalogue_version.down.sql"),
@@ -200,6 +202,8 @@ async fn empty_roundtrip_and_content_prevents_destructive_down(pool: PgPool) {
         include_str!("../migrations/20261216110000_choice_preview_catalogue_version.up.sql"),
         "\n",
         include_str!("../migrations/20261220143000_initial_choice_batches.up.sql"),
+        "\n",
+        include_str!("../migrations/20261220160000_public_choice_draws.up.sql"),
     ))
     .execute(&mut *tx)
     .await

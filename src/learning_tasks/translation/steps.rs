@@ -232,6 +232,7 @@ impl QuestionHandle<'_> {
                 progress.graded_answer(),
                 Uuid::now_v7(),
                 digest,
+                None,
             )
             .await?;
         }

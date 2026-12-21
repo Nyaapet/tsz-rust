@@ -151,23 +151,28 @@ pub async fn get_run(
 ) -> Result<Json<LearningRun>, AppError> {
     Ok(Json(service::get_run(&state.pool, &auth, id).await?))
 }
-#[utoipa::path(get,path="/api/v1/me/learning-runs/{id}/questions",tag="learning_tasks",security(("bearer_auth"=[])),params(("id"=Uuid,Path),LearningPageQuery),responses((status=200,description="本人学习事实",body=LearningQuestionPage),(status=400,description="参数无效"),(status=401,description="会话失效"),(status=403,description="需要已绑定手机的学生资格"),(status=404,description="资源不存在"),(status=409,description="版本、请求键、轮次或来源冲突"),(status=422,description="JSON不符合契约")))]
+#[utoipa::path(get,path="/api/v1/me/learning-runs/{id}/questions",tag="learning_tasks",security(("bearer_auth"=[])),params(("id"=Uuid,Path),LearningPageQuery,("x-tsz-learning-capabilities"=Option<String>, Header,description="run-page-v1 可同时接收当前练习进度")),responses((status=200,description="本人学习事实",body=LearningQuestionPageResponse),(status=400,description="参数无效"),(status=401,description="会话失效"),(status=403,description="需要已绑定手机的学生资格"),(status=404,description="资源不存在"),(status=409,description="版本、请求键、轮次或来源冲突"),(status=422,description="JSON不符合契约"),(status=503,description="判分与题页队列繁忙（service_unavailable），请稍后重试")))]
 pub async fn get_questions(
     headers: axum::http::HeaderMap,
     State(state): State<AppState>,
     auth: AuthUser,
     ApiPath(id): ApiPath<Uuid>,
     ApiQuery(query): ApiQuery<LearningPageQuery>,
-) -> Result<Json<LearningQuestionPage>, AppError> {
-    let mut page = service::get_questions(&state.pool, &auth, id, query).await?;
-    if !super::presentation::capable(&headers) {
-        for item in &mut page.items {
-            super::presentation::legacy(item);
-        }
-    }
+) -> Result<Json<LearningQuestionPageResponse>, AppError> {
+    let include_run = super::plans::handler::has_capability(&headers, "run-page-v1");
+    let mut page = service::get_questions_with_cache(
+        &state.pool,
+        &auth,
+        id,
+        query,
+        include_run,
+        Some(&state.choice_preview_cache.fingerprints),
+    )
+    .await?;
+    super::presentation::for_client(&mut page.items, &headers);
     Ok(Json(page))
 }
-#[utoipa::path(post,path="/api/v1/me/learning-runs/{id}/answers",tag="learning_tasks",security(("bearer_auth"=[])),params(("id"=Uuid,Path)),request_body=SubmitLearningAnswer,responses((status=200,description="本人学习事实",body=LearningAnswerReceipt),(status=400,description="参数无效"),(status=401,description="会话失效"),(status=403,description="需要已绑定手机的学生资格"),(status=404,description="资源不存在"),(status=409,description="版本、请求键、轮次或来源冲突"),(status=422,description="JSON不符合契约")))]
+#[utoipa::path(post,path="/api/v1/me/learning-runs/{id}/answers",tag="learning_tasks",security(("bearer_auth"=[])),params(("id"=Uuid,Path)),request_body=SubmitLearningAnswer,responses((status=200,description="本人学习事实",body=LearningAnswerReceipt),(status=400,description="参数无效"),(status=401,description="会话失效"),(status=403,description="需要已绑定手机的学生资格"),(status=404,description="资源不存在"),(status=409,description="版本、请求键、轮次或来源冲突"),(status=422,description="JSON不符合契约"),(status=503,description="判分与题页队列繁忙（service_unavailable），请稍后重试")))]
 pub async fn answer(
     headers: axum::http::HeaderMap,
     State(state): State<AppState>,
@@ -175,14 +180,17 @@ pub async fn answer(
     ApiPath(id): ApiPath<Uuid>,
     ApiJson(input): ApiJson<SubmitLearningAnswer>,
 ) -> Result<Json<LearningAnswerReceipt>, AppError> {
-    let mut receipt = service::answer(
+    let mut receipt = service::answers::answer_with_cache(
         &state.pool,
         &auth,
         id,
         input,
-        state.invitation_reward_amount.is_some(),
-        state.learning_memory_enabled,
-        state.multiselect_review_enabled && state.vocabulary_agent.is_some(),
+        (
+            state.invitation_reward_amount.is_some(),
+            state.learning_memory_enabled,
+            state.multiselect_review_enabled && state.vocabulary_agent.is_some(),
+        ),
+        Some(&state.choice_preview_cache.fingerprints),
     )
     .await?;
     if !super::presentation::capable(&headers) {

@@ -38,7 +38,7 @@ async fn run_sources(
     let start = Instant::now();
     let questions = questions(tx, run.id).await?;
     let access = if let Some(cache) = cache {
-        board_run_sources(tx, auth, lists, run, &questions, cache).await?
+        board_run_sources(tx, auth, lists, run, &questions, Some(cache)).await?
     } else {
         sources_for_questions(tx, auth, lists, run, &questions).await?
     };

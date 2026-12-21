@@ -2,7 +2,7 @@
 pub(super) mod answers;
 pub use answers::answer;
 
-use super::{dto::*, question::*, repository::*};
+use super::{dto::*, plans::dto::StartLearningRunResponse, question::*, repository::*};
 use crate::{
     api::page_meta,
     auth::extract::AuthUser,
@@ -685,14 +685,33 @@ pub async fn start(
     get_run(pool, auth, run_id).await
 }
 pub async fn get_run(pool: &PgPool, auth: &AuthUser, id: Uuid) -> Result<LearningRun, AppError> {
+    Ok(get_run_with_page(pool, auth, id, false).await?.run)
+}
+
+pub(super) async fn get_run_with_page(
+    pool: &PgPool,
+    auth: &AuthUser,
+    id: Uuid,
+    include_page: bool,
+) -> Result<StartLearningRunResponse, AppError> {
     let task_id = run_task(pool, auth, id).await?;
     let lists = task_lists(pool, auth, task_id).await?;
     let mut tx = begin(pool, auth, &lists).await?;
     task(&mut tx, auth, task_id).await?;
     let row = run(&mut tx, auth, id).await?;
     let qs = questions(&mut tx, id).await?;
-    let access = sources_for_questions(&mut tx, auth, &lists, &row, &qs).await?;
-    let result = run_view(&mut tx, &row, &qs, &access).await?;
+    let access = view_sources(&mut tx, auth, &lists, &row, &qs).await?;
+    let run = run_view(&mut tx, &row, &qs, &access).await?;
+    let initial_questions = if include_page {
+        let ans = answers(&mut tx, id).await?;
+        Some(question_page(&mut tx, &row, &qs, &access, &ans, (1, 50)).await?)
+    } else {
+        None
+    };
+    let result = StartLearningRunResponse {
+        run,
+        initial_questions,
+    };
     learner(&mut tx, auth).await?;
     tx.commit().await.map_err(AppError::internal)?;
     Ok(result)
@@ -702,16 +721,53 @@ pub async fn get_questions(
     auth: &AuthUser,
     id: Uuid,
     query: LearningPageQuery,
-) -> Result<LearningQuestionPage, AppError> {
+    include_run: bool,
+) -> Result<LearningQuestionPageResponse, AppError> {
+    get_questions_with_cache(pool, auth, id, query, include_run, None).await
+}
+
+pub(super) async fn get_questions_with_cache(
+    pool: &PgPool,
+    auth: &AuthUser,
+    id: Uuid,
+    query: LearningPageQuery,
+    include_run: bool,
+    cache: Option<&BoardFingerprints>,
+) -> Result<LearningQuestionPageResponse, AppError> {
     let (p, s) = page(&query)?;
-    let task_id = run_task(pool, auth, id).await?;
-    let lists = task_lists(pool, auth, task_id).await?;
+    let (task_id, lists) = run_scope(pool, auth, id)
+        .await?
+        .ok_or_else(|| AppError::not_found("轮次不存在"))?;
     let mut tx = begin(pool, auth, &lists).await?;
     task(&mut tx, auth, task_id).await?;
     let row = run(&mut tx, auth, id).await?;
     let qs = questions(&mut tx, id).await?;
-    let access = sources_for_questions(&mut tx, auth, &lists, &row, &qs).await?;
+    let access = progress_sources(&mut tx, auth, &lists, &row, &qs, cache).await?;
     let ans = answers(&mut tx, id).await?;
+    let LearningQuestionPage { items, pagination } =
+        question_page(&mut tx, &row, &qs, &access, &ans, (p, s)).await?;
+    let current_run = if include_run {
+        Some(run_view(&mut tx, &row, &qs, &access).await?)
+    } else {
+        None
+    };
+    learner(&mut tx, auth).await?;
+    tx.commit().await.map_err(AppError::internal)?;
+    Ok(LearningQuestionPageResponse {
+        items,
+        pagination,
+        current_run,
+    })
+}
+
+pub(super) async fn question_page(
+    tx: &mut Tx<'_>,
+    row: &RunRow,
+    qs: &[QuestionRow],
+    access: &SourceAccess,
+    ans: &std::collections::HashMap<Uuid, AnswerRow>,
+    (p, s): (u32, u32),
+) -> Result<LearningQuestionPage, AppError> {
     let total = qs.len() as i64;
     let page = qs
         .iter()
@@ -719,14 +775,12 @@ pub async fn get_questions(
         .take(s as usize);
     let mut items = page
         .clone()
-        .map(|q| question_view(q, ans.get(&q.id), &access, &row.question_type))
+        .map(|q| question_view(q, ans.get(&q.id), access, &row.question_type))
         .collect::<Result<Vec<_>, _>>()?;
-    super::presentation::populate(&mut tx, page, &mut items).await?;
+    super::presentation::populate(tx, page, &mut items).await?;
     if row.practice_mode.as_deref() == Some(super::skills::MODE) {
-        super::skills::groups(&mut tx, &row, &mut items).await?;
+        super::skills::groups(tx, row, &mut items).await?;
     }
-    learner(&mut tx, auth).await?;
-    tx.commit().await.map_err(AppError::internal)?;
     Ok(LearningQuestionPage {
         items,
         pagination: page_meta(p, s, total),

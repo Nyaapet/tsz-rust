@@ -183,6 +183,7 @@ pub fn router(state: AppState) -> Router {
     // TraceLayer 的 make_span_with 才能读取并关联后续日志。
     let router = router
         .route_layer(middleware::from_fn_with_state(state.clone(),question_bank::learning::capability_guard))
+        .route_layer(middleware::from_fn_with_state(state.clone(), learning_tasks::plans::admission::admit))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             admin::authorization::enforce_business_access,
@@ -313,6 +314,7 @@ pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> a
             .test_resources
             .as_ref()
             .filter(|_| config.test_resource_purge_enabled),
+        config.database_max_connections,
     )
     .await?;
 
@@ -350,6 +352,9 @@ pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> a
     let invitation_reward_amount = config.active_invitation_reward_amount();
     let state = AppState {
         interface_languages: config.interface_languages,
+        start_gate: Arc::new(crate::learning_tasks::plans::admission::StartGate::new(
+            pool.options().get_max_connections(),
+        )),
         pool,
         token_manager,
         admin_token_manager,

@@ -120,7 +120,7 @@ impl Pool {
             profile: profile.into(),
         }
     }
-    pub(super) async fn load_equivalents(
+    pub(crate) async fn load_equivalents(
         &mut self,
         tx: &mut Tx<'_>,
         publications: impl IntoIterator<Item = Uuid>,

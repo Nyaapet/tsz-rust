@@ -59,6 +59,21 @@ pub(super) async fn prepare(
         )
         .await?;
         snapshot.commit().await.map_err(AppError::internal)?;
+        if bindings.is_some() {
+            let key = preview_cache::PublicKey::new(stamp, input);
+            if let Err(error) = key
+                .save(
+                    pool,
+                    choices
+                        .candidates
+                        .iter()
+                        .filter_map(|c| c.answer.choice.as_ref()),
+                )
+                .await
+            {
+                tracing::warn!(?error, "public draw persistence skipped");
+            }
+        }
         choices.exclusions.unavailable_entries = ids
             .iter()
             .filter(|id| access.new_learning_publication(id).is_none())

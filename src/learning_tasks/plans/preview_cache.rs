@@ -1,6 +1,7 @@
 //! One-minute, process-local reuse of a checked, ordinary wordlist choice preview.
 //! The client supplies only the existing fingerprint. The cached answers never leave the server.
 use super::dto::{LearningPlanPreview, PreviewLearningPlan};
+use crate::question_bank::learning::{ChoiceSnapshot, PreparedChoice, STRATEGY_VERSION};
 use crate::{
     auth::extract::AuthUser,
     error::AppError,
@@ -42,14 +43,16 @@ struct Entry {
 
 #[derive(Default)]
 pub(crate) struct PreviewCache {
+    pub(in crate::learning_tasks) fingerprints: Arc<super::BoardFingerprints>,
     entries: Mutex<VecDeque<Entry>>,
     catalogues: Mutex<HashMap<PublicKey, Arc<crate::question_bank::learning::Draws>>>,
     batches: Mutex<HashMap<Vec<u8>, Weak<tokio::sync::OnceCell<super::CandidatePool>>>>,
     pending: Mutex<HashMap<Vec<u8>, Weak<tokio::sync::Mutex<()>>>>,
 }
 
-#[derive(Hash, PartialEq, Eq)]
-struct PublicKey {
+mod material;
+#[derive(Clone, Hash, PartialEq, Eq)]
+pub(super) struct PublicKey {
     catalogue: String,
     level: String,
     accent: String,
@@ -97,22 +100,19 @@ impl PreviewCache {
         if !unchanged(tx, stamp).await? {
             return Err(super::conflict("题库已变化，请重新预览"));
         }
-        let key = PublicKey {
-            catalogue: stamp.catalogue.clone(),
-            level: stamp.level.clone(),
-            accent: stamp.accent.clone(),
-            meaning: input.question_type.as_deref()
-                == Some(crate::question_bank::learning::CHOICE_EN_TO_ZH),
-        };
+        Ok(self.catalogue(PublicKey::new(stamp, input)))
+    }
+
+    fn catalogue(&self, key: PublicKey) -> Arc<crate::question_bank::learning::Draws> {
         let mut catalogues = self.catalogues.lock().expect("choice catalogues");
         if let Some(draws) = catalogues.get(&key) {
-            return Ok(draws.clone());
+            return draws.clone();
         }
         catalogues.retain(|k, _| k.catalogue == key.catalogue);
         if catalogues.len() >= 4 {
             catalogues.clear();
         }
-        Ok(catalogues.entry(key).or_default().clone())
+        catalogues.entry(key).or_default().clone()
     }
 
     // Never wait for another preparer with a pool connection or row lock.
@@ -274,7 +274,7 @@ impl PreviewCache {
         settings: &LearningContext,
         access: &SourceAccess,
         selected: &[&super::QuestionRow],
-    ) -> Result<Vec<Candidate>, AppError> {
+    ) -> Result<Vec<PreparedChoice>, AppError> {
         if access.practice_run.is_some() || access.lists.len() != 1 {
             return Ok(Vec::new());
         }
@@ -296,7 +296,9 @@ impl PreviewCache {
             })
             .map(|entry| (entry.stamp.clone(), entry.prepared.clone()));
         let Some((stamp, snapshot)) = hit else {
-            return Ok(Vec::new());
+            return self
+                .public_batch(tx, user, cycle, settings, access, selected)
+                .await;
         };
         let memberships: BTreeSet<_> = selected
             .iter()
@@ -306,13 +308,90 @@ impl PreviewCache {
             .1
             .iter()
             .filter(|c| memberships.contains(&c.source_membership_id))
-            .cloned()
+            .filter_map(|c| {
+                Some(PreparedChoice {
+                    membership: c.source_membership_id,
+                    draw: Arc::new(c.answer.choice.clone()?),
+                })
+            })
             .collect();
-        lock_choice_dependencies(tx, &candidates).await?;
+        lock_draws(tx, candidates.iter().map(|c| c.draw.as_ref()).collect()).await?;
         if !unchanged(tx, &stamp).await? {
             return Ok(Vec::new());
         }
         Ok(candidates)
+    }
+
+    // The short-lived personal cache may have evicted this cycle. A public
+    // draw is keyed by catalogue, level, dialect, direction and exact target.
+    // Rebind it only to a pristine strict cycle with ordinary list semantics.
+    async fn public_batch(
+        &self,
+        tx: &mut Tx<'_>,
+        user: Uuid,
+        cycle: Uuid,
+        settings: &LearningContext,
+        access: &SourceAccess,
+        selected: &[&super::QuestionRow],
+    ) -> Result<Vec<PreparedChoice>, AppError> {
+        if selected.is_empty() || !access.custom.is_empty() {
+            return Ok(Vec::new());
+        }
+        let list = selected[0].source_wordlist_id;
+        let direction:Option<bool>=sqlx::query_scalar(
+            "SELECT t.question_type='choice_en_to_zh'
+             FROM learning_initial_choice_batches b
+             JOIN learning_cycles c ON c.id=b.cycle_id
+             JOIN learning_tasks t ON t.id=c.task_id
+             JOIN wordlists w ON t.wordlist_ids=ARRAY[w.id]
+             WHERE b.cycle_id=$1 AND t.user_id=$2 AND w.id=$3
+               AND (w.owner_user_id=$2 OR (w.owner_user_id IS NULL AND w.state='published'))
+               AND w.deleted_at IS NULL
+               AND NOT EXISTS(SELECT FROM private_practice.grants g WHERE g.wordlist_id=w.id)
+               AND NOT EXISTS(SELECT FROM wordlist_items i WHERE i.wordlist_id=w.id AND i.meaning_selection IS NOT NULL)
+               AND NOT EXISTS(SELECT FROM learning_cycle_units u WHERE u.cycle_id=b.cycle_id AND u.source_revision<>w.revision)"
+        ).bind(cycle).bind(user).bind(list).fetch_optional(&mut **tx).await.map_err(AppError::internal)?;
+        let Some(meaning) = direction else {
+            return Ok(Vec::new());
+        };
+        let key = PublicKey {
+            catalogue: catalogue_version(tx).await?,
+            level: settings.cefr_level.clone(),
+            accent: settings.english_variant.clone(),
+            meaning,
+        };
+        let draws = self.catalogue(key.clone());
+        let mut targets = Vec::with_capacity(selected.len());
+        for unit in selected {
+            let Some(value) = unit.answer_snapshot.get("choice").filter(|v| v.is_object()) else {
+                return Ok(Vec::new());
+            };
+            let choice: ChoiceSnapshot =
+                serde::Deserialize::deserialize(value).map_err(AppError::internal)?;
+            if !choice.deferred
+                || choice.strategy_version.as_deref() != Some(STRATEGY_VERSION)
+                || unit.source_wordlist_id != list
+            {
+                return Ok(Vec::new());
+            }
+            targets.push(choice.content.target);
+        }
+        key.recover(tx, &targets, &draws).await?;
+        let mut batch = Vec::with_capacity(selected.len());
+        for (unit, target) in selected.iter().zip(&targets) {
+            let Some(draw) = draws.prepared(target) else {
+                return Ok(Vec::new());
+            };
+            batch.push(PreparedChoice {
+                membership: unit.source_membership_id,
+                draw,
+            });
+        }
+        lock_draws(tx, batch.iter().map(|item| item.draw.as_ref()).collect()).await?;
+        if catalogue_version(tx).await? != key.catalogue {
+            return Ok(Vec::new());
+        }
+        Ok(batch)
     }
 }
 
@@ -322,9 +401,20 @@ pub(super) async fn lock_choice_dependencies(
     tx: &mut Tx<'_>,
     candidates: &[Candidate],
 ) -> Result<(), AppError> {
+    lock_draws(
+        tx,
+        candidates
+            .iter()
+            .filter_map(|c| c.answer.choice.as_ref())
+            .collect(),
+    )
+    .await
+}
+
+async fn lock_draws(tx: &mut Tx<'_>, draws: Vec<&ChoiceSnapshot>) -> Result<(), AppError> {
     let mut entries = BTreeSet::new();
     let mut terms = BTreeSet::new();
-    for choice in candidates.iter().filter_map(|c| c.answer.choice.as_ref()) {
+    for choice in draws {
         for candidate in std::iter::once(&choice.content.target)
             .chain(choice.content.options.iter().map(|o| &o.candidate))
         {

@@ -33,46 +33,51 @@ pub async fn now(tx: &mut Tx<'_>) -> Result<DateTime<Utc>, AppError> {
         .map_err(AppError::internal)
 }
 pub async fn learner(tx: &mut Tx<'_>, auth: &AuthUser) -> Result<LearningContext, AppError> {
-    let row: Option<(String, Option<String>, i64)> =
-        sqlx::query_as("SELECT status,phone,security_version FROM users WHERE id=$1")
-            .bind(auth.subject)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(AppError::internal)?;
-    if !row
-        .as_ref()
-        .is_some_and(|r| r.0 == "active" && r.2 == auth.security_version)
-    {
+    #[derive(sqlx::FromRow)]
+    struct LearnerRow {
+        status: String,
+        phone_bound: bool,
+        security_version: i64,
+        student: bool,
+        cefr_level: Option<String>,
+        english_variant: Option<String>,
+    }
+
+    let row: Option<LearnerRow> = sqlx::query_as(
+        "SELECT u.status,u.phone IS NOT NULL AS phone_bound,u.security_version,
+                EXISTS(SELECT 1 FROM user_roles WHERE user_id=u.id AND role='student') AS student,
+                p.cefr_level,p.english_variant
+         FROM users u LEFT JOIN student_profiles p ON p.user_id=u.id WHERE u.id=$1",
+    )
+    .bind(auth.subject)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
+    let Some(row) =
+        row.filter(|r| r.status == "active" && r.security_version == auth.security_version)
+    else {
         return Err(AppError::unauthorized(
             ErrorCode::InvalidToken,
             "会话已失效",
         ));
-    }
-    if row.is_some_and(|r| r.1.is_none()) {
+    };
+    if !row.phone_bound {
         return Err(AppError::forbidden(
             ErrorCode::PhoneBindingRequired,
             "请先绑定手机号",
         ));
     }
     crate::account_deletion::ensure_not_effective_in(tx, auth.subject).await?;
-    let student: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM user_roles WHERE user_id=$1 AND role='student')",
-    )
-    .bind(auth.subject)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(AppError::internal)?;
-    if !student {
+    if !row.student {
         return Err(AppError::forbidden(ErrorCode::Forbidden, "需要学生资格"));
     }
-    let settings:Option<(String,String)>=sqlx::query_as("SELECT cefr_level,english_variant FROM student_profiles WHERE user_id=$1 AND cefr_level IS NOT NULL").bind(auth.subject).fetch_optional(&mut **tx).await.map_err(AppError::internal)?;
-    let (cefr_level, english_variant) = settings.ok_or_else(|| {
-        AppError::conflict(
+    let (Some(cefr_level), Some(english_variant)) = (row.cefr_level, row.english_variant) else {
+        return Err(AppError::conflict(
             ErrorCode::LearningSettingsRequired,
             None,
             "请先完成学习设置",
-        )
-    })?;
+        ));
+    };
     Ok(LearningContext {
         cefr_level,
         english_variant,
@@ -112,31 +117,36 @@ pub async fn begin<'a>(
     auth: &AuthUser,
     lists: &[Uuid],
 ) -> Result<Tx<'a>, AppError> {
-    let mut tx = pool.begin().await.map_err(AppError::internal)?;
-    let mut accounts: Vec<Uuid> =
-        sqlx::query_scalar("SELECT DISTINCT owner_user_id FROM wordlists WHERE id=ANY($1) AND owner_user_id IS NOT NULL")
-            .bind(lists)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(AppError::internal)?;
-    // Attribution is immutable. Include the inviter before taking any participant,
-    // task, source or wallet lock so reciprocal/concurrent learning cannot deadlock.
-    let inviter: Option<Uuid> = sqlx::query_scalar(
-        "SELECT inviter_user_id FROM invitation_reward_candidates WHERE invitee_user_id=$1",
+    begin_on(
+        pool.acquire().await.map_err(AppError::internal)?,
+        auth,
+        lists,
     )
-    .bind(auth.subject)
-    .fetch_optional(&mut *tx)
     .await
-    .map_err(AppError::internal)?;
-    accounts.extend(inviter);
-    accounts.push(auth.subject);
-    accounts.sort();
-    accounts.dedup();
-    sqlx::query("SELECT id FROM users WHERE id=ANY($1) ORDER BY id FOR UPDATE")
-        .bind(accounts)
-        .fetch_all(&mut *tx)
+}
+
+pub(super) async fn begin_on(
+    connection: sqlx::pool::PoolConnection<Postgres>,
+    auth: &AuthUser,
+    lists: &[Uuid],
+) -> Result<Tx<'static>, AppError> {
+    let mut tx = Transaction::begin(connection, None)
         .await
         .map_err(AppError::internal)?;
+    // List owners and attribution are immutable. Lock all participants in ID
+    // order before acquiring task, source or wallet locks.
+    sqlx::query(
+        "SELECT id FROM users WHERE id IN (
+            SELECT $1::uuid
+            UNION ALL SELECT owner_user_id FROM wordlists WHERE id=ANY($2)
+            UNION ALL SELECT inviter_user_id FROM invitation_reward_candidates WHERE invitee_user_id=$1
+         ) ORDER BY id FOR UPDATE",
+    )
+    .bind(auth.subject)
+    .bind(lists)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(AppError::internal)?;
     learner(&mut tx, auth).await?;
     Ok(tx)
 }
@@ -152,6 +162,25 @@ pub async fn task_lists(pool: &PgPool, auth: &AuthUser, id: Uuid) -> Result<Vec<
         .map_err(AppError::internal)?
         .ok_or_else(|| AppError::not_found("任务不存在"))
 }
+/// Discover the immutable account lock set without examining answer keys.
+/// Authorization and mutable task/run state are checked again under lock.
+pub(super) async fn run_scope(
+    pool: &PgPool,
+    auth: &AuthUser,
+    id: Uuid,
+) -> Result<Option<(Uuid, Vec<Uuid>)>, AppError> {
+    sqlx::query_as(
+        "SELECT r.task_id,t.wordlist_ids FROM learning_runs r
+         JOIN learning_tasks t ON t.id=r.task_id AND t.user_id=r.user_id
+         WHERE r.id=$1 AND r.user_id=$2",
+    )
+    .bind(id)
+    .bind(auth.subject)
+    .fetch_optional(pool)
+    .await
+    .map_err(AppError::internal)
+}
+
 pub async fn run_task(pool: &PgPool, auth: &AuthUser, id: Uuid) -> Result<Uuid, AppError> {
     sqlx::query_scalar("SELECT task_id FROM learning_runs WHERE id=$1 AND user_id=$2")
         .bind(id)
@@ -546,57 +575,8 @@ enum SourceScope<'a> {
     Memberships(Option<&'a [Uuid]>),
 }
 
-// Public catalogue projections only. The counter covers publications, review
-// generations and eligibility. Lock before checking it, including on hits.
-#[derive(Default)]
-pub(super) struct BoardFingerprints(std::sync::Mutex<std::collections::VecDeque<FingerprintBatch>>);
-struct FingerprintBatch {
-    version: String,
-    entries: Vec<Uuid>,
-    existing: bool,
-    context: bool,
-    values: std::collections::HashSet<String>,
-}
-
-impl BoardFingerprints {
-    async fn resolve(
-        &self,
-        tx: &mut Tx<'_>,
-        ids: &[Uuid],
-        usage: LearningSourceUse,
-        context: bool,
-    ) -> Result<std::collections::HashSet<String>, AppError> {
-        use super::plans::preview_cache::catalogue_version;
-        published::lock_learning_entries(tx, ids).await?;
-        let version = catalogue_version(tx).await?;
-        let existing = matches!(usage, LearningSourceUse::ExistingQuestion);
-        if let Some(hit) = self.0.lock().unwrap().iter().find(|batch| {
-            batch.version == version
-                && batch.entries == ids
-                && batch.existing == existing
-                && batch.context == context
-        }) {
-            return Ok(hit.values.clone());
-        }
-        let values =
-            crate::question_bank::learning::fingerprints(tx, ids, usage, &HashMap::new(), context)
-                .await?;
-        // A full plan can have 1,000 targets plus three distinct options per
-        // target. Bound both grant-independent IDs and the projected values.
-        if ids.len() <= 4096 && values.len() <= 4096 && catalogue_version(tx).await? == version {
-            let mut cache = self.0.lock().unwrap();
-            cache.truncate(63);
-            cache.push_front(FingerprintBatch {
-                version,
-                entries: ids.to_vec(),
-                existing,
-                context,
-                values: values.clone(),
-            });
-        }
-        Ok(values)
-    }
-}
+mod fingerprints;
+pub(crate) use fingerprints::BoardFingerprints;
 
 /// Shared membership and publication identities for a locked batch. Question
 /// options are checked per cycle. Run-specific deletion grace uses separate access.
@@ -632,24 +612,44 @@ impl BoardSources {
         if entries.len() > 1000 || (entries.is_empty() && cycles.len() == 1) {
             return Ok(None);
         }
+        Self::load_entries(tx, auth, lists, &entries, fingerprints).await
+    }
+
+    // Callers supply the sorted, distinct IDs of the locked cycle or batch.
+    pub(super) async fn load_entries(
+        tx: &mut Tx<'_>,
+        auth: &AuthUser,
+        lists: &[Uuid],
+        entries: &[Uuid],
+        fingerprints: std::sync::Arc<BoardFingerprints>,
+    ) -> Result<Option<Self>, AppError> {
         // Custom-only cycles share list membership and current word content too.
         // A single such cycle (including direct practice) has nothing to share.
         let scope = if entries.is_empty() {
-            SourceScope::Selected(&entries)
+            SourceScope::Selected(entries)
         } else {
-            SourceScope::Memberships(Some(&entries))
+            SourceScope::Memberships(Some(entries))
         };
         let mut access = source_access(tx, auth.subject, lists, scope, None).await?;
         if access.practice_run.is_some() {
             return Ok(None);
         }
         if !entries.is_empty() {
-            access.load_board_entries(tx, &entries, true).await?;
+            access.load_board_entries(tx, entries, true).await?;
         }
         Ok(Some(Self {
             access,
             fingerprints,
         }))
+    }
+
+    pub(super) async fn for_start(
+        mut self,
+        tx: &mut Tx<'_>,
+        questions: &[&QuestionRow],
+    ) -> Result<SourceAccess, AppError> {
+        self.cycle(tx, questions).await?;
+        Ok(self.access)
     }
 
     pub(super) async fn cycle(
@@ -675,13 +675,71 @@ impl BoardSources {
     }
 }
 
+// Reuse only public choice projections. Each call still reads memberships,
+// locks publications and verifies the live catalogue. Runs with spelling
+// fallbacks need full documents for learning memory at settlement.
+pub(super) fn progress_cache<'a>(
+    cache: Option<&'a BoardFingerprints>,
+    run: &RunRow,
+    questions: &[QuestionRow],
+) -> Option<&'a BoardFingerprints> {
+    use crate::question_bank::learning::{CHOICE, CHOICE_EN_TO_ZH};
+    cache.filter(|_| {
+        run.practice_mode.as_deref() == Some(super::mastery::MODE)
+            && matches!(run.question_type.as_str(), CHOICE | CHOICE_EN_TO_ZH)
+            && questions.iter().all(|q| {
+                q.entry_id.is_some()
+                    && q.custom_item_id.is_none()
+                    && q.answer_snapshot
+                        .get("choice")
+                        .is_some_and(serde_json::Value::is_object)
+            })
+    })
+}
+
+pub(super) async fn progress_sources(
+    tx: &mut Tx<'_>,
+    auth: &AuthUser,
+    lists: &[Uuid],
+    run: &RunRow,
+    questions: &[QuestionRow],
+    cache: Option<&BoardFingerprints>,
+) -> Result<SourceAccess, AppError> {
+    if let Some(cache) = progress_cache(cache, run, questions) {
+        return board_run_sources(tx, auth, lists, run, questions, Some(cache)).await;
+    }
+    view_sources(tx, auth, lists, run, questions).await
+}
+
+// Existing prompts and feedback come from frozen questions. Read only current
+// publication identities, with the same locks, grace and private-grant fallback
+// as board reads. Audio and memory writes still require the full publication.
+pub(super) async fn view_sources(
+    tx: &mut Tx<'_>,
+    auth: &AuthUser,
+    lists: &[Uuid],
+    run: &RunRow,
+    questions: &[QuestionRow],
+) -> Result<SourceAccess, AppError> {
+    // Without a shared fingerprint cache, choice projection needs the target
+    // documents anyway. Load them in the original batch with the other options.
+    if questions.iter().any(|q| {
+        q.answer_snapshot
+            .get("choice")
+            .is_some_and(serde_json::Value::is_object)
+    }) {
+        return sources_for_questions(tx, auth, lists, run, questions).await;
+    }
+    board_run_sources(tx, auth, lists, run, questions, None).await
+}
+
 pub(super) async fn board_run_sources(
     tx: &mut Tx<'_>,
     auth: &AuthUser,
     lists: &[Uuid],
     run: &RunRow,
     questions: &[QuestionRow],
-    cache: &BoardFingerprints,
+    cache: Option<&BoardFingerprints>,
 ) -> Result<SourceAccess, AppError> {
     let mut entries: Vec<_> = questions.iter().flat_map(question_entries).collect();
     if entries.is_empty() {
@@ -712,7 +770,7 @@ pub(super) async fn board_run_sources(
         &refs,
         LearningSourceUse::ExistingQuestion,
         Some(run.started_at),
-        Some(cache),
+        cache,
     )
     .await?;
     Ok(access)
@@ -1311,18 +1369,41 @@ pub(super) async fn summarize_run(
     state: LearningRunState,
     time: DateTime<Utc>,
 ) -> Result<LearningRun, AppError> {
-    let (answered_count, correct_count): (i64, i64) = sqlx::query_as(
-        "SELECT count(*),count(*) FILTER(WHERE is_correct) FROM learning_answers WHERE run_id=$1",
+    summarize_with_history(tx, row, qs, state, time, true).await
+}
+
+pub(super) async fn summarize_new_run(
+    tx: &mut Tx<'_>,
+    row: &RunRow,
+    qs: &[QuestionRow],
+    access: &SourceAccess,
+) -> Result<LearningRun, AppError> {
+    let time = now(tx).await?;
+    summarize_with_history(
+        tx,
+        row,
+        qs,
+        effective_run_state(row, qs, access, time),
+        time,
+        false,
     )
-    .bind(row.id)
-    .fetch_one(&mut **tx)
     .await
-    .map_err(AppError::internal)?;
-    let completion_id = sqlx::query_scalar("SELECT id FROM learning_completions WHERE run_id=$1")
-        .bind(row.id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(AppError::internal)?;
+}
+
+async fn summarize_with_history(
+    tx: &mut Tx<'_>,
+    row: &RunRow,
+    qs: &[QuestionRow],
+    state: LearningRunState,
+    time: DateTime<Utc>,
+    history: bool,
+) -> Result<LearningRun, AppError> {
+    let (answered_count, correct_count, completion_id): (i64, i64, Option<Uuid>) = if history {
+        sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE is_correct),(SELECT id FROM learning_completions WHERE run_id=$1) FROM learning_answers WHERE run_id=$1")
+        .bind(row.id).fetch_one(&mut **tx).await.map_err(AppError::internal)?
+    } else {
+        (0, 0, None)
+    };
     let mut translations = super::translation::LearningTranslationSummary::default();
     for q in qs
         .iter()
