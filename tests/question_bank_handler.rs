@@ -863,13 +863,20 @@ async fn direct_choice_first_batch_reuses_the_draw_and_freezes_four_options(pool
         .execute(&mut *gate)
         .await
         .unwrap();
+    // A newly issued batch cannot have any hint history. An unrelated
+    // writer on that table should not delay delivery of the first page.
+    sqlx::query("LOCK TABLE learning_question_spelling_hints IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
     let opened = tokio::time::timeout(
         std::time::Duration::from_secs(3),
         call_with_capabilities(&f, "POST", &path, request.clone(), DIRECT_CHOICE_CAPS),
     )
     .await;
     gate.rollback().await.unwrap();
-    let (status, run) = opened.expect("first batch must not search the catalogue again");
+    let (status, run) =
+        opened.expect("first batch must not search the catalogue or read hint history");
     assert_eq!(status, 200, "{run}");
     let run_id = run["id"].as_str().unwrap();
     let query = format!("{}/{run_id}/questions", "/api/v1/me/learning-runs");
@@ -892,6 +899,139 @@ async fn direct_choice_first_batch_reuses_the_draw_and_freezes_four_options(pool
             .await
             .1,
         page
+    );
+}
+
+async fn public_draw_only(pool: &PgPool) -> (Fixture, String) {
+    let mut f = fixture(pool).await;
+    let input = prepare_direct_choice(&f).await;
+    let (status, plan) = call_with_capabilities(
+        &f,
+        "POST",
+        "/api/v1/me/learning-plans",
+        input,
+        DIRECT_CHOICE_CAPS,
+    )
+    .await;
+    assert_eq!(status, 200, "{plan}");
+    // Another API process has only a different learner's preview on another list.
+    let (state, auth) = account_deletion_support::setup_bound(pool).await;
+    sqlx::query(
+        "INSERT INTO student_profiles(user_id,cefr_level,english_variant) VALUES($1,'A1','BrE')",
+    )
+    .bind(auth.subject)
+    .execute(pool)
+    .await
+    .unwrap();
+    let (status, list) = account_deletion_support::call(
+        &state,
+        &auth,
+        "POST",
+        "/api/v1/me/wordlists",
+        wordlists_support::create_body(&f.entries[..1]),
+    )
+    .await;
+    assert_eq!(status, 200, "{list}");
+    let other = Fixture {
+        state,
+        auth,
+        list: serde_json::from_value(list["id"].clone()).unwrap(),
+        entries: f.entries.clone(),
+    };
+    prepare_direct_choice(&other).await;
+    f.state = other.state;
+    let path = format!(
+        "/api/v1/me/learning-plans/{}/runs",
+        plan["task"]["id"].as_str().unwrap()
+    );
+
+    (f, path)
+}
+
+#[sqlx::test]
+async fn direct_choice_first_batch_discards_public_draw_after_dictionary_edit(pool: PgPool) {
+    let (mut f, path) = public_draw_only(&pool).await;
+    f.state = AppState::for_test(pool.clone());
+    sqlx::query("UPDATE dictionary.entry_contents SET senses='[]' WHERE normalized_term='tomato'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, problem) = call_with_capabilities(
+        &f,
+        "POST",
+        &path,
+        learning_tasks_support::start_body(None),
+        DIRECT_CHOICE_CAPS,
+    )
+    .await;
+    assert_eq!(status, 409, "{problem}");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM learning_runs")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[sqlx::test]
+async fn direct_choice_empty_material_recovers_once_on_concurrent_retry(pool: PgPool) {
+    let (mut f, path) = public_draw_only(&pool).await;
+    f.state = AppState::for_test(pool.clone());
+    let deleted = sqlx::query("DELETE FROM learning_source.public_choice_draws")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(deleted.rows_affected() > 0);
+    let body = learning_tasks_support::start_body(None);
+    let start = || call_with_capabilities(&f, "POST", &path, body.clone(), DIRECT_CHOICE_CAPS);
+    let ((a, first), (b, retry)) = tokio::join!(start(), start());
+    assert_eq!(a, 200, "{first}");
+    assert_eq!(b, 200, "{retry}");
+    assert_eq!(first["id"], retry["id"]);
+    let counts:(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM learning_runs),count(*) FROM learning_source.public_choice_draws").fetch_one(&pool).await.unwrap();
+    assert_eq!(counts, (1, 1));
+}
+
+#[sqlx::test]
+async fn direct_choice_first_batch_survives_restart(pool: PgPool) {
+    let (mut f, path) = public_draw_only(&pool).await;
+    f.state = AppState::for_test(pool.clone());
+    assert_no_index_scan(&pool, &f, &path).await;
+}
+
+#[sqlx::test]
+async fn direct_choice_first_batch_reuses_public_draw_without_personal_cycle(pool: PgPool) {
+    let (f, path) = public_draw_only(&pool).await;
+    assert_no_index_scan(&pool, &f, &path).await;
+}
+
+async fn assert_no_index_scan(pool: &PgPool, f: &Fixture, path: &str) {
+    let mut guard = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE learning_source.next_choice_candidates IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *guard)
+        .await
+        .unwrap();
+    let opened = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        call_with_capabilities(
+            f,
+            "POST",
+            path,
+            learning_tasks_support::start_body(None),
+            &format!("{DIRECT_CHOICE_CAPS},start-page-v1"),
+        ),
+    )
+    .await;
+    guard.rollback().await.unwrap();
+    let (status, run) = opened.expect("public draw must survive loss of per-cycle cache");
+    assert_eq!(status, 200, "{run}");
+    assert_eq!(
+        run["initial_questions"]["items"][0]["meaning_choice"]["options"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
     );
 }
 

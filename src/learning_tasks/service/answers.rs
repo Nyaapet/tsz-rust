@@ -37,6 +37,7 @@ async fn receipt_view(
     auth: &AuthUser,
     run_id: Uuid,
     answer_id: Uuid,
+    cache: Option<&BoardFingerprints>,
 ) -> Result<LearningAnswerReceipt, AppError> {
     let task_id = run_task(pool, auth, run_id).await?;
     let lists = task_lists(pool, auth, task_id).await?;
@@ -44,7 +45,7 @@ async fn receipt_view(
     task(&mut tx, auth, task_id).await?;
     let row = run(&mut tx, auth, run_id).await?;
     let qs = questions(&mut tx, run_id).await?;
-    let access = sources_for_questions(&mut tx, auth, &lists, &row, &qs).await?;
+    let access = progress_sources(&mut tx, auth, &lists, &row, &qs, cache).await?;
     let ans = answers(&mut tx, run_id).await?;
     let a = ans
         .values()
@@ -81,39 +82,46 @@ pub async fn answer(
     pool: &PgPool,
     auth: &AuthUser,
     id: Uuid,
-    mut input: SubmitLearningAnswer,
+    input: SubmitLearningAnswer,
     invitation_rewards_enabled: bool,
     memory_enabled: bool,
     ranking_enabled: bool,
 ) -> Result<LearningAnswerReceipt, AppError> {
+    answer_with_cache(
+        pool,
+        auth,
+        id,
+        input,
+        (invitation_rewards_enabled, memory_enabled, ranking_enabled),
+        None,
+    )
+    .await
+}
+
+pub(in crate::learning_tasks) async fn answer_with_cache(
+    pool: &PgPool,
+    auth: &AuthUser,
+    id: Uuid,
+    mut input: SubmitLearningAnswer,
+    (invitation_rewards_enabled, memory_enabled, ranking_enabled): (bool, bool, bool),
+    cache: Option<&BoardFingerprints>,
+) -> Result<LearningAnswerReceipt, AppError> {
     let (request_key, question_id) = input.canonicalize()?;
     let h = hash(&input)?;
-    let mut receipt = begin(pool, auth, &[]).await?;
-    // Ownership is checked before looking at the key/hash.
-    let owned: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM learning_runs WHERE id=$1 AND user_id=$2)")
-            .bind(id)
-            .bind(auth.subject)
-            .fetch_one(&mut *receipt)
-            .await
-            .map_err(AppError::internal)?;
-    if !owned {
-        return Err(AppError::not_found("轮次不存在"));
-    }
-    let prior = answer_receipt(&mut receipt, id, request_key, &h).await?;
-    receipt.commit().await.map_err(AppError::internal)?;
-    if let Some(a) = prior {
-        return receipt_view(pool, auth, id, a).await;
-    }
-    let task_id = run_task(pool, auth, id).await?;
-    let lists = task_lists(pool, auth, task_id).await?;
-    let mut tx = begin(pool, auth, &lists).await?;
-    let t = task(&mut tx, auth, task_id).await?;
-    let row = run(&mut tx, auth, id).await?;
+    let scope = run_scope(pool, auth, id).await?;
+    let lists = scope
+        .as_ref()
+        .map_or(&[][..], |(_, lists)| lists.as_slice());
+    let mut tx = begin(pool, auth, lists).await?;
+    let (task_id, lists) = scope.ok_or_else(|| AppError::not_found("轮次不存在"))?;
+    // The learner lock serializes every answer for this owner. Check the
+    // receipt before task visibility, including after a source withdrawal.
     if let Some(a) = answer_receipt(&mut tx, id, request_key, &h).await? {
         tx.commit().await.map_err(AppError::internal)?;
-        return receipt_view(pool, auth, id, a).await;
+        return receipt_view(pool, auth, id, a, cache).await;
     }
+    let t = task(&mut tx, auth, task_id).await?;
+    let row = run(&mut tx, auth, id).await?;
     let qs = questions(&mut tx, id).await?;
     let q = qs
         .iter()
@@ -151,7 +159,7 @@ pub async fn answer(
     {
         return Err(conflict("请按顺序完成当前题目后继续重练"));
     }
-    let access = sources_for_questions(&mut tx, auth, &lists, &row, &qs).await?;
+    let access = progress_sources(&mut tx, auth, &lists, &row, &qs, cache).await?;
     let view = run_view(&mut tx, &row, &qs, &access).await?;
     let choice_task = crate::question_bank::learning::is_choice(Some(&row.question_type));
     if view.state != LearningRunState::Active
@@ -282,9 +290,9 @@ pub async fn answer(
             PracticeEvidence::Standard
         },
     };
-    let answer_id = record(&mut tx, context, result, request_key, h).await?;
+    let answer_id = record(&mut tx, context, result, request_key, h, cache).await?;
     tx.commit().await.map_err(AppError::internal)?;
-    receipt_view(pool, auth, id, answer_id).await
+    receipt_view(pool, auth, id, answer_id, cache).await
 }
 
 pub(in crate::learning_tasks) struct AnswerContext<'a> {
@@ -324,6 +332,7 @@ pub(in crate::learning_tasks) async fn record(
     answer: GradedAnswer,
     request_key: Uuid,
     h: Vec<u8>,
+    cache: Option<&BoardFingerprints>,
 ) -> Result<Uuid, AppError> {
     let AnswerContext {
         auth,
@@ -423,7 +432,11 @@ pub(in crate::learning_tasks) async fn record(
         }
     }
     // Source owners can cross their deletion deadline while locks are held.
-    let final_access = sources_for_questions(tx, auth, lists, row, qs).await?;
+    let final_access = if let Some(cache) = progress_cache(cache, row, qs) {
+        board_run_sources(tx, auth, lists, row, qs, Some(cache)).await?
+    } else {
+        sources_for_questions(tx, auth, lists, row, qs).await?
+    };
     if !final_access.can_practice(q)
         || (row.cycle_id.is_none() && qs.iter().any(|q| !final_access.available(q)))
     {

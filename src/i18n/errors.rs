@@ -62,6 +62,7 @@ pub fn title(code: ErrorCode, locale: Locale) -> &'static str {
         OtpUnavailable => ("验证码服务暂不可用", "驗證碼服務暫時無法使用"),
         ClassCodeRateLimited => ("班级码查询过于频繁", "班級碼查詢過於頻繁"),
         ClassNameSuggestionsRateLimited => ("名称联想过于频繁", "名稱聯想過於頻繁"),
+        LearningStartBusy => ("开练人数较多", "開練人數較多"),
         LoginRateLimited => ("登录尝试过于频繁", "登入嘗試過於頻繁"),
         LoginUnavailable => ("登录服务暂不可用", "登入服務暫時無法使用"),
         CoinInvalidAmount => ("金额无效", "金額無效"),
@@ -2863,6 +2864,12 @@ fn details_for(
             "请求过于频繁，请稍后重试",
             "請求過於頻繁，請稍後重試",
             "Too many requests. Try again later.",
+        )],
+        ErrorCode::LearningStartBusy => &[(
+            "learning start busy",
+            "开练人数较多，请稍后重试",
+            "開練人數較多，請稍後重試",
+            "Many learners are starting now. Try again shortly.",
         )],
         ErrorCode::LoginRateLimited => &[(
             "too many login attempts",

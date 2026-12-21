@@ -32,12 +32,13 @@ pub fn is_foreign_key_violation(e: &sqlx::Error, constraint: &str) -> bool {
 
 /// Startup options remain DEFAULT inside transactions that restore lock_timeout.
 pub async fn connect_runtime(database_url: &str) -> anyhow::Result<PgPool> {
-    connect_with_practice(database_url, None).await
+    connect_with_practice(database_url, None, None).await
 }
 
 pub(crate) async fn connect_with_practice(
     database_url: &str,
     practice: Option<&crate::test_resources::TestResourcesConfig>,
+    maximum: Option<std::num::NonZeroU16>,
 ) -> anyhow::Result<PgPool> {
     let mut options = PgConnectOptions::from_str(database_url)?
         .disable_statement_logging()
@@ -58,7 +59,7 @@ pub(crate) async fn connect_with_practice(
         }
     }
     Ok(PgPoolOptions::new()
-        .max_connections(20)
+        .max_connections(maximum.map_or(20, |n| u32::from(n.get())))
         .acquire_timeout(Duration::from_secs(5))
         .connect_with(options)
         .await?)

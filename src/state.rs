@@ -30,6 +30,7 @@ pub struct AppState {
     pub lexicon_next_example_review_required: bool,
     pub lexicon_next_entry_assistant_enabled: bool,
     pub pool: PgPool,
+    pub(crate) start_gate: Arc<crate::learning_tasks::plans::admission::StartGate>,
     pub token_manager: Arc<TokenManager>,
     pub admin_token_manager: Arc<TokenManager>,
     pub(crate) related_search_cursor_key: Arc<[u8]>,
@@ -114,6 +115,9 @@ impl AppState {
         ));
         Self {
             interface_languages: Default::default(),
+            start_gate: Arc::new(crate::learning_tasks::plans::admission::StartGate::new(
+                pool.options().get_max_connections(),
+            )),
             pool,
             token_manager: Arc::new(TokenManager::new(
                 "test-secret",

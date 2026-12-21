@@ -1,5 +1,7 @@
 //! Open or recover a plan run; selection, source checks and materialization share one transaction.
-use super::{latest, meta, multi_select_batches, snapshot_structure, units};
+use super::{
+    dto::StartLearningRunResponse, latest, meta, multi_select_batches, snapshot_structure, units,
+};
 use crate::{
     auth::extract::AuthUser,
     error::AppError,
@@ -10,6 +12,13 @@ use crate::{
 use sqlx::{PgPool, types::Json};
 use uuid::Uuid;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StartPage {
+    Omit,
+    Full,
+    FirstWindow,
+}
+
 pub async fn start(
     pool: &PgPool,
     auth: &AuthUser,
@@ -17,7 +26,17 @@ pub async fn start(
     input: StartLearningRun,
     ranking_enabled: bool,
 ) -> Result<LearningRun, AppError> {
-    start_with_cache(pool, auth, id, input, ranking_enabled, None).await
+    Ok(start_with_cache(
+        pool,
+        auth,
+        id,
+        input,
+        ranking_enabled,
+        None,
+        StartPage::Omit,
+    )
+    .await?
+    .run)
 }
 
 pub(super) async fn start_with_cache(
@@ -27,25 +46,43 @@ pub(super) async fn start_with_cache(
     input: StartLearningRun,
     ranking_enabled: bool,
     cache: Option<&super::preview_cache::PreviewCache>,
-) -> Result<LearningRun, AppError> {
+    page: StartPage,
+) -> Result<StartLearningRunResponse, AppError> {
+    let include_page = page != StartPage::Omit;
+    let clock = std::time::Instant::now();
     let h = hash(&(id, &input))?;
-    let mut receipt = begin(pool, auth, &[]).await?;
-    let prior = service::start_receipt(&mut receipt, auth, input.idempotency_key, &h).await?;
-    receipt.commit().await.map_err(AppError::internal)?;
-    if let Some(run) = prior {
-        return service::get_run(pool, auth, run).await;
+    // Discover only the lock set first. Missing and foreign tasks get no
+    // extra owners; the locked learner and receipt checks still precede 404.
+    let mut connection = pool.acquire().await.map_err(AppError::internal)?;
+    let acquired = clock.elapsed();
+    let lists: Vec<Uuid> =
+        sqlx::query_scalar("SELECT wordlist_ids FROM learning_tasks WHERE id=$1 AND user_id=$2")
+            .bind(id)
+            .bind(auth.subject)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(AppError::internal)?
+            .unwrap_or_default();
+    let discovered = clock.elapsed();
+    let mut tx = begin_on(connection, auth, &lists).await?;
+    let accounts_locked = clock.elapsed();
+    if let Some(run) = service::start_receipt(&mut tx, auth, input.idempotency_key, &h).await? {
+        tx.commit().await.map_err(AppError::internal)?;
+        return service::get_run_with_page(pool, auth, run, include_page).await;
     }
-    let lists = task_lists(pool, auth, id).await?;
-    let mut tx = begin(pool, auth, &lists).await?;
     let t = task(&mut tx, auth, id).await?;
     let m = meta(&mut tx, id).await?;
     if m.generation_policy == "legacy_v1" {
         tx.commit().await.map_err(AppError::internal)?;
-        return service::start(pool, auth, id, input).await;
-    }
-    if let Some(run) = service::start_receipt(&mut tx, auth, input.idempotency_key, &h).await? {
-        tx.commit().await.map_err(AppError::internal)?;
-        return service::get_run(pool, auth, run).await;
+        let run = service::start(pool, auth, id, input).await?;
+        return if include_page {
+            service::get_run_with_page(pool, auth, run.id, true).await
+        } else {
+            Ok(StartLearningRunResponse {
+                run,
+                initial_questions: None,
+            })
+        };
     }
     if t.revision != input.expected_revision {
         return Err(conflict("任务版本已变化"));
@@ -78,7 +115,7 @@ pub(super) async fn start_with_cache(
         let mut row = run(&mut tx, auth, last).await?;
         if (row.practice_mode.is_some() || multi) && row.state == LearningRunState::Active {
             let qs = questions(&mut tx, last).await?;
-            let access = sources_for_questions(&mut tx, auth, &lists, &row, &qs).await?;
+            let access = view_sources(&mut tx, auth, &lists, &row, &qs).await?;
             let view = run_view(&mut tx, &row, &qs, &access).await?;
             if view.state != row.state {
                 sqlx::query("UPDATE learning_runs SET state=$2 WHERE id=$1")
@@ -113,6 +150,10 @@ pub(super) async fn start_with_cache(
             recover = Some(last);
         }
     }
+    let locked = clock.elapsed();
+    let mut scheduled = locked;
+    let mut prepared_at = locked;
+    let mut inserted = None;
     let run_id = if let Some(r) = recover {
         r
     } else {
@@ -128,9 +169,82 @@ pub(super) async fn start_with_cache(
         if adaptive && last.is_some() {
             return Err(conflict("词表来源已变化，请从词表重新开始"));
         }
-        let mut rows = units(&mut tx, c.id).await?;
+        // Only the ordinary first mastery batch is eligible. Start from the
+        // scheduler's real priority order, never from physical unit order.
+        let ordinary = last.is_none()
+            && m.generation_policy == mastery::MODE
+            && m.follow_along_mode.is_none()
+            && m.translation_mode.is_none()
+            && matches!(
+                t.question_type.as_deref(),
+                // task() maps the default spelling type to NULL.
+                None | Some(
+                    choice_learning::CHOICE
+                        | choice_learning::CHOICE_EN_TO_ZH
+                        | "spelling_zh_to_en"
+                )
+            );
+        let limit = t.daily_question_count.unwrap_or(20).min(20) as usize;
+        // One extra row distinguishes a complete result from a truncated prefix.
+        let priority = if ordinary {
+            Some(mastery::eligible_prefix(&mut tx, c.id, day, Some((limit + 1) as i64)).await?)
+        } else {
+            None
+        };
+        let prefix = priority
+            .as_deref()
+            .filter(|ids| ids.len() > limit)
+            .map(|ids| &ids[..limit]);
+        let mut rows = super::units_subset(&mut tx, c.id, prefix).await?;
         let refs: Vec<_> = rows.iter().map(|u| &u.question).collect();
-        let mut access = sources_for_units(&mut tx, auth, &lists, &refs).await?;
+        // New questions retain eligibility, membership, and catalogue locks.
+        // Replacements and skill generation need the full current documents.
+        let compact = if let Some(cache) = cache.filter(|_| !multi && !skill && !adaptive) {
+            if prefix.is_some()
+                && c.total_count <= 1000
+                && refs.iter().all(|q| q.entry_id.is_some())
+            {
+                let mut entries: Vec<_> = refs.iter().filter_map(|q| q.entry_id).collect();
+                entries.sort_unstable();
+                entries.dedup();
+                BoardSources::load_entries(
+                    &mut tx,
+                    auth,
+                    &lists,
+                    &entries,
+                    cache.fingerprints.clone(),
+                )
+                .await?
+            } else {
+                BoardSources::load(&mut tx, auth, &lists, &[c.id], cache.fingerprints.clone())
+                    .await?
+            }
+        } else {
+            None
+        };
+        let mut access = if let Some(sources) = compact {
+            sources.for_start(&mut tx, &refs).await?
+        } else {
+            sources_for_units(&mut tx, auth, &lists, &refs).await?
+        };
+        // Duplicates, inaccessible sources and changed targets need the
+        // complete candidate list so the next valid target can take the slot.
+        let incomplete = prefix.is_some()
+            && (rows.len() != limit
+                || rows
+                    .iter()
+                    .any(|u| u.question.entry_id.is_none() || !access.can_practice(&u.question))
+                || rows
+                    .iter()
+                    .map(|u| u.question.entry_id)
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+                    != limit);
+        if incomplete {
+            rows = units(&mut tx, c.id).await?;
+            let refs = rows.iter().map(|u| &u.question).collect::<Vec<_>>();
+            access = sources_for_units(&mut tx, auth, &lists, &refs).await?;
+        }
         let replacements = super::replacement_options(
             &mut tx,
             &t,
@@ -154,13 +268,19 @@ pub(super) async fn start_with_cache(
         }
         let pending: Vec<_> = rows
             .iter()
-            .filter(|u| u.covered_answer_id.is_none() && access.can_practice(&u.question))
+            .filter(|u| {
+                m.generation_policy != mastery::MODE
+                    && u.covered_answer_id.is_none()
+                    && access.can_practice(&u.question)
+            })
             .collect();
         if pending.is_empty() && !skill && m.generation_policy != mastery::MODE {
             return Err(conflict("来源不可用，已保留本轮进度，请检查来源"));
         }
         let daily = t.task_type == LearningTaskType::Daily;
-        let selected: Vec<Uuid> = if skill {
+        let selected: Vec<Uuid> = if let Some(batch) = prefix.filter(|_| !incomplete) {
+            batch.to_vec()
+        } else if skill {
             let allowed = rows
                 .iter()
                 .filter(|u| access.can_practice(&u.question))
@@ -187,7 +307,9 @@ pub(super) async fn start_with_cache(
             ids.shuffle(&mut rand::rng());
             ids
         } else if m.generation_policy == mastery::MODE {
-            let eligible = if multi {
+            let eligible = if let Some(ids) = priority.filter(|_| !incomplete) {
+                ids
+            } else if multi {
                 mastery::eligible_structured(&mut tx, c.id, day).await?
             } else {
                 mastery::eligible(&mut tx, c.id, day).await?
@@ -258,6 +380,25 @@ pub(super) async fn start_with_cache(
         if selected.is_empty() {
             return Err(conflict("本次已无新词或到期复习，请按下次复习日期继续"));
         }
+        scheduled = clock.elapsed();
+        // The returned rows are final only if no post-insert rotation, list
+        // choice generation or review shuffle can modify this batch.
+        let direct = ordinary
+            && rows
+                .iter()
+                .filter(|u| selected.contains(&u.question.id))
+                .all(|u| {
+                    let answer = &u.question.answer_snapshot;
+                    u.covered_answer_id.is_none()
+                        && u.question.custom_item_id.is_none()
+                        && answer
+                            .get("multi_select")
+                            .is_none_or(serde_json::Value::is_null)
+                        && answer
+                            .pointer("/choice/strategy_version")
+                            .and_then(|v| v.as_str())
+                            != Some(crate::question_bank::list_choices::VERSION)
+                });
         let choice_task = choice_learning::is_choice(t.question_type.as_deref());
         if choice_task {
             let selected_units: Vec<_> = rows
@@ -302,7 +443,7 @@ pub(super) async fn start_with_cache(
             choice_learning::materialize(
                 &mut tx,
                 &selected_units,
-                &prepared,
+                (&prepared, cache.map(|c| c.fingerprints.as_ref())),
                 &settings,
                 c.generation_version == WORDLIST_GENERATION_VERSION
                     && !skill
@@ -316,11 +457,35 @@ pub(super) async fn start_with_cache(
             )
             .await?;
         }
+        prepared_at = clock.elapsed();
         let run_id = Uuid::now_v7();
         let expires = daily.then(|| t.ends_at.map_or(window_end, |e| e.min(window_end)));
-        sqlx::query("INSERT INTO learning_runs(id,task_id,user_id,task_revision,task_type,business_day,window_start,window_end,expires_at,settings_snapshot,seed,target_count,state,generation_version,grading_version,cycle_id,question_type,practice_mode) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'active',$13,$14,$15,$16,$17)")
-  .bind(run_id).bind(id).bind(auth.subject).bind(t.revision).bind(t.task_type).bind(daily.then_some(day)).bind(daily.then_some(window_start)).bind(daily.then_some(window_end)).bind(expires).bind(&c.settings_snapshot).bind(Uuid::now_v7()).bind(selected.len() as i32).bind(&c.generation_version).bind(if c.generation_version == WORDLIST_GENERATION_VERSION && choice_task {WORDLIST_GRADING_VERSION} else {&c.grading_version}).bind(c.id).bind(t.question_type.as_deref().unwrap_or("spelling_zh_to_en")).bind((skill || adaptive || m.generation_policy==mastery::MODE).then_some(&m.generation_policy)).execute(&mut *tx).await.map_err(AppError::internal)?;
-        sqlx::query("INSERT INTO learning_questions(id,run_id,cycle_id,cycle_unit_id,position,source_wordlist_id,source_revision,source_membership_id,source_public_generation,entry_id,entry_archive_generation,publication_id,pos_id,sense_id,definition_id,form_ids,unit_key,prompt_snapshot,answer_snapshot,fingerprint,custom_item_id,practice_kind) SELECT gen_random_uuid(),$1,cycle_id,id,(row_number() OVER(ORDER BY array_position($2::uuid[],id))-1)::integer,source_wordlist_id,source_revision,source_membership_id,source_public_generation,entry_id,entry_archive_generation,publication_id,pos_id,sense_id,definition_id,form_ids,unit_key,prompt_snapshot,answer_snapshot,fingerprint,custom_item_id,CASE WHEN covered_answer_id IS NULL THEN 'new' ELSE 'review' END FROM learning_cycle_units WHERE id=ANY($2) ORDER BY position").bind(run_id).bind(&selected).execute(&mut *tx).await.map_err(AppError::internal)?;
+        let issued:RunRow=sqlx::query_as("INSERT INTO learning_runs(id,task_id,user_id,task_revision,task_type,business_day,window_start,window_end,expires_at,settings_snapshot,seed,target_count,state,generation_version,grading_version,cycle_id,question_type,practice_mode) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'active',$13,$14,$15,$16,$17) RETURNING *")
+  .bind(run_id).bind(id).bind(auth.subject).bind(t.revision).bind(t.task_type).bind(daily.then_some(day)).bind(daily.then_some(window_start)).bind(daily.then_some(window_end)).bind(expires).bind(&c.settings_snapshot).bind(Uuid::now_v7()).bind(selected.len() as i32).bind(&c.generation_version).bind(if c.generation_version == WORDLIST_GENERATION_VERSION && choice_task {WORDLIST_GRADING_VERSION} else {&c.grading_version}).bind(c.id).bind(t.question_type.as_deref().unwrap_or("spelling_zh_to_en")).bind((skill || adaptive || m.generation_policy==mastery::MODE).then_some(&m.generation_policy)).fetch_one(&mut *tx).await.map_err(AppError::internal)?;
+        if direct {
+            let sql = concat!(
+                include_str!("insert_questions.sql"),
+                " RETURNING id,position,source_wordlist_id,source_membership_id,source_public_generation,entry_id,entry_archive_generation,publication_id,pos_id,sense_id,prompt_snapshot,answer_snapshot,cycle_unit_id,practice_kind,custom_item_id,translation_progress,false AS spelling_hint_seen,NULL::text AS adaptive_result,false AS feedback_pending"
+            );
+            let mut questions: Vec<QuestionRow> = sqlx::query_as(sql)
+                .bind(run_id)
+                .bind(&selected)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(AppError::internal)?;
+            if questions.len() != selected.len() {
+                return Err(unavailable());
+            }
+            questions.sort_unstable_by_key(|q| q.position);
+            inserted = Some((issued, questions));
+        } else {
+            sqlx::query(include_str!("insert_questions.sql"))
+                .bind(run_id)
+                .bind(&selected)
+                .execute(&mut *tx)
+                .await
+                .map_err(AppError::internal)?;
+        }
         if adaptive {
             sqlx::query("UPDATE learning_questions SET adaptive_round=1 WHERE run_id=$1")
                 .bind(run_id)
@@ -336,7 +501,7 @@ pub(super) async fn start_with_cache(
             )
             .await?;
         }
-        if choice_task {
+        if choice_task && !direct {
             crate::question_bank::list_choices::refresh_run(
                 &mut tx,
                 run_id,
@@ -362,20 +527,55 @@ pub(super) async fn start_with_cache(
             translation::rotate_skill_examples(&mut tx, run_id).await?;
             super::skills::freeze_slots(&mut tx, run_id, c.id, &access).await?;
         }
-        if choice_task && (skill || m.generation_policy == mastery::MODE) {
+        if !direct && choice_task && (skill || m.generation_policy == mastery::MODE) {
             shuffle_review_choices(&mut tx, id, run_id).await?;
         }
         run_id
     };
-    let row = run(&mut tx, auth, run_id).await?;
-    let qs = questions(&mut tx, run_id).await?;
-    let access = sources_for_questions(&mut tx, auth, &lists, &row, &qs).await?;
-    let ans = answers(&mut tx, run_id).await?;
+    let written = clock.elapsed();
+    let fresh = inserted.is_some();
+    let (row, qs) = match inserted {
+        Some(pair) => pair,
+        None => (
+            run(&mut tx, auth, run_id).await?,
+            questions(&mut tx, run_id).await?,
+        ),
+    };
+    let access = if let Some(cache) = cache {
+        board_run_sources(&mut tx, auth, &lists, &row, &qs, Some(&cache.fingerprints)).await?
+    } else {
+        view_sources(&mut tx, auth, &lists, &row, &qs).await?
+    };
+    let ans = if fresh {
+        Default::default()
+    } else {
+        answers(&mut tx, run_id).await?
+    };
     if row.state == LearningRunState::Active && !has_answerable_question(&qs, &ans, &access) {
         return Err(unavailable());
     }
     service::save_start(&mut tx, auth, id, run_id, &input, h).await?;
-    let view = run_view(&mut tx, &row, &qs, &access).await?;
+    let checked = clock.elapsed();
+    let view = if fresh {
+        summarize_new_run(&mut tx, &row, &qs, &access).await?
+    } else {
+        run_view(&mut tx, &row, &qs, &access).await?
+    };
+    let initial_questions = if include_page {
+        // This is a real first page over an already-issued batch. Never
+        // truncate a recovered run: the first unanswered item may be later.
+        let short = page == StartPage::FirstWindow
+            && fresh
+            && qs.len() > 2
+            && view.state == LearningRunState::Active
+            && access.practice_run.is_none()
+            && (t.question_type.is_none()
+                || choice_learning::is_strict(m.choice_policy.as_deref()));
+        let page_size = if short { 2 } else { 50 };
+        Some(service::question_page(&mut tx, &row, &qs, &access, &ans, (1, page_size)).await?)
+    } else {
+        None
+    };
     if access.practice_run.is_some() {
         crate::private_practice::authorize(&mut tx, auth.subject, &lists).await?;
     }
@@ -386,8 +586,25 @@ pub(super) async fn start_with_cache(
     {
         return Err(unavailable());
     }
+    let rendered = clock.elapsed();
     tx.commit().await.map_err(AppError::internal)?;
-    Ok(view)
+    tracing::info!(
+        event = "plan_start_phases",
+        fresh,
+        acquire_us = acquired.as_micros() as u64,
+        account_us = (accounts_locked - discovered).as_micros() as u64,
+        lock_us = locked.as_micros() as u64,
+        schedule_us = (scheduled - locked).as_micros() as u64,
+        draw_us = (prepared_at - scheduled).as_micros() as u64,
+        write_us = (written - prepared_at).as_micros() as u64,
+        check_us = (checked - written).as_micros() as u64,
+        view_us = (rendered - checked).as_micros() as u64,
+        commit_us = (clock.elapsed() - rendered).as_micros() as u64
+    );
+    Ok(StartLearningRunResponse {
+        run: view,
+        initial_questions,
+    })
 }
 
 async fn shuffle_review_choices(

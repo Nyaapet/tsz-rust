@@ -14,7 +14,7 @@ fn invalid(message: &str) -> AppError {
 fn conflict(message: &str) -> AppError {
     AppError::conflict(ErrorCode::LearningTaskConflict, None, message)
 }
-fn source_changed() -> AppError {
+pub(crate) fn source_changed() -> AppError {
     AppError::conflict(
         ErrorCode::LearningRunUnavailable,
         None,

@@ -29,6 +29,7 @@ use utoipa::{
     modifiers(
         &SecurityAddon,
         &AssignmentSchemaAddon,
+        &StartResponseSchemaAddon,
         &ProblemDetailsAddon,
         &DetectionSnapshotSchemaAddon,
         &SmartLexiconV3SchemaAddon
@@ -981,6 +982,24 @@ use utoipa::{
     )
 )]
 pub struct ApiDoc;
+
+// A strict LearningRun in allOf would reject the optional sibling field.
+struct StartResponseSchemaAddon;
+impl Modify for StartResponseSchemaAddon {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let components = openapi.components.as_mut().expect("derived components");
+        let name = "StartLearningRunResponse";
+        let mut base = component_schema_json(components, "LearningRun");
+        let generated = component_schema_json(components, name);
+        let page = &generated["allOf"][1]["properties"]["initial_questions"];
+        assert!(page.is_object());
+        base["properties"]["initial_questions"] = page.clone();
+        components.schemas.insert(
+            name.into(),
+            serde_json::from_value(base).expect("flattened learning run"),
+        );
+    }
+}
 
 // Serde flattens the strict draft. In an allOf, additionalProperties=false on
 // the draft alone would reject the sibling mode / publication confirmation.

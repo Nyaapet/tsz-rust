@@ -11,6 +11,14 @@ use crate::{
 use std::collections::HashMap;
 use uuid::Uuid;
 
+pub(super) fn for_client(items: &mut [LearningQuestion], headers: &axum::http::HeaderMap) {
+    if !capable(headers) {
+        for item in items {
+            legacy(item);
+        }
+    }
+}
+
 pub(super) fn capable(headers: &axum::http::HeaderMap) -> bool {
     headers
         .get("x-tsz-learning-capabilities")

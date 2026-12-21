@@ -19,6 +19,16 @@ struct Entries {
 }
 
 impl Draws {
+    pub(crate) fn remember(&self, draw: Arc<ChoiceSnapshot>) {
+        self.insert(&draw.content.target, Ok(draw.clone()));
+    }
+
+    pub(crate) fn prepared(&self, target: &QuestionCandidate) -> Option<Arc<ChoiceSnapshot>> {
+        self.get(target)?
+            .ok()
+            .filter(|draw| draw.content.target == *target)
+    }
+
     pub(super) fn get(&self, target: &QuestionCandidate) -> Option<Draw> {
         let entries = self.0.lock().expect("public choice draws");
         let (fingerprint, draw) = entries.items.get(&target.source)?;

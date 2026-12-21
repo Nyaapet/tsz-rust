@@ -80,8 +80,17 @@ pub(super) async fn progress(
     .map_err(AppError::internal)
 }
 pub async fn eligible(tx: &mut Tx<'_>, cycle: Uuid, day: NaiveDate) -> Result<Vec<Uuid>, AppError> {
-    sqlx::query_scalar("SELECT id FROM learning_cycle_units WHERE cycle_id=$1 AND (covered_answer_id IS NULL OR (practice_next_day<=$2 AND practice_last_day<$2)) ORDER BY (covered_answer_id IS NULL),practice_next_day NULLS LAST,position")
-        .bind(cycle).bind(day).fetch_all(&mut **tx).await.map_err(AppError::internal)
+    eligible_prefix(tx, cycle, day, None).await
+}
+
+pub(super) async fn eligible_prefix(
+    tx: &mut Tx<'_>,
+    cycle: Uuid,
+    day: NaiveDate,
+    limit: Option<i64>,
+) -> Result<Vec<Uuid>, AppError> {
+    sqlx::query_scalar("SELECT id FROM learning_cycle_units WHERE cycle_id=$1 AND (covered_answer_id IS NULL OR (practice_next_day<=$2 AND practice_last_day<$2)) ORDER BY (covered_answer_id IS NULL),practice_next_day NULLS LAST,position LIMIT $3")
+        .bind(cycle).bind(day).bind(limit).fetch_all(&mut **tx).await.map_err(AppError::internal)
 }
 /// Same-day retries can recover familiarity, but never establish cross-day confirmation.
 fn advance(

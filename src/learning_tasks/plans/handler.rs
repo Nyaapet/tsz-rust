@@ -327,24 +327,42 @@ pub async fn archive(
         &headers,
     )))
 }
-#[utoipa::path(post,path="/api/v1/me/learning-plans/{id}/runs",tag="learning_plans",security(("bearer_auth"=[])),params(("id"=Uuid,Path)),request_body=StartLearningRun,responses((status=200,description="学习计划",body=LearningRun),(status=400,description="参数无效"),(status=401,description="会话失效"),(status=403,description="需要学生资格"),(status=404,description="资源不存在"),(status=409,description="版本、来源、预览或请求键冲突"),(status=422,description="JSON不符合契约")))]
+#[utoipa::path(post,path="/api/v1/me/learning-plans/{id}/runs",tag="learning_plans",security(("bearer_auth"=[])),params(("id"=Uuid,Path),("x-tsz-learning-capabilities"=Option<String>, Header,description="start-page-v1 可接收首批可见题目；同时声明 first-window-v1 时普通首次掌握练习可返回 page_size=2 的第一页")),request_body=StartLearningRun,responses((status=200,description="学习练习与可选首批题目",body=StartLearningRunResponse),(status=429,description="开练人数较多（learning_start_busy），稍后用同一请求键重试",headers(("Retry-After"=u64, description="重试前至少等待秒数"))),(status=400,description="参数无效"),(status=401,description="会话失效"),(status=403,description="需要学生资格"),(status=404,description="资源不存在"),(status=409,description="版本、来源、预览或请求键冲突"),(status=422,description="JSON不符合契约")))]
 pub async fn start(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     ApiPath(id): ApiPath<Uuid>,
     ApiJson(input): ApiJson<StartLearningRun>,
-) -> Result<Json<LearningRun>, AppError> {
-    Ok(Json(
-        super::runs::start_with_cache(
-            &state.pool,
-            &auth,
-            id,
-            input,
-            state.multiselect_review_enabled && state.vocabulary_agent.is_some(),
-            Some(&state.choice_preview_cache),
-        )
-        .await?,
-    ))
+) -> Result<Json<StartLearningRunResponse>, AppError> {
+    let mut result = super::runs::start_with_cache(
+        &state.pool,
+        &auth,
+        id,
+        input,
+        state.multiselect_review_enabled && state.vocabulary_agent.is_some(),
+        Some(&state.choice_preview_cache),
+        if !has_capability(&headers, "start-page-v1") {
+            super::runs::StartPage::Omit
+        } else if has_capability(&headers, "first-window-v1") {
+            super::runs::StartPage::FirstWindow
+        } else {
+            super::runs::StartPage::Full
+        },
+    )
+    .await?;
+    // The questions route also checks run-specific list-scoped meanings.
+    // For clients lacking that capability retain the original GET guard.
+    if !has_capability(&headers, "wordlist-meanings-v1")
+        && (result.run.question_type == crate::question_bank::learning::MULTI_SELECT
+            || result.run.practice_mode.as_deref() == Some(skills::MODE))
+    {
+        result.initial_questions = None;
+    }
+    if let Some(page) = &mut result.initial_questions {
+        super::super::presentation::for_client(&mut page.items, &headers);
+    }
+    Ok(Json(result))
 }
 #[utoipa::path(get,path="/api/v1/me/learning-plans/{id}/runs",tag="learning_plans",security(("bearer_auth"=[])),params(("id"=Uuid,Path),LearningPageQuery),responses((status=200,description="学习计划",body=LearningPlanRunPage),(status=400,description="参数无效"),(status=401,description="会话失效"),(status=403,description="需要学生资格"),(status=404,description="资源不存在"),(status=409,description="版本、来源、预览或请求键冲突"),(status=422,description="JSON不符合契约")))]
 pub async fn history(

@@ -70,6 +70,7 @@ pub enum ErrorCode {
     OtpUnavailable,
     ClassCodeRateLimited,
     ClassNameSuggestionsRateLimited,
+    LearningStartBusy,
     LoginRateLimited,
     LoginUnavailable,
     CoinInvalidAmount,
@@ -173,7 +174,7 @@ pub struct ErrorDescriptor {
 }
 
 impl ErrorCode {
-    pub const ALL: [Self; 151] = [
+    pub const ALL: [Self; 152] = [
         Self::NotFound,
         Self::InvalidJson,
         Self::InvalidRequestBody,
@@ -232,6 +233,7 @@ impl ErrorCode {
         Self::OtpUnavailable,
         Self::ClassCodeRateLimited,
         Self::ClassNameSuggestionsRateLimited,
+        Self::LearningStartBusy,
         Self::LoginRateLimited,
         Self::LoginUnavailable,
         Self::CoinInvalidAmount,
@@ -617,6 +619,11 @@ impl ErrorCode {
             Self::ClassNameSuggestionsRateLimited => (
                 "class_name_suggestions_rate_limited",
                 "Class name suggestions rate limited",
+                StatusCode::TOO_MANY_REQUESTS,
+            ),
+            Self::LearningStartBusy => (
+                "learning_start_busy",
+                "Learning starts busy",
                 StatusCode::TOO_MANY_REQUESTS,
             ),
             Self::LoginRateLimited => (

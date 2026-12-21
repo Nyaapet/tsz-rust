@@ -415,7 +415,7 @@ pub(crate) async fn batch_validity(
         .collect())
 }
 
-fn validate_content(content: &BankQuestionContent) -> Result<(), AppError> {
+pub(crate) fn validate_content(content: &BankQuestionContent) -> Result<(), AppError> {
     validate_context(&content.question_level, &content.answer_profile)?;
     if content.prompt.trim().is_empty()
         || content.prompt.chars().count() > 2000
