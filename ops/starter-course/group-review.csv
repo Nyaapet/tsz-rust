@@ -1,0 +1,21 @@
+组序,组名,行号范围,用途,词头,教研复核重点,Pre-A1,A1,A2,未列,定级待议,复核新版义项,旧版义项待映射,补录前查重,复核已有词头,双音解码,仅美音解码,缺确认音频槽,替换干扰词组数,教研待签,正式写入
+1,小动物,1 至 5,首课候选含衔接,cat dog bird fish rabbit,首课与 A1 衔接共用词头。确认兔子前移，避免桥接近义释义混入题面。,4,1,0,0,rabbit,2,3,0,0,无,无,10,3,5,blocked
+2,食物,6 至 10,首课备选,apple banana egg milk bread,备用首课。复听苹果合成输入，区分可数单品与奶、面包的物质义。,5,0,0,0,无,1,4,0,0,无,apple,9,0,5,blocked
+3,身体,11 至 15,常规,hand eye nose ear foot,眼鼻脚在库内可变，确认限定个体和 feet 的不规则变化。,5,0,0,0,无,5,0,0,0,无,hand,9,0,5,blocked
+4,教室,16 至 20,常规,book pen bag desk chair,先协调书籍新稿和座椅旧发布，墨水笔与铅笔分开出题。,5,0,0,0,无,3,2,0,0,无,book desk,8,0,5,blocked
+5,自然,21 至 25,常规,sun moon star tree flower,日月特指，避免太阳和星星同题。确认天体词是否先教。,3,2,0,0,moon star,2,3,0,0,无,无,10,5,5,blocked
+6,家里,26 至 30,常规,bed door window cup clock,杯子是饮用器具，门窗动作相似，题干须指向单词。,4,1,0,0,cup,3,2,0,0,无,无,10,3,5,blocked
+7,家人,31 至 35,常规,mother father sister brother baby,兄弟姐妹长幼须由语境给出，宝宝与亲属关系分维度。,5,0,0,0,无,0,5,0,0,无,无,10,0,5,blocked
+8,衣物,36 至 40,常规,shirt coat dress shoe sock,衣物按件或只计数，核听 dress 名词原形，复核 sock 新映射。,4,1,0,0,coat,5,0,0,0,dress,无,8,3,5,blocked
+9,出行,41 至 45,常规,car bus train boat plane,保留 train 第 20 义，交通工具与动词分开。,5,0,0,0,无,1,4,0,0,无,无,10,0,5,blocked
+10,农场,46 至 50,常规,cow horse sheep pig chicken,优先核对猪鸡概念冲突，不以标识后缀去重。母牛不限奶牛。,4,0,0,1,pig,4,1,0,0,无,无,10,3,5,blocked
+11,水果,51 至 55,常规,pear grape lemon strawberry peach,先查三项缺口，草莓需换用儿童直释。果树和果实分开。,3,0,1,1,strawberry peach,2,0,3,0,无,无,10,4,5,blocked
+12,餐桌,56 至 60,常规,plate bowl spoon fork knife,五词均晚于 Starters，建议整组后移或先做教研示范。复查碗的义项层级。,0,2,3,0,plate bowl spoon fork knife,3,0,1,1,无,无,10,5,5,blocked
+13,面部,61 至 65,常规,face mouth tooth hair head,区分整体与部位、头发整体与单根。不要以部位图混指头和脸。,4,1,0,0,tooth,5,0,0,0,无,face head,8,4,5,blocked
+14,校园,66 至 70,常规,school teacher student pencil ruler,审核学校实音字段，合并两份现存文具草稿，确认学生的在校义。,4,0,1,0,student,3,0,0,2,school,无,8,3,5,blocked
+15,天气,71 至 75,常规,rain snow wind cloud rainbow,五词均在 Movers，建议集中复核引入顺序。风须核听同形异音。,0,5,0,0,rain snow wind cloud rainbow,3,2,0,0,无,无,10,5,5,blocked
+16,玩具,76 至 80,常规,ball doll kite robot toy,运动用球与玩具娃娃按具体义选，避免上位词玩具造成多解。,5,0,0,0,无,4,0,1,0,无,无,10,1,5,blocked
+17,房间,81 至 85,常规,table lamp sofa box key,先协调两库灯具草稿，桌子与书桌不互作选项。,4,0,1,0,key,4,0,0,1,无,无,10,3,5,blocked
+18,户外,86 至 90,常规,park lake river mountain beach,公园同 ID 双义，须按序位和摘要定位。两条河流录音均为美音。,2,3,0,0,lake river mountain,5,0,0,0,无,river,9,5,5,blocked
+19,饮食,91 至 95,常规,water rice soup cake cheese,米饭指熟食，汤和奶酪按物质教，整只蛋糕可数。,3,2,0,0,soup cheese,3,2,0,0,无,water,9,5,5,blocked
+20,野生动物,96 至 100,常规,lion tiger bear elephant monkey,熊需补名词义，老虎和猴子先查重。图片不以单一颜色区分动物。,4,1,0,0,lion,2,0,2,1,无,无,10,3,5,blocked

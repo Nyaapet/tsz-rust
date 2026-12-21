@@ -5,8 +5,8 @@
   "review_status": "pending",
   "formal_write_status": "blocked",
   "generated_from": {
-    "lessons.json_sha256": "31d56fabe32d90d43c9c8618afe7dc244044b19ceb14d7e3b16cab7c1154587a",
-    "inventory.csv_sha256": "6cd3acfd8155e2d485fa7dbc50be8e2a8dbd97216aa68830627c71f36f8cb159",
+    "lessons.json_sha256": "8b525c86e7b4be8e4626dda914af091f4d40058ef700613b7246d31662d8b4da",
+    "inventory.csv_sha256": "3e257b69b4aeaaab323e5b35d3db91222716fca7f0aa0d822fa91bd74831e134",
     "source_dataset": "kaikki-en-2026-07-06-rules-v1"
   },
   "scope": {
@@ -118,7 +118,7 @@
         "same_level_distractors": [
           "bird",
           "fish",
-          "rabbit"
+          "cat"
         ]
       },
       "checks": {
@@ -158,15 +158,15 @@
         "pre_a1_zh": "鸟",
         "english_definition": "an animal with feathers and wings",
         "english_definition_level": "A2",
-        "example": "A bird can fly.",
-        "example_translation": "鸟会飞。",
+        "example": "Look at the bird.",
+        "example_translation": "看那只鸟。",
         "example_level": "A1",
         "brE_ipa": "bɜːd",
         "amE_ipa": "bɝd",
         "same_level_distractors": [
           "fish",
-          "rabbit",
-          "cat"
+          "cat",
+          "dog"
         ]
       },
       "checks": {
@@ -212,9 +212,9 @@
         "brE_ipa": "fɪʃ",
         "amE_ipa": "fɪʃ",
         "same_level_distractors": [
-          "rabbit",
           "cat",
-          "dog"
+          "dog",
+          "bird"
         ]
       },
       "checks": {
@@ -540,7 +540,7 @@
       },
       "candidate": {
         "pre_a1_zh": "手",
-        "english_definition": "the part at the end of your arm with fingers",
+        "english_definition": "the part of your body at the end of your arm, with fingers and a thumb",
         "english_definition_level": "A2",
         "example": "Give me your hand.",
         "example_translation": "把手给我。",
@@ -775,7 +775,7 @@
         "entry_id": "01a24679-0607-7542-8fe4-db432c0bbf2f",
         "original_level": "A1",
         "source_library": "lexicon_next",
-        "review_focus": "已有未发布修订，先和编辑合并; 新旧同名，优先核对新版; 草稿修订不同",
+        "review_focus": "原发布与草稿不同，合并前确认编辑意图。保留书籍义，排除账簿",
         "withdrawal_notes": "对比原发布与最新草稿，保留原等级释义及既有引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
@@ -823,15 +823,15 @@
         "entry_id": "01a13808-8d5d-7663-9d33-3fade90ef8e8",
         "original_level": "A1",
         "source_library": "legacy",
-        "review_focus": "取书写工具，核对钢笔专指范围",
+        "review_focus": "用墨水书写的笔，范围覆盖钢笔、圆珠笔。与铅笔区分",
         "withdrawal_notes": "保留旧发布和关联，映射至新版后核对旧题和音频。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
-        "pre_a1_zh": "钢笔",
+        "pre_a1_zh": "笔（用墨水）",
         "english_definition": "a tool for writing with ink",
         "english_definition_level": "A2",
         "example": "This is my pen.",
-        "example_translation": "这是我的钢笔。",
+        "example_translation": "这是我的笔。",
         "example_level": "A1",
         "brE_ipa": "pen",
         "amE_ipa": "pen",
@@ -967,7 +967,7 @@
         "entry_id": "01a13808-97b8-7161-bba8-2ab4c3ad8dcd",
         "original_level": "A1",
         "source_library": "legacy",
-        "review_focus": "核对常用具体义; 含草稿或归档，禁止覆盖",
+        "review_focus": "新版草稿与旧发布并存，需映射座椅义，避免重复建词",
         "withdrawal_notes": "保留旧发布和关联，映射至新版后核对旧题和音频。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
@@ -1028,9 +1028,9 @@
         "brE_ipa": "sʌn",
         "amE_ipa": "sʌn",
         "same_level_distractors": [
-          "moon",
-          "star",
-          "tree"
+          "tree",
+          "flower",
+          "clock"
         ]
       },
       "checks": {
@@ -1076,9 +1076,9 @@
         "brE_ipa": "muːn",
         "amE_ipa": "muːn",
         "same_level_distractors": [
-          "star",
           "tree",
-          "flower"
+          "flower",
+          "clock"
         ]
       },
       "checks": {
@@ -1126,7 +1126,7 @@
         "same_level_distractors": [
           "tree",
           "flower",
-          "sun"
+          "clock"
         ]
       },
       "checks": {
@@ -1174,7 +1174,7 @@
         "same_level_distractors": [
           "flower",
           "sun",
-          "moon"
+          "door"
         ]
       },
       "checks": {
@@ -1221,8 +1221,8 @@
         "amE_ipa": "ˈflaʊər",
         "same_level_distractors": [
           "sun",
-          "moon",
-          "star"
+          "tree",
+          "window"
         ]
       },
       "checks": {
@@ -1270,7 +1270,7 @@
         "same_level_distractors": [
           "door",
           "window",
-          "cup"
+          "clock"
         ]
       },
       "checks": {
@@ -1317,8 +1317,8 @@
         "amE_ipa": "dɔr",
         "same_level_distractors": [
           "window",
-          "cup",
-          "clock"
+          "clock",
+          "bed"
         ]
       },
       "checks": {
@@ -1364,9 +1364,9 @@
         "brE_ipa": "ˈwɪndəʊ",
         "amE_ipa": "ˈwɪndoʊ",
         "same_level_distractors": [
-          "cup",
           "clock",
-          "bed"
+          "bed",
+          "door"
         ]
       },
       "checks": {
@@ -1591,14 +1591,14 @@
         "entry_id": "01a13808-7143-7aa1-9e56-de51915ea278",
         "original_level": "A1",
         "source_library": "legacy",
-        "review_focus": "泛指姐妹，例句选姐姐",
+        "review_focus": "泛指姐妹，例句用 big sister 明确为姐姐",
         "withdrawal_notes": "保留旧发布和关联，映射至新版后核对旧题和音频。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
         "pre_a1_zh": "姐姐或妹妹",
         "english_definition": "a girl or woman with the same parent as you",
         "english_definition_level": "A2",
-        "example": "This is my sister.",
+        "example": "This is my big sister.",
         "example_translation": "这是我姐姐。",
         "example_level": "A1",
         "brE_ipa": "ˈsɪstə",
@@ -1639,14 +1639,14 @@
         "entry_id": "01a13808-6da6-7e60-8168-b4fce28bb168",
         "original_level": "A1",
         "source_library": "legacy",
-        "review_focus": "泛指兄弟，例句选弟弟",
+        "review_focus": "泛指兄弟，例句用 little brother 明确为弟弟",
         "withdrawal_notes": "保留旧发布和关联，映射至新版后核对旧题和音频。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
         "pre_a1_zh": "哥哥或弟弟",
         "english_definition": "a boy or man with the same parent as you",
         "english_definition_level": "A2",
-        "example": "My brother is seven.",
+        "example": "My little brother is seven.",
         "example_translation": "我弟弟七岁。",
         "example_level": "A1",
         "brE_ipa": "ˈbrʌðə",
@@ -1748,9 +1748,9 @@
         "brE_ipa": "ʃɜːt",
         "amE_ipa": "ʃɝt",
         "same_level_distractors": [
-          "coat",
           "dress",
-          "shoe"
+          "shoe",
+          "sock"
         ]
       },
       "checks": {
@@ -1894,7 +1894,7 @@
         "same_level_distractors": [
           "sock",
           "shirt",
-          "coat"
+          "dress"
         ]
       },
       "checks": {
@@ -1920,15 +1920,15 @@
       "source_key": "kaikki:sock:noun:d1a5d16285de028560e4d822c1d71775",
       "source_sense_id": "en-sock-en-noun-8UjB8lbo",
       "inventory": {
-        "publication_id": "",
-        "candidate_sense_id": "",
+        "publication_id": "01a297c4-a1b2-7312-92e4-34984cb10fa0",
+        "candidate_sense_id": "966dc4d5-c714-5b07-bc36-462844dd86f1",
         "published_audio_reference_count": 0,
-        "inventory_action": "补录前查重",
-        "entry_id": "",
-        "original_level": "",
-        "source_library": "unmapped",
+        "inventory_action": "复核新版义项",
+        "entry_id": "01a297c3-e7f6-718e-ae55-c6bd81a3bdbb",
+        "original_level": "C1",
+        "source_library": "lexicon_next",
         "review_focus": "核对常用具体义",
-        "withdrawal_notes": "查重后才能补录，撤回时核查新增引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
+        "withdrawal_notes": "对比原发布与最新草稿，保留原等级释义及既有引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
         "pre_a1_zh": "袜子",
@@ -1941,8 +1941,8 @@
         "amE_ipa": "sɑk",
         "same_level_distractors": [
           "shirt",
-          "coat",
-          "dress"
+          "dress",
+          "shoe"
         ]
       },
       "checks": {
@@ -2215,22 +2215,22 @@
         "entry_id": "01a29657-cdc1-7446-952c-5c5a58edd68e",
         "original_level": "A1",
         "source_library": "lexicon_next",
-        "review_focus": "限奶牛语境，核对“母牛”与“奶牛”范围",
+        "review_focus": "成年母牛，保留奶牛作为下位示例",
         "withdrawal_notes": "对比原发布与最新草稿，保留原等级释义及既有引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
-        "pre_a1_zh": "奶牛",
-        "english_definition": "a large farm animal that gives us milk",
+        "pre_a1_zh": "母牛",
+        "english_definition": "an adult female of the cattle we keep for milk or meat",
         "english_definition_level": "A2",
         "example": "The cow eats grass.",
-        "example_translation": "奶牛吃草。",
+        "example_translation": "母牛吃草。",
         "example_level": "A1",
         "brE_ipa": "kaʊ",
         "amE_ipa": "kaʊ",
         "same_level_distractors": [
           "horse",
           "sheep",
-          "pig"
+          "chicken"
         ]
       },
       "checks": {
@@ -2277,8 +2277,8 @@
         "amE_ipa": "hɔrs",
         "same_level_distractors": [
           "sheep",
-          "pig",
-          "chicken"
+          "chicken",
+          "cow"
         ]
       },
       "checks": {
@@ -2324,9 +2324,9 @@
         "brE_ipa": "ʃiːp",
         "amE_ipa": "ʃiːp",
         "same_level_distractors": [
-          "pig",
           "chicken",
-          "cow"
+          "cow",
+          "horse"
         ]
       },
       "checks": {
@@ -2359,7 +2359,7 @@
         "entry_id": "01a29657-ae16-74c9-9180-a818a88444e9",
         "original_level": "A1",
         "source_library": "lexicon_next",
-        "review_focus": "核对常用具体义",
+        "review_focus": "家猪。保留 Kaikki 原始 Q780 后缀，以完整来源键和义项定位。独立概念映射 Q787，待教研确认",
         "withdrawal_notes": "对比原发布与最新草稿，保留原等级释义及既有引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
@@ -2388,7 +2388,8 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
-      }
+      },
+      "concept_id": "Q787"
     },
     {
       "row": 50,
@@ -2407,7 +2408,7 @@
         "entry_id": "01a13816-b950-7230-ac67-a5bef610f1cc",
         "original_level": "A1",
         "source_library": "legacy",
-        "review_focus": "取动物，排除鸡肉",
+        "review_focus": "取家鸡活体义，排除鸡肉。完整来源与 Q780 一致，禁止仅凭后缀与 pig 合并",
         "withdrawal_notes": "保留旧发布和关联，映射至新版后核对旧题和音频。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
@@ -2436,7 +2437,8 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
-      }
+      },
+      "concept_id": "Q780"
     },
     {
       "row": 51,
@@ -2448,15 +2450,15 @@
       "source_key": "kaikki:pear:noun:282b6865bfa9dd246e322b5080726646",
       "source_sense_id": "en-pear-en-noun-en:Q13099586",
       "inventory": {
-        "publication_id": "",
-        "candidate_sense_id": "",
+        "publication_id": "01a297c6-14dd-723b-9e0e-070928c70f73",
+        "candidate_sense_id": "13620c06-bdba-5992-af6e-6fcf73042e30",
         "published_audio_reference_count": 0,
-        "inventory_action": "补录前查重",
-        "entry_id": "",
-        "original_level": "",
-        "source_library": "unmapped",
+        "inventory_action": "复核新版义项",
+        "entry_id": "01a297c4-fcdd-72a9-ac51-ae6d8f299b3f",
+        "original_level": "C1",
+        "source_library": "lexicon_next",
         "review_focus": "核对常用具体义",
-        "withdrawal_notes": "查重后才能补录，撤回时核查新增引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
+        "withdrawal_notes": "对比原发布与最新草稿，保留原等级释义及既有引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
         "pre_a1_zh": "梨",
@@ -2470,7 +2472,7 @@
         "same_level_distractors": [
           "grape",
           "lemon",
-          "strawberry"
+          "apple"
         ]
       },
       "checks": {
@@ -2517,8 +2519,8 @@
         "amE_ipa": "ɡreɪp",
         "same_level_distractors": [
           "lemon",
-          "strawberry",
-          "peach"
+          "apple",
+          "pear"
         ]
       },
       "checks": {
@@ -2564,9 +2566,9 @@
         "brE_ipa": "ˈlemən",
         "amE_ipa": "ˈlemən",
         "same_level_distractors": [
-          "strawberry",
-          "peach",
-          "pear"
+          "apple",
+          "pear",
+          "grape"
         ]
       },
       "checks": {
@@ -2592,15 +2594,15 @@
       "source_key": "kaikki:strawberry:noun:4e697b5273f5d828cdacd15301742ec2",
       "source_sense_id": "en-strawberry-en-noun-en:Q14458220",
       "inventory": {
-        "publication_id": "",
-        "candidate_sense_id": "",
+        "publication_id": "01a297c4-c461-759c-badd-8cd1706c3bab",
+        "candidate_sense_id": "6946fb72-1846-5341-9e70-360b379b810a",
         "published_audio_reference_count": 0,
-        "inventory_action": "补录前查重",
-        "entry_id": "",
-        "original_level": "",
-        "source_library": "unmapped",
-        "review_focus": "核对常用具体义",
-        "withdrawal_notes": "查重后才能补录，撤回时核查新增引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
+        "inventory_action": "复核新版义项",
+        "entry_id": "01a297c4-19ad-73d2-af36-44ffea94f89d",
+        "original_level": "C1",
+        "source_library": "lexicon_next",
+        "review_focus": "新版为植物学长释，保留原义项，增补水果直释",
+        "withdrawal_notes": "对比原发布与最新草稿，保留原等级释义及既有引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
         "pre_a1_zh": "草莓",
@@ -2612,9 +2614,9 @@
         "brE_ipa": "ˈstrɔːbəri",
         "amE_ipa": "ˈstrɔberi",
         "same_level_distractors": [
-          "peach",
           "pear",
-          "grape"
+          "grape",
+          "lemon"
         ]
       },
       "checks": {
@@ -2708,9 +2710,9 @@
         "brE_ipa": "pleɪt",
         "amE_ipa": "pleɪt",
         "same_level_distractors": [
-          "bowl",
-          "spoon",
-          "fork"
+          "table",
+          "cake",
+          "bread"
         ]
       },
       "checks": {
@@ -2743,22 +2745,22 @@
         "entry_id": "",
         "original_level": "",
         "source_library": "unresolved",
-        "review_focus": "使用容器上位义，排除容量与食物; 含草稿或归档，禁止覆盖",
+        "review_focus": "第 1 义仅取上层容器义，排除一碗的量。核对已有草稿",
         "withdrawal_notes": "先定位已有词头与目标义项，避免误改同名内容。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
         "pre_a1_zh": "碗",
         "english_definition": "a deep round dish for food",
         "english_definition_level": "A2",
-        "example": "A bowl of rice, please.",
-        "example_translation": "请给我一碗米饭。",
+        "example": "This is my bowl.",
+        "example_translation": "这是我的碗。",
         "example_level": "A1",
         "brE_ipa": "bəʊl",
         "amE_ipa": "boʊl",
         "same_level_distractors": [
-          "spoon",
-          "fork",
-          "knife"
+          "table",
+          "milk",
+          "bread"
         ]
       },
       "checks": {
@@ -2796,7 +2798,7 @@
       },
       "candidate": {
         "pre_a1_zh": "勺子",
-        "english_definition": "a small tool with a round end for eating soup",
+        "english_definition": "a tool with a small bowl and a handle, used for eating soup",
         "english_definition_level": "A2",
         "example": "Use the spoon.",
         "example_translation": "用勺子。",
@@ -2804,9 +2806,9 @@
         "brE_ipa": "spuːn",
         "amE_ipa": "spuːn",
         "same_level_distractors": [
-          "fork",
-          "knife",
-          "plate"
+          "table",
+          "bread",
+          "egg"
         ]
       },
       "checks": {
@@ -2832,15 +2834,15 @@
       "source_key": "kaikki:fork:noun:8acc2603e3d6bae57d55989b2774174b",
       "source_sense_id": "en-fork-en-noun-en:utensil_for_food",
       "inventory": {
-        "publication_id": "",
-        "candidate_sense_id": "",
+        "publication_id": "01a297c4-9020-7731-9dbf-6a57a689e9f7",
+        "candidate_sense_id": "f9267eaf-3b4f-5da4-8fcd-031827b0d253",
         "published_audio_reference_count": 0,
-        "inventory_action": "补录前查重",
-        "entry_id": "",
-        "original_level": "",
-        "source_library": "unmapped",
-        "review_focus": "核对常用具体义",
-        "withdrawal_notes": "查重后才能补录，撤回时核查新增引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
+        "inventory_action": "复核新版义项",
+        "entry_id": "01a297c3-cc80-7757-aa00-5b7a45f8cf22",
+        "original_level": "B2",
+        "source_library": "lexicon_next",
+        "review_focus": "只取餐叉。新版释义含地域词，启蒙另写通用直释",
+        "withdrawal_notes": "对比原发布与最新草稿，保留原等级释义及既有引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
         "pre_a1_zh": "叉子",
@@ -2852,9 +2854,9 @@
         "brE_ipa": "fɔːk",
         "amE_ipa": "fɔrk",
         "same_level_distractors": [
-          "knife",
-          "plate",
-          "bowl"
+          "table",
+          "egg",
+          "cake"
         ]
       },
       "checks": {
@@ -2900,9 +2902,9 @@
         "brE_ipa": "naɪf",
         "amE_ipa": "naɪf",
         "same_level_distractors": [
-          "plate",
-          "bowl",
-          "spoon"
+          "table",
+          "bread",
+          "apple"
         ]
       },
       "checks": {
@@ -2949,8 +2951,8 @@
         "amE_ipa": "feɪs",
         "same_level_distractors": [
           "mouth",
-          "tooth",
-          "hair"
+          "hair",
+          "hand"
         ]
       },
       "checks": {
@@ -2996,9 +2998,9 @@
         "brE_ipa": "maʊθ",
         "amE_ipa": "maʊθ",
         "same_level_distractors": [
-          "tooth",
+          "face",
           "hair",
-          "head"
+          "hand"
         ]
       },
       "checks": {
@@ -3092,9 +3094,9 @@
         "brE_ipa": "heə",
         "amE_ipa": "her",
         "same_level_distractors": [
-          "head",
           "face",
-          "mouth"
+          "mouth",
+          "hand"
         ]
       },
       "checks": {
@@ -3140,9 +3142,9 @@
         "brE_ipa": "hed",
         "amE_ipa": "hed",
         "same_level_distractors": [
-          "face",
           "mouth",
-          "tooth"
+          "hair",
+          "hand"
         ]
       },
       "checks": {
@@ -3182,15 +3184,15 @@
         "pre_a1_zh": "学校",
         "english_definition": "a place where children go to learn",
         "english_definition_level": "A2",
-        "example": "I go to school.",
-        "example_translation": "我去上学。",
+        "example": "This is my school.",
+        "example_translation": "这是我的学校。",
         "example_level": "A1",
         "brE_ipa": "skuːl",
         "amE_ipa": "skuːl",
         "same_level_distractors": [
           "teacher",
-          "student",
-          "pencil"
+          "pencil",
+          "ruler"
         ]
       },
       "checks": {
@@ -3230,15 +3232,15 @@
         "pre_a1_zh": "老师",
         "english_definition": "a person who helps students learn",
         "english_definition_level": "A2",
-        "example": "Hello, teacher!",
-        "example_translation": "老师好！",
+        "example": "This is my teacher.",
+        "example_translation": "这是我的老师。",
         "example_level": "A1",
         "brE_ipa": "ˈtiːtʃə",
         "amE_ipa": "ˈtiːtʃər",
         "same_level_distractors": [
-          "student",
           "pencil",
-          "ruler"
+          "ruler",
+          "school"
         ]
       },
       "checks": {
@@ -3262,7 +3264,7 @@
       "word": "student",
       "sub_pos": "N-COUNT",
       "source_key": "kaikki:student:noun:5b715e1608df8a574468454a9c8bf48e",
-      "source_sense_id": "en-student-en-noun-~4IXaWDk",
+      "source_sense_id": "en-student-en-noun-z43wjcZb",
       "inventory": {
         "publication_id": "01a28322-ef76-71da-991e-a940acc5f3b3",
         "candidate_sense_id": "67113c48-29e6-5238-8972-a857123fc160",
@@ -3271,12 +3273,12 @@
         "entry_id": "01a28322-ecca-700e-b927-9bbd842b15a6",
         "original_level": "A1",
         "source_library": "lexicon_next",
-        "review_focus": "核对常用具体义; 新旧同名，优先核对新版",
+        "review_focus": "采用在校生义，第 2 义。新旧同名，优先核对新版",
         "withdrawal_notes": "对比原发布与最新草稿，保留原等级释义及既有引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
         "pre_a1_zh": "学生",
-        "english_definition": "a person who learns at a school",
+        "english_definition": "a person who studies at a school or college",
         "english_definition_level": "A2",
         "example": "I am a student.",
         "example_translation": "我是一名学生。",
@@ -3319,12 +3321,12 @@
         "entry_id": "",
         "original_level": "",
         "source_library": "unresolved",
-        "review_focus": "核对常用具体义; 含草稿或归档，禁止覆盖",
+        "review_focus": "铅笔的笔迹可以擦除。已有新版草稿，应由原编辑合并",
         "withdrawal_notes": "先定位已有词头与目标义项，避免误改同名内容。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
         "pre_a1_zh": "铅笔",
-        "english_definition": "a tool for writing that you can rub out",
+        "english_definition": "a tool with a grey or coloured point for writing or drawing",
         "english_definition_level": "A2",
         "example": "I have a pencil.",
         "example_translation": "我有一支铅笔。",
@@ -3382,7 +3384,7 @@
         "same_level_distractors": [
           "school",
           "teacher",
-          "student"
+          "pencil"
         ]
       },
       "checks": {
@@ -3428,9 +3430,9 @@
         "brE_ipa": "reɪn",
         "amE_ipa": "reɪn",
         "same_level_distractors": [
-          "snow",
-          "wind",
-          "cloud"
+          "sun",
+          "tree",
+          "flower"
         ]
       },
       "checks": {
@@ -3476,9 +3478,9 @@
         "brE_ipa": "snəʊ",
         "amE_ipa": "snoʊ",
         "same_level_distractors": [
-          "wind",
-          "cloud",
-          "rainbow"
+          "sun",
+          "tree",
+          "flower"
         ]
       },
       "checks": {
@@ -3524,9 +3526,9 @@
         "brE_ipa": "wɪnd",
         "amE_ipa": "wɪnd",
         "same_level_distractors": [
-          "cloud",
-          "rainbow",
-          "rain"
+          "sun",
+          "tree",
+          "flower"
         ]
       },
       "checks": {
@@ -3572,9 +3574,9 @@
         "brE_ipa": "klaʊd",
         "amE_ipa": "klaʊd",
         "same_level_distractors": [
-          "rainbow",
-          "rain",
-          "snow"
+          "sun",
+          "tree",
+          "flower"
         ]
       },
       "checks": {
@@ -3600,15 +3602,15 @@
       "source_key": "kaikki:rainbow:noun:48b7259850e874ce8f9c9aa812095426",
       "source_sense_id": "en-rainbow-en-noun-en:arch_in_sky_created_by_water_droplets",
       "inventory": {
-        "publication_id": "",
-        "candidate_sense_id": "",
+        "publication_id": "01a297c4-ca2c-71a4-abb4-2deb0d91c33a",
+        "candidate_sense_id": "39fb6b81-806a-5958-930a-d57763572d27",
         "published_audio_reference_count": 0,
-        "inventory_action": "补录前查重",
-        "entry_id": "",
-        "original_level": "",
-        "source_library": "unmapped",
+        "inventory_action": "复核新版义项",
+        "entry_id": "01a297c4-24d3-76ec-b9a1-2824eeea3b92",
+        "original_level": "B2",
+        "source_library": "lexicon_next",
         "review_focus": "核对常用具体义",
-        "withdrawal_notes": "查重后才能补录，撤回时核查新增引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
+        "withdrawal_notes": "对比原发布与最新草稿，保留原等级释义及既有引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
         "pre_a1_zh": "彩虹",
@@ -3620,9 +3622,9 @@
         "brE_ipa": "ˈreɪnbəʊ",
         "amE_ipa": "ˈreɪnboʊ",
         "same_level_distractors": [
-          "rain",
-          "snow",
-          "wind"
+          "sun",
+          "tree",
+          "flower"
         ]
       },
       "checks": {
@@ -3646,7 +3648,7 @@
       "word": "ball",
       "sub_pos": "N-COUNT",
       "source_key": "kaikki:ball:noun:ee5bb8b569685fcf53445f2dff1407ac",
-      "source_sense_id": "en-ball-en-noun-en:Q12507",
+      "source_sense_id": "en-ball-en-noun-en:Q18545",
       "inventory": {
         "publication_id": "01a29159-bcad-74eb-ab67-4cb7253a0400",
         "candidate_sense_id": "cbb6665e-742c-5d62-90fe-c77fdbd8f2e1",
@@ -3655,7 +3657,7 @@
         "entry_id": "01a27aa0-18f5-7262-baa0-0eb2291caebd",
         "original_level": "B1",
         "source_library": "lexicon_next",
-        "review_focus": "核对常用具体义。避免玩具与具体玩具的上下位义同题",
+        "review_focus": "采用游戏或运动器具义，第 12 义，排除几何球体与舞会",
         "withdrawal_notes": "对比原发布与最新草稿，保留原等级释义及既有引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
@@ -3696,22 +3698,22 @@
       "source_key": "kaikki:doll:noun:d30c714fe206e6b15e6734fdf38175b6",
       "source_sense_id": "en-doll-en-noun-mX7IW0eB",
       "inventory": {
-        "publication_id": "",
-        "candidate_sense_id": "",
+        "publication_id": "01a297c4-8e32-70b8-940d-b9e895863455",
+        "candidate_sense_id": "c5d65709-4fe2-5f4a-80e0-8438f1268c3b",
         "published_audio_reference_count": 0,
-        "inventory_action": "补录前查重",
-        "entry_id": "",
-        "original_level": "",
-        "source_library": "unmapped",
-        "review_focus": "核对常用具体义。避免玩具与具体玩具的上下位义同题",
-        "withdrawal_notes": "查重后才能补录，撤回时核查新增引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
+        "inventory_action": "复核新版义项",
+        "entry_id": "01a297c3-cc6a-77e6-ba15-ab33fb55da95",
+        "original_level": "C1",
+        "source_library": "lexicon_next",
+        "review_focus": "核对常用具体义",
+        "withdrawal_notes": "对比原发布与最新草稿，保留原等级释义及既有引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
-        "pre_a1_zh": "玩偶",
+        "pre_a1_zh": "玩具娃娃",
         "english_definition": "a toy that looks like a person",
         "english_definition_level": "A2",
         "example": "My doll is small.",
-        "example_translation": "我的玩偶很小。",
+        "example_translation": "我的玩具娃娃很小。",
         "example_level": "A1",
         "brE_ipa": "dɒl",
         "amE_ipa": "dɑl",
@@ -3751,7 +3753,7 @@
         "entry_id": "",
         "original_level": "",
         "source_library": "unmapped",
-        "review_focus": "排除鸟类。避免玩具与具体玩具的上下位义同题",
+        "review_focus": "排除鸟类",
         "withdrawal_notes": "查重后才能补录，撤回时核查新增引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
@@ -3799,7 +3801,7 @@
         "entry_id": "01a29659-6b7b-779a-a9cd-cd6a1c90b13e",
         "original_level": "B1",
         "source_library": "lexicon_next",
-        "review_focus": "核对常用具体义。避免玩具与具体玩具的上下位义同题",
+        "review_focus": "核对常用具体义",
         "withdrawal_notes": "对比原发布与最新草稿，保留原等级释义及既有引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
@@ -3847,7 +3849,7 @@
         "entry_id": "01a29653-807a-7520-8408-bca07866e46f",
         "original_level": "A1",
         "source_library": "lexicon_next",
-        "review_focus": "核对常用具体义。避免玩具与具体玩具的上下位义同题",
+        "review_focus": "核对常用具体义",
         "withdrawal_notes": "对比原发布与最新草稿，保留原等级释义及既有引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
@@ -3860,9 +3862,9 @@
         "brE_ipa": "tɔɪ",
         "amE_ipa": "tɔɪ",
         "same_level_distractors": [
-          "lake",
+          "book",
           "shirt",
-          "moon"
+          "clock"
         ]
       },
       "checks": {
@@ -3958,7 +3960,7 @@
         "same_level_distractors": [
           "sofa",
           "box",
-          "key"
+          "table"
         ]
       },
       "checks": {
@@ -4005,8 +4007,8 @@
         "amE_ipa": "ˈsoʊfə",
         "same_level_distractors": [
           "box",
-          "key",
-          "table"
+          "table",
+          "lamp"
         ]
       },
       "checks": {
@@ -4052,9 +4054,9 @@
         "brE_ipa": "bɒks",
         "amE_ipa": "bɑks",
         "same_level_distractors": [
-          "key",
           "table",
-          "lamp"
+          "lamp",
+          "sofa"
         ]
       },
       "checks": {
@@ -4135,7 +4137,7 @@
         "entry_id": "01a27aab-c502-74b7-a489-1a12442afec9",
         "original_level": "B1",
         "source_library": "lexicon_next",
-        "review_focus": "核对常用具体义; 含草稿或归档，禁止覆盖",
+        "review_focus": "锁定第 2 义城市公园，排除同 ID 第 3 义猎场。存在同名草稿，禁止覆盖",
         "withdrawal_notes": "对比原发布与最新草稿，保留原等级释义及既有引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
@@ -4148,9 +4150,9 @@
         "brE_ipa": "pɑːk",
         "amE_ipa": "pɑrk",
         "same_level_distractors": [
-          "lake",
-          "river",
-          "mountain"
+          "beach",
+          "school",
+          "tree"
         ]
       },
       "checks": {
@@ -4164,7 +4166,8 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
-      }
+      },
+      "source_sense_ordinal": 2
     },
     {
       "row": 87,
@@ -4196,9 +4199,9 @@
         "brE_ipa": "leɪk",
         "amE_ipa": "leɪk",
         "same_level_distractors": [
-          "river",
-          "mountain",
-          "beach"
+          "beach",
+          "park",
+          "school"
         ]
       },
       "checks": {
@@ -4244,9 +4247,9 @@
         "brE_ipa": "ˈrɪvə",
         "amE_ipa": "ˈrɪvər",
         "same_level_distractors": [
-          "mountain",
+          "park",
           "beach",
-          "park"
+          "school"
         ]
       },
       "checks": {
@@ -4292,9 +4295,9 @@
         "brE_ipa": "ˈmaʊntɪn",
         "amE_ipa": "ˈmaʊntən",
         "same_level_distractors": [
-          "beach",
+          "school",
           "park",
-          "lake"
+          "beach"
         ]
       },
       "checks": {
@@ -4341,8 +4344,8 @@
         "amE_ipa": "biːtʃ",
         "same_level_distractors": [
           "park",
-          "lake",
-          "river"
+          "school",
+          "tree"
         ]
       },
       "checks": {
@@ -4389,8 +4392,8 @@
         "amE_ipa": "ˈwɔtər",
         "same_level_distractors": [
           "rice",
-          "soup",
-          "cake"
+          "cake",
+          "milk"
         ]
       },
       "checks": {
@@ -4436,9 +4439,9 @@
         "brE_ipa": "raɪs",
         "amE_ipa": "raɪs",
         "same_level_distractors": [
-          "soup",
           "cake",
-          "cheese"
+          "milk",
+          "water"
         ]
       },
       "checks": {
@@ -4464,15 +4467,15 @@
       "source_key": "kaikki:soup:noun:3321ce84b37422006c90aa58f1d5db2f",
       "source_sense_id": "en-soup-en-noun-en:Q41415",
       "inventory": {
-        "publication_id": "",
-        "candidate_sense_id": "",
+        "publication_id": "01a297c4-808c-74c2-a175-8d1e0a4c9a3b",
+        "candidate_sense_id": "7f232edb-316a-5e5d-b957-01dd76c23964",
         "published_audio_reference_count": 0,
-        "inventory_action": "补录前查重",
-        "entry_id": "",
-        "original_level": "",
-        "source_library": "unmapped",
-        "review_focus": "核对常用具体义",
-        "withdrawal_notes": "查重后才能补录，撤回时核查新增引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
+        "inventory_action": "复核新版义项",
+        "entry_id": "01a297c3-aff8-7672-9d45-fcb4dd4310f1",
+        "original_level": "B2",
+        "source_library": "lexicon_next",
+        "review_focus": "取液体食物义。按不可数名词教，另保留份数用法",
+        "withdrawal_notes": "对比原发布与最新草稿，保留原等级释义及既有引用。撤回前暂停相关课程组，复核在练任务、首课备选和衔接组供给。"
       },
       "candidate": {
         "pre_a1_zh": "汤",
@@ -4484,9 +4487,9 @@
         "brE_ipa": "suːp",
         "amE_ipa": "suːp",
         "same_level_distractors": [
-          "cake",
-          "cheese",
-          "water"
+          "milk",
+          "water",
+          "rice"
         ]
       },
       "checks": {
@@ -4524,7 +4527,7 @@
       },
       "candidate": {
         "pre_a1_zh": "蛋糕",
-        "english_definition": "a sweet food baked for a special day",
+        "english_definition": "a sweet food made with flour and sugar and baked in an oven",
         "english_definition_level": "A2",
         "example": "A birthday cake!",
         "example_translation": "一个生日蛋糕！",
@@ -4532,7 +4535,7 @@
         "brE_ipa": "keɪk",
         "amE_ipa": "keɪk",
         "same_level_distractors": [
-          "cheese",
+          "milk",
           "water",
           "rice"
         ]
@@ -4580,9 +4583,9 @@
         "brE_ipa": "tʃiːz",
         "amE_ipa": "tʃiːz",
         "same_level_distractors": [
-          "water",
-          "rice",
-          "soup"
+          "cake",
+          "milk",
+          "rice"
         ]
       },
       "checks": {
@@ -4726,7 +4729,7 @@
         "same_level_distractors": [
           "elephant",
           "monkey",
-          "lion"
+          "tiger"
         ]
       },
       "checks": {
@@ -4773,8 +4776,8 @@
         "amE_ipa": "ˈeləfənt",
         "same_level_distractors": [
           "monkey",
-          "lion",
-          "tiger"
+          "tiger",
+          "bear"
         ]
       },
       "checks": {
@@ -4820,9 +4823,9 @@
         "brE_ipa": "ˈmʌŋki",
         "amE_ipa": "ˈmʌŋki",
         "same_level_distractors": [
-          "lion",
           "tiger",
-          "bear"
+          "bear",
+          "elephant"
         ]
       },
       "checks": {

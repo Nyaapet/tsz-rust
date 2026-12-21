@@ -105,8 +105,31 @@
   ],
   "actions": {
     "旧版义项待映射": 28,
-    "复核新版义项": 53,
-    "补录前查重": 14,
+    "复核新版义项": 60,
+    "补录前查重": 7,
     "复核已有词头": 5
+  },
+  "ai_review": {
+    "snapshot": "2026-12-21",
+    "environment": "tshb-test",
+    "source_dataset": "kaikki-en-2026-07-06-rules-v1",
+    "levels_reference": "https://www.cambridgeenglish.org/images/506166-starters-movers-flyers-word-list-2025.pdf",
+    "reference_levels": {
+      "Pre-A1": 73,
+      "A1": 19,
+      "未列": 2,
+      "A2": 6
+    },
+    "changed_candidates": 18,
+    "changed_distractor_sets": 55,
+    "decoded_assets": 13,
+    "unconfirmed_audio_slots": 188,
+    "listening_review": "pending",
+    "formal_write": "blocked"
+  },
+  "sha256": {
+    "word-review.csv": "4323d3d5976bf299b6e0d8cba70ce4657efda9efd0c7d18f0768cb38346cf7d5",
+    "group-review.csv": "f5b9e213c82e28b9e66c96c3b3b158996bfdc362b16dce7fe8f633e9a06e6884",
+    "signoff-package.json": "9f998a69bfa15c9c1284285c4a9b69f05c67a44ca2bed742d13c32106919a9d2"
   }
 }

@@ -48,8 +48,8 @@
           "us": "bɝd",
           "english": "an animal with feathers and wings",
           "english_level": "A2",
-          "example": "A bird can fly.",
-          "translation": "鸟会飞。",
+          "example": "Look at the bird.",
+          "translation": "看那只鸟。",
           "example_level": "A1",
           "source_key": "kaikki:bird:noun:2a635d1858bc41814c250ca4a7eed197",
           "source_sense_id": "en-bird-en-noun-en:Q5113",
@@ -175,7 +175,7 @@
           "zh": "手",
           "uk": "hænd",
           "us": "hænd",
-          "english": "the part at the end of your arm with fingers",
+          "english": "the part of your body at the end of your arm, with fingers and a thumb",
           "english_level": "A2",
           "example": "Give me your hand.",
           "translation": "把手给我。",
@@ -263,13 +263,13 @@
         {
           "word": "pen",
           "sub_pos": "N-COUNT",
-          "zh": "钢笔",
+          "zh": "笔（用墨水）",
           "uk": "pen",
           "us": "pen",
           "english": "a tool for writing with ink",
           "english_level": "A2",
           "example": "This is my pen.",
-          "translation": "这是我的钢笔。",
+          "translation": "这是我的笔。",
           "example_level": "A1",
           "source_key": "kaikki:pen:noun:5d15ba1be2a559fb3285435c62ad0272",
           "source_sense_id": "en-pen-en-noun-en:Q165447"
@@ -513,7 +513,7 @@
           "us": "ˈsɪstər",
           "english": "a girl or woman with the same parent as you",
           "english_level": "A2",
-          "example": "This is my sister.",
+          "example": "This is my big sister.",
           "translation": "这是我姐姐。",
           "example_level": "A1",
           "source_key": "kaikki:sister:noun:ae17ef6b5afd55a1727c5929512d3fc9",
@@ -527,7 +527,7 @@
           "us": "ˈbrʌðər",
           "english": "a boy or man with the same parent as you",
           "english_level": "A2",
-          "example": "My brother is seven.",
+          "example": "My little brother is seven.",
           "translation": "我弟弟七岁。",
           "example_level": "A1",
           "source_key": "kaikki:brother:noun:cf90c699dbd4389a5179ffc49efc33fe",
@@ -711,13 +711,13 @@
         {
           "word": "cow",
           "sub_pos": "N-COUNT",
-          "zh": "奶牛",
+          "zh": "母牛",
           "uk": "kaʊ",
           "us": "kaʊ",
-          "english": "a large farm animal that gives us milk",
+          "english": "an adult female of the cattle we keep for milk or meat",
           "english_level": "A2",
           "example": "The cow eats grass.",
-          "translation": "奶牛吃草。",
+          "translation": "母牛吃草。",
           "example_level": "A1",
           "source_key": "kaikki:cow:noun:df48004f68fddbae4b848148a58583c0",
           "source_sense_id": "en-cow-en-noun-en:female_Bos"
@@ -762,7 +762,8 @@
           "translation": "这头猪是粉色的。",
           "example_level": "A1",
           "source_key": "kaikki:pig:noun:43734b33d9367daaf5f7fef678a9715b",
-          "source_sense_id": "en-pig-en-noun-en:Q780"
+          "source_sense_id": "en-pig-en-noun-en:Q780",
+          "concept_id": "Q787"
         },
         {
           "word": "chicken",
@@ -776,7 +777,8 @@
           "translation": "我看见一只鸡。",
           "example_level": "A1",
           "source_key": "kaikki:chicken:noun:01208133dc1327ce33dbf95f512e5b96",
-          "source_sense_id": "en-chicken-en-noun-en:Q780"
+          "source_sense_id": "en-chicken-en-noun-en:Q780",
+          "concept_id": "Q780"
         }
       ]
     },
@@ -884,8 +886,8 @@
           "us": "boʊl",
           "english": "a deep round dish for food",
           "english_level": "A2",
-          "example": "A bowl of rice, please.",
-          "translation": "请给我一碗米饭。",
+          "example": "This is my bowl.",
+          "translation": "这是我的碗。",
           "example_level": "A1",
           "source_key": "kaikki:bowl:noun:37a709f5ee104ff3f60c7d3d922d0e1b",
           "source_sense_id": "en-bowl-en-noun-en:Q153988"
@@ -896,7 +898,7 @@
           "zh": "勺子",
           "uk": "spuːn",
           "us": "spuːn",
-          "english": "a small tool with a round end for eating soup",
+          "english": "a tool with a small bowl and a handle, used for eating soup",
           "english_level": "A2",
           "example": "Use the spoon.",
           "translation": "用勺子。",
@@ -1024,8 +1026,8 @@
           "us": "skuːl",
           "english": "a place where children go to learn",
           "english_level": "A2",
-          "example": "I go to school.",
-          "translation": "我去上学。",
+          "example": "This is my school.",
+          "translation": "这是我的学校。",
           "example_level": "A1",
           "source_key": "kaikki:school:noun:cd49e1ade2ede3aebd453d202ac250c2",
           "source_sense_id": "en-school-en-noun-LPAxyi9k"
@@ -1038,8 +1040,8 @@
           "us": "ˈtiːtʃər",
           "english": "a person who helps students learn",
           "english_level": "A2",
-          "example": "Hello, teacher!",
-          "translation": "老师好！",
+          "example": "This is my teacher.",
+          "translation": "这是我的老师。",
           "example_level": "A1",
           "source_key": "kaikki:teacher:noun:25128000af942ebb0f1e1db4c2aac000",
           "source_sense_id": "en-teacher-en-noun-vDacuing"
@@ -1050,13 +1052,13 @@
           "zh": "学生",
           "uk": "ˈstjuːdənt",
           "us": "ˈstuːdənt",
-          "english": "a person who learns at a school",
+          "english": "a person who studies at a school or college",
           "english_level": "A2",
           "example": "I am a student.",
           "translation": "我是一名学生。",
           "example_level": "A1",
           "source_key": "kaikki:student:noun:5b715e1608df8a574468454a9c8bf48e",
-          "source_sense_id": "en-student-en-noun-~4IXaWDk"
+          "source_sense_id": "en-student-en-noun-z43wjcZb"
         },
         {
           "word": "pencil",
@@ -1064,7 +1066,7 @@
           "zh": "铅笔",
           "uk": "ˈpensəl",
           "us": "ˈpensəl",
-          "english": "a tool for writing that you can rub out",
+          "english": "a tool with a grey or coloured point for writing or drawing",
           "english_level": "A2",
           "example": "I have a pencil.",
           "translation": "我有一支铅笔。",
@@ -1182,18 +1184,18 @@
           "translation": "接住球。",
           "example_level": "A1",
           "source_key": "kaikki:ball:noun:ee5bb8b569685fcf53445f2dff1407ac",
-          "source_sense_id": "en-ball-en-noun-en:Q12507"
+          "source_sense_id": "en-ball-en-noun-en:Q18545"
         },
         {
           "word": "doll",
           "sub_pos": "N-COUNT",
-          "zh": "玩偶",
+          "zh": "玩具娃娃",
           "uk": "dɒl",
           "us": "dɑl",
           "english": "a toy that looks like a person",
           "english_level": "A2",
           "example": "My doll is small.",
-          "translation": "我的玩偶很小。",
+          "translation": "我的玩具娃娃很小。",
           "example_level": "A1",
           "source_key": "kaikki:doll:noun:d30c714fe206e6b15e6734fdf38175b6",
           "source_sense_id": "en-doll-en-noun-mX7IW0eB"
@@ -1336,7 +1338,8 @@
           "translation": "我们在公园里玩。",
           "example_level": "A1",
           "source_key": "kaikki:park:noun:9b4bfbc2d1983fe03da7492058bd1f69",
-          "source_sense_id": "en-park-en-noun-en:Q226981"
+          "source_sense_id": "en-park-en-noun-en:Q226981",
+          "source_sense_ordinal": 2
         },
         {
           "word": "lake",
@@ -1449,7 +1452,7 @@
           "zh": "蛋糕",
           "uk": "keɪk",
           "us": "keɪk",
-          "english": "a sweet food baked for a special day",
+          "english": "a sweet food made with flour and sugar and baked in an oven",
           "english_level": "A2",
           "example": "A birthday cake!",
           "translation": "一个生日蛋糕！",
