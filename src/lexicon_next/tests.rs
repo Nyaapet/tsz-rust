@@ -66,6 +66,8 @@ fn representative_language_structures_preserve_core_identity_without_enabling_ca
                 text: surface.into(),
             }],
             senses: vec![NextSense {
+                tag_ids: None,
+                relation_tags: None,
                 form_group_ids: None,
                 component_usages: None,
                 relations: None,

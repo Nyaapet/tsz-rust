@@ -139,7 +139,35 @@ pub struct NextEquivalentScore {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+pub struct NextRelationTags {
+    pub relation_id: Uuid,
+    #[schema(max_items = 1000)]
+    pub tag_ids: Vec<Uuid>,
+}
+
+fn non_null_relation_tags<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<NextRelationTags>>, D::Error> {
+    Vec::<NextRelationTags>::deserialize(d).map(Some)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct NextSense {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "non_null_id_list"
+    )]
+    #[schema(nullable = false, max_items = 1000)]
+    pub tag_ids: Option<Vec<Uuid>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "non_null_relation_tags"
+    )]
+    #[schema(nullable = false)]
+    pub relation_tags: Option<Vec<NextRelationTags>>,
     /// Dedicated groups of the same part of speech. Omission preserves surviving links; [] clears them.
     #[serde(
         default,
@@ -585,6 +613,20 @@ pub struct NextEntryList {
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NextSenseView {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "non_null_id_list"
+    )]
+    #[schema(nullable = false, max_items = 1000)]
+    pub tag_ids: Option<Vec<Uuid>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "non_null_relation_tags"
+    )]
+    #[schema(nullable = false)]
+    pub relation_tags: Option<Vec<NextRelationTags>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, max_items = 100)]
     pub component_usages: Option<Vec<NextPhraseComponentUsage>>,

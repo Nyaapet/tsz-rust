@@ -74,12 +74,16 @@ pub(super) fn has_details(variant: &NextSentenceVariant, medium: &str) -> bool {
 pub(super) fn normalize(variant: &mut NextSentenceVariant) -> Result<(), AppError> {
     if let Some(metadata) = &variant.metadata {
         sources(&metadata.sources)?;
-        for ids in [&metadata.register_ids, &metadata.domain_ids] {
+        for ids in [
+            metadata.register_ids.as_slice(),
+            metadata.domain_ids.as_slice(),
+            metadata.tag_ids.as_deref().unwrap_or_default(),
+        ] {
             if ids.len() > 1000
                 || ids.iter().any(Uuid::is_nil)
                 || ids.iter().collect::<HashSet<_>>().len() != ids.len()
             {
-                return Err(invalid("语体或领域标签无效、重复或过多"));
+                return Err(invalid("语体、领域或标签无效、重复或过多"));
             }
         }
     }
@@ -106,8 +110,9 @@ pub(super) async fn persist_taxonomies(
     for variant in &draft.variants {
         if let Some(metadata) = &variant.metadata {
             for (ids, kind) in [
-                (&metadata.register_ids, "registers"),
-                (&metadata.domain_ids, "domains"),
+                (metadata.register_ids.as_slice(), "registers"),
+                (metadata.domain_ids.as_slice(), "domains"),
+                (metadata.tag_ids.as_deref().unwrap_or_default(), "tags"),
             ] {
                 for id in ids {
                     refs.entry(*id).or_default().insert(kind);
@@ -124,7 +129,9 @@ pub(super) async fn persist_taxonomies(
         .await
         .map_err(AppError::internal)?;
         if kinds.len() != 1 || !kind.as_deref().is_some_and(|kind| kinds.contains(kind)) {
-            return Err(invalid("语体或领域不存在或类别不匹配，请重新加载目录"));
+            return Err(invalid(
+                "语体、领域或标签不存在或类别不匹配，请重新加载目录",
+            ));
         }
     }
     sqlx::query("DELETE FROM lexicon_next.sentence_taxonomy_refs WHERE sentence_id=$1")

@@ -664,7 +664,7 @@ pub async fn save(
             .draft
             .senses
             .iter()
-            .any(|sense| sense.relations.is_some())
+            .any(|sense| sense.relations.is_some() || sense.relation_tags.is_some())
     {
         return Err(AppError::unprocessable(
             crate::error::ErrorCode::CapabilityUnavailable,
@@ -995,6 +995,7 @@ fn entry_for_client(
     if !supports_relations(headers) {
         for sense in &mut entry.draft.senses {
             sense.relations = None;
+            sense.relation_tags = None;
         }
     }
     if !supports_sentences(headers) {
@@ -1191,6 +1192,7 @@ fn supports_equivalent_metadata(headers: &axum::http::HeaderMap) -> bool {
 pub struct NextEquivalentCatalog {
     pub registers: Vec<crate::catalog::taxonomies::model::LexiconTaxonomy>,
     pub domains: Vec<crate::catalog::taxonomies::model::LexiconTaxonomy>,
+    pub tags: Vec<crate::catalog::taxonomies::model::LexiconTaxonomy>,
 }
 
 #[utoipa::path(get, path="/api/v1/admin/lexicon-next/equivalent-catalog", tag="admin-lexicon-next", security(("bearer_auth"=[])), responses((status=200, body=NextEquivalentCatalog), (status=401), (status=403)))]
@@ -1208,19 +1210,22 @@ async fn load_equivalent_catalog(
     pool: &sqlx::PgPool,
     per_kind_limit: Option<i64>,
 ) -> Result<NextEquivalentCatalog, AppError> {
-    // Both complete directories are read in one statement/snapshot; no first-page truncation.
+    // All complete directories are read in one statement/snapshot; no first-page truncation.
     let rows = sqlx::query_as::<_, EquivalentCatalogRow>(
-        "SELECT item.* FROM (VALUES ('registers'), ('domains')) AS kinds(kind) CROSS JOIN LATERAL (SELECT * FROM catalog.lexicon_taxonomies AS tax WHERE tax.kind = kinds.kind ORDER BY sort_order,created_at,id LIMIT $1) AS item ORDER BY item.kind,item.sort_order,item.created_at,item.id"
+        "SELECT item.* FROM (VALUES ('registers'), ('domains'), ('tags')) AS kinds(kind) CROSS JOIN LATERAL (SELECT * FROM catalog.lexicon_taxonomies AS tax WHERE tax.kind = kinds.kind ORDER BY sort_order,created_at,id LIMIT $1) AS item ORDER BY item.kind,item.sort_order,item.created_at,item.id"
     ).bind(per_kind_limit).fetch_all(pool).await.map_err(AppError::internal)?;
     let mut result = NextEquivalentCatalog {
         registers: vec![],
         domains: vec![],
+        tags: vec![],
     };
     for row in rows {
         if row.kind == "registers" {
             result.registers.push(row.item);
-        } else {
+        } else if row.kind == "domains" {
             result.domains.push(row.item);
+        } else if row.kind == "tags" {
+            result.tags.push(row.item);
         }
     }
     Ok(result)

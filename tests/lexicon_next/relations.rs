@@ -413,3 +413,175 @@ async fn relation_targets_keep_pairing_and_error_order_across_test_scopes(pool: 
     let (_, read) = request(&state, Some(actor), "GET", &path, Value::Null, true).await;
     assert_eq!(read, source);
 }
+
+#[sqlx::test]
+async fn configured_tags_roundtrip(pool: PgPool) {
+    let mut permissions = SENTENCE_EDIT.to_vec();
+    permissions.extend([
+        "lexicon_settings.access",
+        "lexicon_settings.edit_taxonomies",
+        "lexicon_settings.delete",
+    ]);
+    let actor = admin(&pool, &permissions).await;
+    let state = AppState::for_test(pool.clone());
+    let api = |method, path: String, body| {
+        let state = state.clone();
+        async move { taxonomy_request(&state, Some(actor), method, &path, body, true, true).await }
+    };
+    let root = "/api/v1/admin/lexicon/taxonomies/tags";
+    let mut ids = vec![];
+    for name in ["sense", "example", "relation"] {
+        let (status, row) = api(
+            "POST",
+            root.into(),
+            json!({"code":name,"name_zh":name,"name_en":name,"sort_order":0}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{row}");
+        ids.push(row["id"].as_str().unwrap().to_owned());
+    }
+    let (status, edited) = api(
+        "PATCH",
+        format!("{root}/{}", ids[0]),
+        json!({"base_revision":1,"name_zh":"重点","name_en":"Focus","sort_order":-1}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    let (_, list) = api("GET", root.into(), Value::Null).await;
+    assert_eq!(list["items"][0]["name_zh"], "重点");
+    let (_, catalog) = api("GET", format!("{ROOT}/equivalent-catalog"), Value::Null).await;
+    assert_eq!(catalog["tags"].as_array().unwrap().len(), 3);
+    assert_eq!(catalog["domains"], json!([]));
+    let source = entry(&state, actor, "zh-Hans").await;
+    let path = format!("/entries/{}", source["id"].as_str().unwrap());
+    let mut draft = source["draft"].clone();
+    let rid = Uuid::now_v7();
+    let sid = Uuid::now_v7();
+    let s = &mut draft["senses"][0];
+    s["tag_ids"] = json!([ids[0]]);
+    s["relations"] = json!([{"id":rid,"relation":"synonym","pending_target_headword":"job","pending_target_gloss":"工作","score":"87.5"}]);
+    s["relation_tags"] = json!([{"relation_id":rid,"tag_ids":[ids[2]]}]);
+    s["sentence_ids"] = json!([sid]);
+    let mut v = sentence_variant("en-GB", "zh-Hans", "She has a job.");
+    v["metadata"] = json!({"register_ids":[],"domain_ids":[],"sources":[],"tag_ids":[ids[1]]});
+    let (status,saved)=api("PUT",format!("{ROOT}{path}"),json!({"draft":draft,"expected_revision":2,"sentence_changes":[{"id":sid,"target_locale":"en-GB","medium_locale":"zh-Hans","variant":v}]})).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let (_, read) = api("GET", format!("{ROOT}{path}"), Value::Null).await;
+    for key in ["tag_ids", "relation_tags"] {
+        assert_eq!(read["draft"]["senses"][0][key], draft["senses"][0][key]);
+    }
+    let (_, sentence) = sentence_client_details(
+        &state,
+        actor,
+        "GET",
+        &format!("/sentences/{sid}"),
+        Value::Null,
+        true,
+    )
+    .await;
+    assert_eq!(
+        sentence["draft"]["variants"][0]["metadata"]["tag_ids"],
+        json!([ids[1]]),
+        "{sentence}"
+    );
+    for (index, id) in ids.iter().enumerate() {
+        assert_eq!(
+            api(
+                "DELETE",
+                format!(
+                    "{root}/{id}?base_revision={}",
+                    if index == 0 { 2 } else { 1 }
+                ),
+                Value::Null
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+    }
+    for revision in [1, 2] {
+        if revision == 1 {
+            v["metadata"].as_object_mut().unwrap().remove("tag_ids");
+        } else {
+            v["metadata"]["tag_ids"] = json!([]);
+        }
+        let (status,response)=api("PUT",format!("{ROOT}/sentences/{sid}"),json!({"expected_revision":revision,"target_locale":"en-GB","medium_locale":"zh-Hans","variant":v})).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        let (_, read) = api("GET", format!("{ROOT}/sentences/{sid}"), Value::Null).await;
+        assert_eq!(
+            read["draft"]["variants"][0]["metadata"]["tag_ids"],
+            if revision == 1 {
+                json!([ids[1]])
+            } else {
+                json!([])
+            }
+        );
+    }
+    assert_eq!(
+        api(
+            "DELETE",
+            format!("{root}/{}?base_revision=1", ids[1]),
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    let domain = equivalent_taxonomy(&pool, "domains", "other").await;
+    for invalid in [json!([domain]), json!([ids[0], ids[0]])] {
+        draft["senses"][0]["tag_ids"] = invalid;
+        assert_eq!(
+            api(
+                "PUT",
+                format!("{ROOT}{path}"),
+                json!({"draft":draft,"expected_revision":3})
+            )
+            .await
+            .0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    let mut bad = read["draft"].clone();
+    bad["senses"][0]["relation_tags"][0]["relation_id"] = json!(Uuid::now_v7());
+    assert_eq!(
+        api(
+            "PUT",
+            format!("{ROOT}{path}"),
+            json!({"draft":bad,"expected_revision":3})
+        )
+        .await
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let mut legacy = read["draft"].clone();
+    for key in ["tag_ids", "relation_tags"] {
+        legacy["senses"][0].as_object_mut().unwrap().remove(key);
+    }
+    let (status, result) = api(
+        "PUT",
+        format!("{ROOT}{path}"),
+        json!({"draft":legacy,"expected_revision":3}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let (_, preserved) = api("GET", format!("{ROOT}{path}"), Value::Null).await;
+    for key in ["tag_ids", "relation_tags"] {
+        assert_eq!(
+            preserved["draft"]["senses"][0][key],
+            read["draft"]["senses"][0][key]
+        );
+    }
+    draft["senses"][0]["tag_ids"] = json!([]);
+    draft["senses"][0]["relation_tags"] = json!([]);
+    let (status, result) = api(
+        "PUT",
+        format!("{ROOT}{path}"),
+        json!({"draft":draft,"expected_revision":4}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let (_, read) = api("GET", format!("{ROOT}{path}"), Value::Null).await;
+    for key in ["tag_ids", "relation_tags"] {
+        assert_eq!(read["draft"]["senses"][0][key], json!([]));
+    }
+}
