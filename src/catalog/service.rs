@@ -94,6 +94,12 @@ pub(crate) fn valid_part_code(value: String) -> Result<String, CatalogServiceErr
 /// V3 词条、发布快照与细分词性父级映射都按 code 引用词性，code 不能按 kind 重名。
 fn valid_part_code_for_kind(value: String, kind: EntryKind) -> Result<String, CatalogServiceError> {
     let value = valid_part_code(value)?;
+    // Preserve the historical code for reads, but never create another typo.
+    let value = if kind == EntryKind::Word && value == "numural" {
+        "numeral".to_owned()
+    } else {
+        value
+    };
     if value.starts_with("phrase_") != (kind == EntryKind::Phrase) {
         return Err(invalid_part(
             "code",
@@ -232,6 +238,18 @@ mod tests {
         );
         assert!(valid_part_code(" noun ".into()).is_err());
         assert!(valid_sub_part_code("N-COUNT".into()).is_ok());
+    }
+
+    #[test]
+    fn creates_numeral_with_canonical_spelling() {
+        assert_eq!(
+            valid_part_code_for_kind("numural".into(), EntryKind::Word).unwrap(),
+            "numeral"
+        );
+        assert_eq!(
+            valid_part_code_for_kind("numeral".into(), EntryKind::Word).unwrap(),
+            "numeral"
+        );
     }
 
     #[test]

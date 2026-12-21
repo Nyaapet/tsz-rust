@@ -143,6 +143,143 @@ const PUBLISH: &[&str] = &[
 ];
 
 #[sqlx::test]
+async fn correct_unused_numeral_catalog_and_republish_existing_word(pool: PgPool) {
+    let part = Uuid::now_v7();
+    let sub = Uuid::now_v7();
+    sqlx::query("INSERT INTO catalog.parts_of_speech(id,kind,code,name_zh,name_en,short_name_zh,abbreviation,full_name_en) VALUES($1,'word','numural','数词','Numeral','数词','num.','Numeral')")
+        .bind(part).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO catalog.sub_parts_of_speech(id,part_of_speech_id,code,name_zh,name_en,short_name_zh,abbreviation,full_name_en) VALUES($1,$2,'NUM','基数词','Cardinal numeral','基数词','num.','Cardinal numeral')")
+        .bind(sub).bind(part).execute(&pool).await.unwrap();
+    let version: i64 = sqlx::query_scalar("SELECT version FROM catalog.metadata WHERE id=TRUE")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let up = include_str!("../../migrations/20261221110000_numeral_catalog_code.up.sql");
+    for _ in 0..2 {
+        sqlx::raw_sql(up).execute(&pool).await.unwrap();
+    }
+    let repaired: (String, Uuid, String) = sqlx::query_as("SELECT p.code,s.id,s.code FROM catalog.parts_of_speech p JOIN catalog.sub_parts_of_speech s ON s.part_of_speech_id=p.id WHERE p.id=$1")
+        .bind(part).fetch_one(&pool).await.unwrap();
+    assert_eq!(repaired, ("numeral".into(), sub, "NUM".into()));
+    let current_version: i64 =
+        sqlx::query_scalar("SELECT version FROM catalog.metadata WHERE id=TRUE")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(current_version, version + 1);
+
+    let actor = admin(&pool, PUBLISH).await;
+    let state = AppState::for_test(pool.clone());
+    let (status, entry) = full_call(
+        &state,
+        actor,
+        "POST",
+        "/entries",
+        json!({"target_language":"en","kind":"word","headword":"three"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{entry}");
+    let path = format!("/entries/{}", entry["id"].as_str().unwrap());
+    let group = Uuid::now_v7();
+    let noun_sub: String = sqlx::query_scalar("SELECT s.code FROM catalog.sub_parts_of_speech s JOIN catalog.parts_of_speech p ON p.id=s.part_of_speech_id WHERE p.code='noun' ORDER BY s.code LIMIT 1").fetch_one(&pool).await.unwrap();
+    let mut editor = wordlists_support::next::form_editor("three", "three");
+    editor["contents"][0]["dialect_rules"]["spelling_mode"] = json!("unified");
+    for dialect in ["uk", "us"] {
+        editor["contents"][0]["regional_variants"][dialect]["pronunciations"][0]["dict_phonetic"] =
+            json!("θriː");
+        editor["contents"][0]["regional_variants"][dialect]["pronunciations"][0]["actual_pron"] =
+            json!("θriː");
+    }
+    let mut draft = json!({"schema_version":1,"headword":"three","forms":[],"form_editor":editor,
+        "sense_groups":[{"id":group,"name_zh":"数字三","name_en":"Number three"}],
+        "grammar_structures":[],
+        "senses":[{"id":Uuid::now_v7(),"part_of_speech":"noun","sub_pos":noun_sub,"level":"A1","sense_group_id":group,
+            "definitions":[{"id":Uuid::now_v7(),"locale":"en","style":"definition","text":"The number 3","level":"A1","grammar_unbound":true},{"id":Uuid::now_v7(),"locale":"zh-Hans","style":"definition","text":"数字三","level":"A1","grammar_unbound":true}],
+            "equivalents":[{"id":Uuid::now_v7(),"locale":"zh-Hans","text":"三"}]}]});
+    let (status, saved) = full_call(
+        &state,
+        actor,
+        "PUT",
+        &path,
+        json!({"expected_revision":1,"draft":draft}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let preview = checked(&state, actor, &path, 2, 1).await;
+    assert_eq!(preview["can_publish"], true, "{preview}");
+    let (status, before) = full_call(
+        &state,
+        actor,
+        "POST",
+        &format!("{path}/publications"),
+        command(&preview),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{before}");
+
+    draft = saved["draft"].clone();
+    draft["form_editor"]["pos"][0]["pos"] = json!("numeral");
+    draft["senses"][0]["part_of_speech"] = json!("numeral");
+    draft["senses"][0]["sub_pos"] = json!("NUM");
+    let (status, saved) = full_call(
+        &state,
+        actor,
+        "PUT",
+        &path,
+        json!({"expected_revision":2,"draft":draft}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let preview = checked(&state, actor, &path, 3, 2).await;
+    assert_eq!(preview["can_publish"], true, "{preview}");
+    let (status, after) = full_call(
+        &state,
+        actor,
+        "POST",
+        &format!("{path}/publications"),
+        command(&preview),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert_ne!(before["id"], after["id"]);
+    assert_eq!(
+        after["snapshot"]["draft"]["senses"][0]["part_of_speech"],
+        "numeral"
+    );
+    assert_eq!(after["snapshot"]["draft"]["senses"][0]["sub_pos"], "NUM");
+
+    let entry_id: Uuid = serde_json::from_value(entry["id"].clone()).unwrap();
+    let old_id: Uuid = serde_json::from_value(before["id"].clone()).unwrap();
+    let historical: Value =
+        sqlx::query_scalar("SELECT snapshot FROM lexicon_next.publications WHERE id=$1")
+            .bind(old_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(historical["draft"]["senses"][0]["part_of_speech"], "noun");
+    let projected: Value = sqlx::query_scalar(
+        "SELECT snapshot FROM lexicon_next.dictionary_publications WHERE entry_id=$1",
+    )
+    .bind(entry_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(projected["draft"]["senses"][0]["part_of_speech"], "numeral");
+    sqlx::raw_sql(include_str!(
+        "../../migrations/20261221110000_numeral_catalog_code.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let code: String = sqlx::query_scalar("SELECT code FROM catalog.parts_of_speech WHERE id=$1")
+        .bind(part)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(code, "numeral");
+}
+
+#[sqlx::test]
 async fn teaching_review_receipt_is_persisted_without_changing_learning_source(pool: PgPool) {
     let state = AppState::for_test(pool.clone());
     let author = admin(&pool, PUBLISH).await;
