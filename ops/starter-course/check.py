@@ -47,12 +47,115 @@ def candidates():
     return manifest
 
 
+def check_receipts(packet, summary):
+    intake = packet["draft_intake"]
+    require(intake == summary["draft_intake"] and intake["environment"] == "tshb-test" and
+            intake["publication"] == "not_requested", "draft intake scope")
+    with (ROOT / "entry-receipts.csv").open() as f:
+        receipts = list(csv.DictReader(f))
+    counts = Counter(r["结果"] for r in receipts)
+    require(set(intake["counts"]) == {"新增", "更新", "已符合", "待处理", "失败"} and
+            all(counts[key] == n for key, n in intake["counts"].items()) and
+            sum(intake["counts"].values()) == 100, "draft outcomes")
+    verified = 0
+    entry_ids = set()
+    for r, source in zip(receipts, packet["rows"], strict=True):
+        word = source["word"]
+        record = source["draft_intake"]
+        review = source["non_audio_review"]
+        require(r["环境"] == intake["environment"] and r["正式发布"] == "未执行" and
+                r["人工签收"] == "pending" and r["词头"] == word and int(r["行号"]) == source["row"], word)
+        require(r["结果"] == record["status"] and r["说明"] == record["reason"] and
+                r["平台等级"] == review["sense_level"] and r["目标义"] == review["zh"], word)
+        require(r["回读词条ID"] == (record["verified_entry_id"] or "") and
+                r["回读修订"] == str(record["verified_revision"] or "") and
+                r["例句ID"] == (record["verified_sentence_id"] or ""), word)
+        require(r["原词条ID"] == (review["target_entry_id"] or "") and
+                r["原修订"] == str(review["revision_before"] or "") and
+                r["原发布ID"] == (review["publication_before"] or ""), word)
+        require(r["词义ID"] == (record["verified_sense_id"] or ""), word)
+        if r["结果"] in ("待处理", "失败"):
+            require(not r["回读词条ID"] and not r["回读修订"] and not r["例句ID"], word)
+            continue
+        require(r["回读词条ID"] and r["词义ID"] and r["中文释义ID"] and r["英文释义ID"] and
+                r["例句ID"] and r["回读时间"] and int(r["回读修订"]) > 0 and int(r["例句修订"]) > 0, word)
+        require(all(re.fullmatch("[0-9a-f]{64}", r[k]) for k in
+                    ("原稿SHA256", "回读草稿SHA256", "回读例句SHA256")), word)
+        require(r["回读词条ID"] not in entry_ids, word)
+        entry_ids.add(r["回读词条ID"])
+        if r["结果"] == "新增":
+            require(r["新建请求ID"] and not r["原词条ID"] and not r["原修订"] and
+                    not r["原发布ID"] and int(r["回读修订"]) == 2, word)
+        else:
+            require(not r["新建请求ID"] and r["原词条ID"] == r["回读词条ID"] and
+                    int(r["回读修订"]) == int(r["原修订"]) + (r["结果"] == "更新"), word)
+        if review["target_sense_id"]:
+            require(r["词义ID"] == review["target_sense_id"], word)
+        verified += 1
+    require(intake["read_back"] == verified, "draft readback count")
+    print(f"{verified} confirmed draft readbacks, {counts['待处理']} pending, {counts['失败']} failed")
+
+
+def check_non_audio_review(packet, summary):
+    """The original pilot and the reviewed entry levels are distinct snapshots."""
+    for name in ("entry-review.csv", "level-review.csv", "entry-receipts.csv"):
+        digest = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
+        require(summary["sha256"][name] == packet["generated_from"][name + "_sha256"] == digest,
+                f"stale {name}")
+    with (ROOT / "entry-review.csv").open() as f:
+        entries = list(csv.DictReader(f))
+    with (ROOT / "level-review.csv").open() as f:
+        levels = list(csv.DictReader(f))
+    stats = summary["non_audio_review"]
+    require(stats["reviewer"] == "AI" and stats["human_signoff"] == "pending" and
+            stats["publish"] == "blocked", "non-audio review gate")
+    require(stats["reviewed"] == len(entries) == 100 and
+            stats["level_reviewed"] == len(levels) == 27, "non-audio review count")
+    targets = {row["词头"]: row for row in entries}
+    require(Counter(row["平台词义等级"] for row in entries) == stats["recommended_levels"], "levels")
+    deferred = [row for row in entries if row["平台词义等级"] == "A1"]
+    require([r["词头"] for r in deferred] == stats["a1_only"] and
+            sorted({int(r["组序"]) for r in deferred}) == stats["groups_short_of_five"], "A1 targets")
+    for row, level in zip((r for r in entries if r["参考级别"] != "Pre-A1"), levels, strict=True):
+        require(row["词头"] == level["词头"] and row["行号"] == level["行号"] and
+                row["平台词义等级"] == level["平台建议"] and row["分级依据"] == level["判断依据"] and
+                level["审核主体"] == "AI" and level["人工签收"] == "pending", row["词头"])
+    for row, source in zip(entries, packet["rows"], strict=True):
+        review = source["non_audio_review"]
+        word = source["word"]
+        receipt = source["draft_intake"]
+        for column, field in (("正式草稿", "status"), ("回读词条ID", "verified_entry_id"),
+                              ("回读词义ID", "verified_sense_id"), ("回读修订", "verified_revision")):
+            require(row[column] == str(receipt[field] or ""), word)
+        require(row["词头"] == word and int(row["行号"]) == source["row"] and
+                int(row["组序"]) == source["group_position"] and row["义项标识"] == source["source_sense_id"], word)
+        require(review["reviewer"] == row["审核主体"] == "AI" and review["status"] == "reviewed"
+                and row["教研签收"] == "pending" and row["发布"] == "未授权", word)
+        for column, field in (("平台词义等级", "sense_level"), ("中文释义等级", "zh_level"),
+                              ("目标义", "zh"), ("英文释义", "english"), ("英文等级", "english_level"),
+                              ("例句", "example"), ("例句等级", "example_level"), ("译文", "translation"),
+                              ("分级依据", "level_reason"), ("非音频审核", "decision"), ("库存动作", "action"),
+                              ("录前修订", "revision_before"), ("录前发布ID", "publication_before"),
+                              ("新版词条ID", "target_entry_id"), ("新版目标词义ID", "target_sense_id")):
+            require(row[column] == str(review[field] or ""), word)
+        options = review["same_level_distractors"]
+        require(review["sense_level"] == review["zh_level"] in {"Pre-A1", "A1"}, word)
+        require(options == row["同级干扰词"].split() and len(options) == 3 and
+                all(o in targets and targets[o]["平台词义等级"] == review["sense_level"] for o in options), word)
+        meanings = [targets[o]["目标义"] for o in options]
+        require(len({review["zh"], *meanings}) == 4 and row["干扰释义"] == " / ".join(meanings), word)
+        require(re.search(rf"\b{word}\b", review["example"], re.I) and review["translation"], word)
+    print("100 non-audio AI reviews, 27 level decisions, 300 same-level options")
+
+
 def check_review(manifest, packet, inventory):
     summary = json.loads((ROOT / "review-summary.json").read_text())
     require(summary["status"] == packet["status"] == "pending", "summary status")
     require(summary["total"] == len(inventory) and
             summary["pending_rows"] == list(range(1, len(inventory) + 1)), "pending rows")
     require(Counter(r["处理建议"] for r in inventory) == summary["actions"], "inventory actions")
+    check_non_audio_review(packet, summary)
+    check_receipts(packet, summary)
     audit = summary["ai_review"]
     require(audit["source_dataset"] == manifest["source_dataset"] ==
             packet["generated_from"]["source_dataset"], "source dataset")
@@ -129,7 +232,7 @@ def check_signoff(manifest):
                 row["checks"]["formal_write"] == "blocked_pending_approval", word)
         require(all(value == "pending" for key, value in row["checks"].items() if key != "formal_write"), word)
     check_review(manifest, packet, inventory)
-    print("100 pending rows, 300 proposed distractors, formal write blocked")
+    print("100 pending human approvals, public release blocked")
 
 
 def compare(manifest):
