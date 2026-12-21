@@ -373,6 +373,26 @@ pub async fn capabilities(
         .await?
         .require("words.access")?;
     let mut capability = language::capabilities();
+    // A legacy catalog may still be in use by historical content. Advertise
+    // its configured code rather than an unavailable second numeral option.
+    let (canonical_numeral, legacy_numeral): (bool, bool) = sqlx::query_as(
+        r#"SELECT EXISTS(SELECT 1 FROM catalog.parts_of_speech WHERE kind='word' AND code=$1),
+                  EXISTS(SELECT 1 FROM catalog.parts_of_speech WHERE kind='word' AND code=$2)"#,
+    )
+    .bind(language::NUMERAL_POS)
+    .bind(language::LEGACY_NUMERAL_POS)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(crate::error::AppError::internal)?;
+    if legacy_numeral && !canonical_numeral {
+        for lang in &mut capability.languages {
+            for code in &mut lang.part_of_speech_codes {
+                if code == language::NUMERAL_POS {
+                    *code = language::LEGACY_NUMERAL_POS.to_owned();
+                }
+            }
+        }
+    }
     if review_items::negotiated(&headers) {
         capability.sentence_review_items = Some(review_items::required(&state));
         capability.entry_assistant_tasks = Some(assistant_tasks::enabled(&state));

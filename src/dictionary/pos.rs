@@ -11,7 +11,7 @@ pub(crate) fn canonical(code: &str) -> Option<&'static str> {
         "det" | "determiner" => Some("determiner"),
         "conj" | "conjunction" => Some("conjunction"),
         "intj" | "interjection" => Some("interjection"),
-        "num" | "number" | "numeral" => Some("numeral"),
+        "num" | "number" | "numeral" | "numural" => Some("numeral"),
         "article" => Some("article"),
         "prep_phrase" => Some("prepositional_phrase"),
         _ => None,

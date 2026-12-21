@@ -91,7 +91,7 @@ fn resolve_pos(
         (NextEntryKind::Word, Some("proper_name")) => ("noun", &["NOUN-PROPER", "N-PROPER"], true),
         (NextEntryKind::Word, Some("article")) => ("determiner", &["ART"], false),
         (NextEntryKind::Word, Some("numeral")) if !catalog.contains_key("numeral") => {
-            ("numural", &[], false)
+            (language::LEGACY_NUMERAL_POS, &[], false)
         }
         (NextEntryKind::Word, Some("prepositional_phrase")) => return None,
         (NextEntryKind::Word, Some(code)) => (code, &[], false),

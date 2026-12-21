@@ -18,8 +18,11 @@ pub(super) const POS: &[&str] = &[
     "particle",
 ];
 pub const DRAFT_SCHEMA_VERSION: i32 = 1;
+pub(super) const NUMERAL_POS: &str = "numeral";
+pub(super) const LEGACY_NUMERAL_POS: &str = "numural";
+
 pub(super) fn valid_pos(code: &str) -> bool {
-    (POS.contains(&code) || code.starts_with("phrase_"))
+    (POS.contains(&code) || code == LEGACY_NUMERAL_POS || code.starts_with("phrase_"))
         && crate::catalog::service::valid_part_code(code.to_owned()).is_ok()
 }
 pub fn capabilities() -> NextCapabilities {

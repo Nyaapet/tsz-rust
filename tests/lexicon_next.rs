@@ -4324,6 +4324,69 @@ async fn call_grammar_links(
 }
 
 #[sqlx::test]
+async fn configured_numeral_pos_can_be_selected_saved_and_listed(pool: PgPool) {
+    let actor = admin(&pool, EDIT).await;
+    let state = AppState::for_test(pool.clone());
+    let entry = create(&state, actor).await;
+    let path = format!("/entries/{}", entry["id"].as_str().unwrap());
+    let mut content = entry["draft"].clone();
+    content["senses"] = json!([{
+        "id": Uuid::now_v7(), "part_of_speech": "numural", "definitions": [], "equivalents": []
+    }]);
+    content["grammar_structures"] = json!([{
+        "id": Uuid::now_v7(), "part_of_speech": "numural", "variants": []
+    }]);
+    let save = json!({"expected_revision": 1, "draft": content});
+    let (status, _) = call_grammar(&state, actor, "PUT", &path, save.clone()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let legacy_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO catalog.parts_of_speech(id, kind, code, name_zh, name_en, short_name_zh, abbreviation, full_name_en)
+         VALUES ($1, 'word', 'numural', '数词', 'Numeral', '数词', 'num.', 'Numeral')",
+    )
+    .bind(legacy_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (status, caps) = call(&state, Some(actor), "GET", "/capabilities", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let codes = caps["languages"][0]["part_of_speech_codes"]
+        .as_array()
+        .unwrap();
+    assert!(codes.iter().any(|code| code == "numural"), "{codes:?}");
+    assert!(!codes.iter().any(|code| code == "numeral"), "{codes:?}");
+
+    let (status, saved) = call_grammar(&state, actor, "PUT", &path, save).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let (status, reopened) = call_grammar(&state, actor, "GET", &path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{reopened}");
+    assert_eq!(reopened["draft"]["senses"], content["senses"]);
+    assert_eq!(
+        reopened["draft"]["grammar_structures"],
+        content["grammar_structures"]
+    );
+    let list = workspace_list_with_names(&state, actor, "?pos=numural").await;
+    assert_eq!(list["items"][0]["id"], entry["id"]);
+
+    // A catalog code already referenced by persisted content must remain
+    // readable. The data repair deliberately skips that database.
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261221110000_numeral_catalog_code.up.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let code: String = sqlx::query_scalar("SELECT code FROM catalog.parts_of_speech WHERE id=$1")
+        .bind(legacy_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(code, "numural");
+}
+
+#[sqlx::test]
 async fn grammar_rich_variants_bind_subcategories_and_protect_legacy_drafts(pool: PgPool) {
     let state = AppState::for_test(pool.clone());
     let actor = admin(&pool, EDIT).await;
