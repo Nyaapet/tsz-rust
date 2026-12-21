@@ -1,6 +1,7 @@
 """Validate the authored pilot and optionally compare registered groups in a read-only session."""
 
 import argparse
+from collections import Counter
 import csv
 import hashlib
 import json
@@ -46,6 +47,50 @@ def candidates():
     return manifest
 
 
+def check_review(manifest, packet, inventory):
+    summary = json.loads((ROOT / "review-summary.json").read_text())
+    require(summary["status"] == packet["status"] == "pending", "summary status")
+    require(summary["total"] == len(inventory) and
+            summary["pending_rows"] == list(range(1, len(inventory) + 1)), "pending rows")
+    require(Counter(r["处理建议"] for r in inventory) == summary["actions"], "inventory actions")
+    audit = summary["ai_review"]
+    require(audit["source_dataset"] == manifest["source_dataset"] ==
+            packet["generated_from"]["source_dataset"], "source dataset")
+    require(audit["listening_review"] == "pending" and audit["formal_write"] == "blocked", "audio gate")
+    with (ROOT / "word-review.csv").open() as f:
+        reviews = list(csv.DictReader(f))
+    with (ROOT / "group-review.csv").open() as f:
+        groups = list(csv.DictReader(f))
+    levels = {r["词头"]: r["参考级别"] for r in reviews}
+    require(Counter(levels.values()) == audit["reference_levels"], "reference levels")
+    for group, report in zip(manifest["groups"], groups, strict=True):
+        require(str(group["position"]) == report["组序"] and group["title"] == report["组名"] and
+                [w["word"] for w in group["words"]] == report["词头"].split(), group["title"])
+        require(report["教研待签"] == "5" and report["正式写入"] == "blocked", group["title"])
+    for row, review in zip(packet["rows"], reviews, strict=True):
+        word = row["word"]
+        require(str(row["row"]) == review["行号"] and word == review["词头"] and
+                review["教研签收"] == "pending" and review["写入"] == "blocked", word)
+        require(review["来源键"] == row["source_key"] and review["来源义项"] == row["source_sense_id"]
+                and re.fullmatch("[0-9a-f]{64}", review["来源义项SHA256"]), word)
+        ordinal = int(review["义项序号"])
+        require(ordinal > 0 and ordinal == row.get("source_sense_ordinal", ordinal) and
+                review["独立概念候选"] == row.get("concept_id", ""), word)
+        candidate = row["candidate"]
+        for column, key in (("拟用中文", "pre_a1_zh"), ("英文释义", "english_definition"),
+                            ("例句", "example"), ("翻译", "example_translation"),
+                            ("英音", "brE_ipa"), ("美音", "amE_ipa")):
+            require(review[column] == candidate[key], word)
+        stock = row["inventory"]
+        require(review["候选词义ID"] == stock["candidate_sense_id"] and
+                review["发布ID"] == stock["publication_id"] and review["词条ID"] == stock["entry_id"], word)
+        options = candidate["same_level_distractors"]
+        require(options == review["干扰词"].split() and all(levels[o] == "Pre-A1" for o in options), word)
+    for name in ("word-review.csv", "group-review.csv", "signoff-package.json"):
+        require(summary["sha256"][name] == hashlib.sha256((ROOT / name).read_bytes()).hexdigest(),
+                f"stale {name}")
+
+
 def check_signoff(manifest):
     packet = json.loads((ROOT / "signoff-package.json").read_text())
     for name in ("lessons.json", "inventory.csv"):
@@ -63,20 +108,27 @@ def check_signoff(manifest):
         require(row["row"] == index and row["word"] == word, word)
         require(row["source_key"] == item["source_key"] and
                 row["source_sense_id"] == item["source_sense_id"], word)
+        for key in ("concept_id", "source_sense_ordinal", "sub_pos"):
+            require(row.get(key) == item.get(key), word)
         stock = row["inventory"]
         require(stock["entry_id"] == source["测试环境词条ID"] and
                 stock["publication_id"] == source["来源发布ID"] and
                 stock["candidate_sense_id"] == source["候选词义ID"], word)
         require(stock["withdrawal_notes"] and stock["inventory_action"] == source["处理建议"], word)
+        require(stock["original_level"] == source["原等级"] and stock["review_focus"] == source["核校重点"]
+                and stock["published_audio_reference_count"] == int(source["新版发布音频引用数"]), word)
         candidate = row["candidate"]
         for field, key in (("pre_a1_zh", "zh"), ("english_definition", "english"),
                            ("example", "example"), ("example_translation", "translation"),
-                           ("brE_ipa", "uk"), ("amE_ipa", "us")):
+                           ("brE_ipa", "uk"), ("amE_ipa", "us"),
+                           ("example_level", "example_level"), ("english_definition_level", "english_level")):
             require(candidate[field] == item[key], word)
         options = candidate["same_level_distractors"]
         require(len(options) == 3 and len({item["zh"], *(words[o]["zh"] for o in options)}) == 4, word)
         require(row["checks"]["formal_approval"] == "pending" and
                 row["checks"]["formal_write"] == "blocked_pending_approval", word)
+        require(all(value == "pending" for key, value in row["checks"].items() if key != "formal_write"), word)
+    check_review(manifest, packet, inventory)
     print("100 pending rows, 300 proposed distractors, formal write blocked")
 
 
