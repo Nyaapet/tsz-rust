@@ -7,7 +7,10 @@
   "generated_from": {
     "lessons.json_sha256": "8b525c86e7b4be8e4626dda914af091f4d40058ef700613b7246d31662d8b4da",
     "inventory.csv_sha256": "3e257b69b4aeaaab323e5b35d3db91222716fca7f0aa0d822fa91bd74831e134",
-    "source_dataset": "kaikki-en-2026-07-06-rules-v1"
+    "source_dataset": "kaikki-en-2026-07-06-rules-v1",
+    "entry-review.csv_sha256": "f9a2b2d68bd527d5522509d4c14cc1927b28ed80cba419b7b6397ae8ec4ac67b",
+    "level-review.csv_sha256": "f4ca093ae7dd04b22c25d8d7154269b5c0f7b37aa1928324bed99c1050babc1f",
+    "entry-receipts.csv_sha256": "3f859cfef8c9e6a71ba46e8e122f8f0ad22b443f78f535b2bec6943fcc09e9ae"
   },
   "scope": {
     "level": "Pre-A1",
@@ -35,7 +38,9 @@
       "正式词库写入授权",
       "两种口音音频核验"
     ],
-    "distractors": "每行列出三个同级候选词头，按词头关联本包中文释义。需逐项确认语义互斥，实际发布后按两个口音重验题库。"
+    "distractors": "candidate 保留原始启蒙候选，实际同级选项以 non_audio_review 为准。仅为出题建议，未写入题库。",
+    "scope_note": "原包保留启蒙课程发布前的候选快照和签收门槛。非音频正式词库草稿按 non_audio_review 的当前定级与内容处理。人工签收与公开发布均未授权代办。",
+    "draft_entry": "仅授权 tshb-test 新版词库草稿录入。录入不要求音频，不改变现有音频资产。此批不发布、不开放课程。"
   },
   "rows": [
     {
@@ -84,6 +89,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "猫",
+        "english": "a small pet that says meow",
+        "english_level": "A2",
+        "example": "My cat is here.",
+        "example_level": "A1",
+        "translation": "我的猫在这儿。",
+        "same_level_distractors": [
+          "dog",
+          "bird",
+          "fish"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "取家养猫，喵叫与犬吠区分。my 指自家宠物，首课只出“猫”，衔接组才用“家猫”。单音节 /æ/。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29833-fde7-7748-8960-c74ab95f4ea5",
+        "verified_revision": 2,
+        "verified_sentence_id": "94d83b19-e4bf-528b-9d5b-5a4d1fa5e473",
+        "verified_sense_id": "6337a77f-4b98-5349-bb53-02f6e6f0c3bc"
       }
     },
     {
@@ -132,6 +169,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "狗",
+        "english": "a pet that barks",
+        "english_level": "A2",
+        "example": "I see a dog.",
+        "example_level": "A1",
+        "translation": "我看见一只狗。",
+        "same_level_distractors": [
+          "bird",
+          "fish",
+          "cat"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "犬种泛称，例句用 a 指一只狗。英 /ɒ/ 和美 /ɔ/ 可并存，美音另有 /ɑ/，保留现稿。",
+        "target_entry_id": "01a28323-0941-736b-9440-660c545a6e60",
+        "revision_before": 2,
+        "publication_before": "01a28323-0bee-777c-b21a-1cc1bf2b3fe2",
+        "target_sense_id": "cde40610-3246-5be6-a209-4abacaddf57b",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a28323-0941-736b-9440-660c545a6e60",
+        "verified_revision": 3,
+        "verified_sentence_id": "1ee13b59-d44e-5ad3-8aa4-7746b5d7052b",
+        "verified_sense_id": "cde40610-3246-5be6-a209-4abacaddf57b"
       }
     },
     {
@@ -180,6 +249,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "鸟",
+        "english": "an animal with feathers and wings",
+        "english_level": "A2",
+        "example": "Look at the bird.",
+        "example_level": "A1",
+        "translation": "看那只鸟。",
+        "same_level_distractors": [
+          "fish",
+          "cat",
+          "dog"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "羽毛是可辨特征。原句把飞行当作鸟类共性，改为指认一只鸟。英 /ɜː/ 对美 /ɝ/。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29834-0714-75bd-8087-d3fb93baff04",
+        "verified_revision": 2,
+        "verified_sentence_id": "b462bfe1-24e5-5b03-8175-506b94cfb769",
+        "verified_sense_id": "5cb86382-52ef-5a6b-9ce6-1ec46fbe8492"
       }
     },
     {
@@ -228,6 +329,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "鱼",
+        "english": "an animal with fins that lives in water",
+        "english_level": "A2",
+        "example": "Look at the fish.",
+        "example_level": "A1",
+        "translation": "看那条鱼。",
+        "same_level_distractors": [
+          "cat",
+          "dog",
+          "bird"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "取水生动物，the fish 由中文量词限定一条。多条通常仍用 fish，排除鱼肉和物种复数。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29834-0ffc-72e9-99b8-bae74ca1a051",
+        "verified_revision": 2,
+        "verified_sentence_id": "4b653ac7-a340-5669-b062-a95a37a46be9",
+        "verified_sense_id": "afb01596-ace4-5102-bbdd-b731ed91c169"
       }
     },
     {
@@ -276,6 +409,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "兔子",
+        "english": "a small animal with long ears that hops",
+        "english_level": "A2",
+        "example": "The rabbit is white.",
+        "example_level": "A1",
+        "translation": "兔子是白色的。",
+        "same_level_distractors": [
+          "cat",
+          "dog",
+          "bird"
+        ],
+        "level_reason": "首课只认长耳兔子，轮廓和跳跃可直接示范。与猫狗鸟均易区分，颜色句只作辅助。",
+        "decision": "长耳与跳跃支持兔子义，白色只描述眼前这只。两音保留第二音节 /ɪ/，需确认是否前移到首课。",
+        "target_entry_id": "01a2965d-1a86-7198-83b4-c14f2d2bcda5",
+        "revision_before": 2,
+        "publication_before": "01a2965d-1c6a-7688-bf4b-e86f83b2d50b",
+        "target_sense_id": "39e3e51e-a481-4c33-a8d1-b31191bb419e",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a2965d-1a86-7198-83b4-c14f2d2bcda5",
+        "verified_revision": 3,
+        "verified_sentence_id": "78e3c68c-71e5-515c-ab5b-2e111292fe5c",
+        "verified_sense_id": "39e3e51e-a481-4c33-a8d1-b31191bb419e"
       }
     },
     {
@@ -324,6 +489,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "苹果",
+        "english": "a round fruit with red, green or yellow skin",
+        "english_level": "A2",
+        "example": "I like this apple.",
+        "example_level": "A1",
+        "translation": "我喜欢这个苹果。",
+        "same_level_distractors": [
+          "banana",
+          "egg",
+          "milk"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "取鲜果，this 与“这个”一致。排除品牌，首音节重读。美音合成输入有空格和重复 l，须听审。",
+        "target_entry_id": "01a24a22-2e0b-7327-8a39-b9bb314fb7d0",
+        "revision_before": 8,
+        "publication_before": "01a28332-7537-7224-b3c8-7a426340f7c5",
+        "target_sense_id": "4f46fc1a-43c8-4b44-91d7-3a5f63b5efde",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a24a22-2e0b-7327-8a39-b9bb314fb7d0",
+        "verified_revision": 9,
+        "verified_sentence_id": "ecf79441-d805-5186-ae9c-4ab544ebc727",
+        "verified_sense_id": "4f46fc1a-43c8-4b44-91d7-3a5f63b5efde"
       }
     },
     {
@@ -372,6 +569,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "香蕉",
+        "english": "a long fruit with a yellow skin",
+        "english_level": "A2",
+        "example": "Here is a banana.",
+        "example_level": "A1",
+        "translation": "这儿有一根香蕉。",
+        "same_level_distractors": [
+          "egg",
+          "milk",
+          "bread"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "熟果颜色是典型特征，a 对应一根。注意第二音节重读及英 /ɑː/、美 /æ/。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29834-272e-70e7-b878-1f73cedcc8dd",
+        "verified_revision": 2,
+        "verified_sentence_id": "5a0fd86b-1852-588f-b470-daf16690d454",
+        "verified_sense_id": "253c8d2c-2e2b-5dc7-aeca-2eed58360c2e"
       }
     },
     {
@@ -420,6 +649,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "鸡蛋",
+        "english": "an oval food that comes from a hen",
+        "english_level": "A2",
+        "example": "I eat an egg.",
+        "example_level": "A1",
+        "translation": "我吃一个鸡蛋。",
+        "same_level_distractors": [
+          "milk",
+          "bread",
+          "apple"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "锁定母鸡产的可食用蛋，an 与元音开头相符。保留“鸡蛋”，不扩成所有动物的卵。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29834-2fde-7528-a7dd-adeb66c4a398",
+        "verified_revision": 2,
+        "verified_sentence_id": "c152d327-18bf-5f59-8eb1-c4c19e6fa261",
+        "verified_sense_id": "552fd13c-db58-5a00-87a9-2445362a5f66"
       }
     },
     {
@@ -468,6 +729,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "牛奶",
+        "english": "a white drink from a cow",
+        "english_level": "A2",
+        "example": "I drink milk.",
+        "example_level": "A1",
+        "translation": "我喝牛奶。",
+        "same_level_distractors": [
+          "bread",
+          "apple",
+          "banana"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "来源覆盖多种奶，来自牛的限定使“牛奶”成立。drink 后按物质名词处理，排除动词挤奶。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29834-3810-771d-8da9-bd4a1b147f90",
+        "verified_revision": 2,
+        "verified_sentence_id": "d850abfc-1081-51d8-95f5-a728d247a637",
+        "verified_sense_id": "63d3afae-8a16-5def-8bc2-2d0efa25c266"
       }
     },
     {
@@ -516,6 +809,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "面包",
+        "english": "a food made by baking flour mixed with water",
+        "english_level": "A2",
+        "example": "Some bread, please.",
+        "example_level": "A1",
+        "translation": "请给我一些面包。",
+        "same_level_distractors": [
+          "apple",
+          "banana",
+          "egg"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "烘焙食品整体义。some 对应“一些”，无需复数或片数。ea 在这里读短元音。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29834-427b-709a-a10c-cfb383d4457d",
+        "verified_revision": 2,
+        "verified_sentence_id": "61a75b6f-86cf-595b-96b1-a688b4579f75",
+        "verified_sense_id": "81a35560-dcc9-5b35-be4a-461b0c3e3b0c"
       }
     },
     {
@@ -564,6 +889,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "手",
+        "english": "the part of your body at the end of your arm, with fingers and a thumb",
+        "english_level": "A2",
+        "example": "Give me your hand.",
+        "example_level": "A1",
+        "translation": "把手给我。",
+        "same_level_distractors": [
+          "eye",
+          "nose",
+          "ear"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "指手腕以下部位，补出拇指以免只说明手指。give me your hand 对应伸手动作，非帮忙义。",
+        "target_entry_id": "01a24678-ffc5-7133-84f1-f652f789c51d",
+        "revision_before": 5,
+        "publication_before": "01a27df4-07af-704d-8111-e08fc4456e11",
+        "target_sense_id": "b0531754-379b-5a34-9736-a47540a9c734",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a24678-ffc5-7133-84f1-f652f789c51d",
+        "verified_revision": 6,
+        "verified_sentence_id": "4a4a92a2-3eb6-59db-be2d-4e2eeb3c7c23",
+        "verified_sense_id": "b0531754-379b-5a34-9736-a47540a9c734"
       }
     },
     {
@@ -612,6 +969,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "眼睛",
+        "english": "a part of your face that you see with",
+        "english_level": "A2",
+        "example": "Close one eye.",
+        "example_level": "A1",
+        "translation": "闭上一只眼睛。",
+        "same_level_distractors": [
+          "nose",
+          "ear",
+          "foot"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "视觉器官按个体计数，one 限定单眼。保留 /aɪ/，避开针眼义和旧式复数。",
+        "target_entry_id": "01a27a9f-2190-7504-9bbf-1b8c08ae45b6",
+        "revision_before": 4,
+        "publication_before": "01a2980e-20ec-746c-bd94-d178129ef0b8",
+        "target_sense_id": "619939e7-f9c7-57b5-a1d4-d3ff338f2b87",
+        "action": "发布已更新，按最新目标义增补"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a27a9f-2190-7504-9bbf-1b8c08ae45b6",
+        "verified_revision": 5,
+        "verified_sentence_id": "db375eef-98e7-5d8c-afca-adb2340afb40",
+        "verified_sense_id": "619939e7-f9c7-57b5-a1d4-d3ff338f2b87"
       }
     },
     {
@@ -660,6 +1049,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "鼻子",
+        "english": "the part of your face that you smell with",
+        "english_level": "A2",
+        "example": "Touch your nose.",
+        "example_level": "A1",
+        "translation": "摸摸你的鼻子。",
+        "same_level_distractors": [
+          "ear",
+          "foot",
+          "hand"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "嗅觉器官，touch 适合指认。双元音英 /əʊ/、美 /oʊ/，末尾为 /z/，排除机头。",
+        "target_entry_id": "01a27aa0-3ebd-764c-bc0c-5e5fb70d25d8",
+        "revision_before": 4,
+        "publication_before": "01a29815-272b-7303-b4e0-fcc64af77f6d",
+        "target_sense_id": "ef7f993e-bcb0-5044-a7a9-942fa79b87a7",
+        "action": "发布已更新，按最新目标义增补"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a27aa0-3ebd-764c-bc0c-5e5fb70d25d8",
+        "verified_revision": 5,
+        "verified_sentence_id": "4b9c9255-316f-5b64-857b-4fc10c5cc1a0",
+        "verified_sense_id": "ef7f993e-bcb0-5044-a7a9-942fa79b87a7"
       }
     },
     {
@@ -708,6 +1129,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "耳朵",
+        "english": "a part of your head that you hear with",
+        "english_level": "A2",
+        "example": "This is my ear.",
+        "example_level": "A1",
+        "translation": "这是我的耳朵。",
+        "same_level_distractors": [
+          "foot",
+          "hand",
+          "eye"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "听觉器官，this 指单耳。英音不卷舌，美音韵尾带 r，排除谷穗。",
+        "target_entry_id": "01a2964e-2f4f-730e-b581-652c567836b6",
+        "revision_before": 2,
+        "publication_before": "01a2964e-3160-70c6-9979-b900a4f65306",
+        "target_sense_id": "ec7bb910-981c-429c-bbc4-7b81eaf551b6",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a2964e-2f4f-730e-b581-652c567836b6",
+        "verified_revision": 3,
+        "verified_sentence_id": "5a837a66-e7de-5565-a348-d10fdfeeaeff",
+        "verified_sense_id": "ec7bb910-981c-429c-bbc4-7b81eaf551b6"
       }
     },
     {
@@ -756,6 +1209,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "脚",
+        "english": "the lower part of the leg used in standing and walking",
+        "english_level": "B1",
+        "example": "Lift one foot.",
+        "example_level": "A1",
+        "translation": "抬起一只脚。",
+        "same_level_distractors": [
+          "hand",
+          "eye",
+          "nose"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "站立用的身体部位，lift one 排除长度单位。复数 feet 改变元音，单数保持 /ʊ/。 保留库内同级英文释义及原引用。",
+        "target_entry_id": "01a27a9f-7ef0-7659-b955-c938da339699",
+        "revision_before": 5,
+        "publication_before": "01a29810-2e5c-7165-b210-4238ba6ae44d",
+        "target_sense_id": "09b7f2eb-c3f6-5ea2-9b34-5e586c0f6681",
+        "action": "发布已更新，按最新目标义增补"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a27a9f-7ef0-7659-b955-c938da339699",
+        "verified_revision": 6,
+        "verified_sentence_id": "3644a02f-f1e4-5c92-95b4-0082a2d6255b",
+        "verified_sense_id": "09b7f2eb-c3f6-5ea2-9b34-5e586c0f6681"
       }
     },
     {
@@ -804,6 +1289,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "书",
+        "english": "pages joined together for you to read",
+        "english_level": "A2",
+        "example": "Open your book.",
+        "example_level": "A1",
+        "translation": "打开你的书。",
+        "same_level_distractors": [
+          "pen",
+          "bag",
+          "desk"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "装订读物配 open，避开账簿和预订。新稿比发布多一版，不能因书籍释义相同就整稿替换。",
+        "target_entry_id": "01a24679-0607-7542-8fe4-db432c0bbf2f",
+        "revision_before": 5,
+        "publication_before": "01a27df9-69fb-7699-9c17-9d531695a121",
+        "target_sense_id": "2c528204-1254-5c36-b79d-5cbbc9c0ac60",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a24679-0607-7542-8fe4-db432c0bbf2f",
+        "verified_revision": 6,
+        "verified_sentence_id": "5f6799e8-bbf5-5cf3-93e1-9e414ab93f0e",
+        "verified_sense_id": "2c528204-1254-5c36-b79d-5cbbc9c0ac60"
       }
     },
     {
@@ -852,6 +1369,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "笔（用墨水）",
+        "english": "a tool for writing with ink",
+        "english_level": "A2",
+        "example": "This is my pen.",
+        "example_level": "A1",
+        "translation": "这是我的笔。",
+        "same_level_distractors": [
+          "bag",
+          "desk",
+          "chair"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "ink 限定墨水笔，原“钢笔”漏掉圆珠笔。例句用自然的“笔”，不把铅笔列作选项。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29834-76c8-76fd-b197-5e27d87a0ce7",
+        "verified_revision": 2,
+        "verified_sentence_id": "5ebdc4c5-159e-538a-b4a5-929eff852166",
+        "verified_sense_id": "bbbc4ecc-986c-525d-9866-0d5d7a5a4368"
       }
     },
     {
@@ -900,6 +1449,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "包",
+        "english": "a soft container you carry things in",
+        "english_level": "A2",
+        "example": "My bag is blue.",
+        "example_level": "A1",
+        "translation": "我的包是蓝色的。",
+        "same_level_distractors": [
+          "desk",
+          "chair",
+          "book"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "可携带的软包，颜色仅描述此包。保留 /æ/，不限定书包或购物袋。",
+        "target_entry_id": "01a2964e-46a4-7567-9e20-6e7d5e07f765",
+        "revision_before": 2,
+        "publication_before": "01a2964e-48f9-76de-8a53-b3ab4abc3549",
+        "target_sense_id": "d09e3107-8c05-4b7e-a57c-d306e85eb3d6",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a2964e-46a4-7567-9e20-6e7d5e07f765",
+        "verified_revision": 3,
+        "verified_sentence_id": "6e7594bb-cfe7-52cd-b8f6-8b2858587d74",
+        "verified_sense_id": "d09e3107-8c05-4b7e-a57c-d306e85eb3d6"
       }
     },
     {
@@ -948,6 +1529,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "书桌",
+        "english": "a table you study or work at",
+        "english_level": "A2",
+        "example": "Sit at your desk.",
+        "example_level": "A1",
+        "translation": "坐到你的书桌前。",
+        "same_level_distractors": [
+          "chair",
+          "book",
+          "pen"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "学习用书桌配 sit at，译文补出方位“前”。不用可泛指书桌的 table 干扰。",
+        "target_entry_id": "01a27aa0-b889-755f-b886-c678efe8792e",
+        "revision_before": 6,
+        "publication_before": "01a27df7-48d7-7553-99c1-43b1406a50c3",
+        "target_sense_id": "2be6a12d-8bed-5248-9cfe-6f982c4c6480",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a27aa0-b889-755f-b886-c678efe8792e",
+        "verified_revision": 7,
+        "verified_sentence_id": "d4985c5f-3a06-595c-9bca-9e556ace64ca",
+        "verified_sense_id": "2be6a12d-8bed-5248-9cfe-6f982c4c6480"
       }
     },
     {
@@ -996,6 +1609,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "椅子",
+        "english": "a seat for one person with a back",
+        "english_level": "A2",
+        "example": "Here is a chair.",
+        "example_level": "A1",
+        "translation": "这儿有一把椅子。",
+        "same_level_distractors": [
+          "book",
+          "pen",
+          "bag"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "有靠背的单人座椅，量词用把。排除主席义，旧发布和新草稿要先对齐。",
+        "target_entry_id": "01a20f69-837e-74cc-87a3-b06f6520622f",
+        "revision_before": 30,
+        "publication_before": null,
+        "target_sense_id": "dfd352ec-ddff-48b8-a127-59af10c3529b",
+        "action": "补充现有名词草稿，保留其余词性"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a20f69-837e-74cc-87a3-b06f6520622f",
+        "verified_revision": 31,
+        "verified_sentence_id": "6e365e15-1e16-5f2e-a543-411efa2d93d6",
+        "verified_sense_id": "dfd352ec-ddff-48b8-a127-59af10c3529b"
       }
     },
     {
@@ -1044,6 +1689,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "太阳",
+        "english": "the star that gives us daylight",
+        "english_level": "A2",
+        "example": "The sun is up.",
+        "example_level": "A1",
+        "translation": "太阳升起来了。",
+        "same_level_distractors": [
+          "tree",
+          "flower",
+          "clock"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "来源泛指恒星，the 与 daylight 限定太阳。只教单数特指，移除上位词 star。",
+        "target_entry_id": "01a28323-4b5c-717e-b3aa-536a96331f98",
+        "revision_before": 2,
+        "publication_before": "01a28323-4dcb-7576-933f-22ba125f13d9",
+        "target_sense_id": "c34fdc1f-bdf4-5e28-aa99-27cd5db1edc1",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a28323-4b5c-717e-b3aa-536a96331f98",
+        "verified_revision": 3,
+        "verified_sentence_id": "3c719530-46a1-54f0-a2db-f9258ada4dc2",
+        "verified_sense_id": "c34fdc1f-bdf4-5e28-aa99-27cd5db1edc1"
       }
     },
     {
@@ -1092,6 +1769,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "月亮",
+        "english": "the round object that moves around Earth",
+        "english_level": "A2",
+        "example": "I see the moon.",
+        "example_level": "A1",
+        "translation": "我看见月亮了。",
+        "same_level_distractors": [
+          "tree",
+          "flower",
+          "clock"
+        ],
+        "level_reason": "取地球的月亮，夜空图片可直接指认。本组用月牙区别太阳，暂不讲卫星概念。",
+        "decision": "来源涵盖天然卫星，Earth 和 the 限定为月亮。单数特指，不与其他天体互作选项。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29834-9de5-7199-9782-1c4d6edb5736",
+        "verified_revision": 2,
+        "verified_sentence_id": "d14466d6-99d8-5fd6-8bc6-003fd2c8705c",
+        "verified_sense_id": "b1c4d2bb-3d7d-5c36-9f81-0667344c47ec"
       }
     },
     {
@@ -1140,6 +1849,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "星星",
+        "english": "a small point of light in the night sky",
+        "english_level": "A2",
+        "example": "Look at that star.",
+        "example_level": "A1",
+        "translation": "看那颗星星。",
+        "same_level_distractors": [
+          "tree",
+          "flower",
+          "clock"
+        ],
+        "level_reason": "限夜空中的星星，可用夜景点指。明星、星形和恒星分类另教，不与太阳互作干扰。",
+        "decision": "取夜空光点，that 对应“那颗”。不取明星或星形，避开同为恒星的太阳。",
+        "target_entry_id": "01a27aa0-d4f8-71ac-9cb8-7a63889e2bcd",
+        "revision_before": 4,
+        "publication_before": "01a29818-6f96-7389-b89c-4169286331f2",
+        "target_sense_id": "c771273f-316c-5c8d-bdd9-028f617c99e9",
+        "action": "发布已更新，按最新目标义增补"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a27aa0-d4f8-71ac-9cb8-7a63889e2bcd",
+        "verified_revision": 5,
+        "verified_sentence_id": "730245fe-8667-5fab-9fc0-31bf0f2a3e17",
+        "verified_sense_id": "c771273f-316c-5c8d-bdd9-028f617c99e9"
       }
     },
     {
@@ -1188,6 +1929,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "树",
+        "english": "a tall plant with a hard trunk and branches",
+        "english_level": "A2",
+        "example": "The tree is tall.",
+        "example_level": "A1",
+        "translation": "这棵树很高。",
+        "same_level_distractors": [
+          "flower",
+          "sun",
+          "door"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "树干与枝条定位木本植物，tall 译为高。复数用常规 trees，排除图形结构。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29834-ac27-71b3-a6aa-e28825dca37f",
+        "verified_revision": 2,
+        "verified_sentence_id": "c5c654f9-282a-50fc-b30e-496125510243",
+        "verified_sense_id": "8159c4d5-c6ec-5d97-9cee-f8430f48216a"
       }
     },
     {
@@ -1236,6 +2009,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "花",
+        "english": "the colourful part of a plant that can make seeds",
+        "english_level": "A2",
+        "example": "A red flower!",
+        "example_level": "A1",
+        "translation": "一朵红花！",
+        "same_level_distractors": [
+          "sun",
+          "tree",
+          "window"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "指植物的花，red 是这一朵的颜色。感叹短语保留“一朵”，听辨时注意与 flour 同音。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29834-b44d-70f5-8ebb-7dc1fde7b72e",
+        "verified_revision": 2,
+        "verified_sentence_id": "f70d053c-0b37-5c6c-8f7f-57e02d4db42f",
+        "verified_sense_id": "10c4dfee-4401-58fc-94a0-6502bf3a786b"
       }
     },
     {
@@ -1284,6 +2089,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "床",
+        "english": "a piece of furniture you sleep on",
+        "english_level": "A2",
+        "example": "My bed is soft.",
+        "example_level": "A1",
+        "translation": "我的床很软。",
+        "same_level_distractors": [
+          "door",
+          "window",
+          "clock"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "家具义可数，my bed 与柔软触感匹配。区别 go to bed 的零冠词用法。",
+        "target_entry_id": "01a27a9f-7b0b-71c1-954d-855a76c9f8e3",
+        "revision_before": 4,
+        "publication_before": "01a29810-157b-7585-a767-2fc9431ccf8c",
+        "target_sense_id": "3215d5b4-ee75-5340-bb12-cb14b7a2e473",
+        "action": "发布已更新，按最新目标义增补"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a27a9f-7b0b-71c1-954d-855a76c9f8e3",
+        "verified_revision": 5,
+        "verified_sentence_id": "68cd539d-589f-57dd-b173-99950352924b",
+        "verified_sense_id": "3215d5b4-ee75-5340-bb12-cb14b7a2e473"
       }
     },
     {
@@ -1332,6 +2169,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "门",
+        "english": "the part you open to enter a room",
+        "english_level": "A2",
+        "example": "Open the door.",
+        "example_level": "A1",
+        "translation": "打开门。",
+        "same_level_distractors": [
+          "window",
+          "clock",
+          "bed"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "进出房间的门，open 指开门动作。与窗户都能打开，单选应以词头释义出题。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29834-c421-77ad-8c15-d3890e3ad46c",
+        "verified_revision": 2,
+        "verified_sentence_id": "2a2a032f-4c90-5d15-8a1f-8d40a1d24510",
+        "verified_sense_id": "b2045e98-a85b-5bb0-b015-28caed0a4e7e"
       }
     },
     {
@@ -1380,6 +2249,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "窗户",
+        "english": "an opening with glass that you look through",
+        "english_level": "A2",
+        "example": "Close the window.",
+        "example_level": "A1",
+        "translation": "关上窗户。",
+        "same_level_distractors": [
+          "clock",
+          "bed",
+          "door"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "透过玻璃看外面的窗，close 对应关上。避开软件窗口，末音节有英美双元音差异。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29834-cd0f-7087-9485-b4bfbdc2abcc",
+        "verified_revision": 2,
+        "verified_sentence_id": "421e2836-b9e4-5814-bab4-376f1112c991",
+        "verified_sense_id": "95f90d7e-926b-54a7-83d8-9797abfc3422"
       }
     },
     {
@@ -1428,6 +2329,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "杯子",
+        "english": "a small container you drink from",
+        "english_level": "A2",
+        "example": "This is your cup.",
+        "example_level": "A1",
+        "translation": "这是你的杯子。",
+        "same_level_distractors": [
+          "clock",
+          "bed",
+          "door"
+        ],
+        "level_reason": "用手持水杯直接示范喝水。家居组可与门窗区分，不教量杯和奖杯。",
+        "decision": "指饮用容器，your cup 直接指物。排除比赛奖杯、计量单位和一杯的量。",
+        "target_entry_id": "01a27aa0-7f94-71cd-92fd-e6fa23660e4b",
+        "revision_before": 4,
+        "publication_before": "01a29816-cacb-7526-b480-115ac288c2cf",
+        "target_sense_id": "f02356f9-1dbf-5ff2-a690-d1b2bcdb1516",
+        "action": "发布已更新，按最新目标义增补"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a27aa0-7f94-71cd-92fd-e6fa23660e4b",
+        "verified_revision": 5,
+        "verified_sentence_id": "c385c4b8-3dd1-55bc-af56-77474313d05e",
+        "verified_sense_id": "f02356f9-1dbf-5ff2-a690-d1b2bcdb1516"
       }
     },
     {
@@ -1476,6 +2409,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "时钟",
+        "english": "a thing that shows the time",
+        "english_level": "A2",
+        "example": "Look at the clock.",
+        "example_level": "A1",
+        "translation": "看看时钟。",
+        "same_level_distractors": [
+          "bed",
+          "door",
+          "window"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "用于显示时间的钟，look at 与“看看”吻合。排除手表和计时动词，保留英美短元音差异。",
+        "target_entry_id": "01a29653-5ea2-745b-8c83-a61a725681c5",
+        "revision_before": 2,
+        "publication_before": "01a29653-619c-774f-ab26-412612611d0b",
+        "target_sense_id": "126e8149-b46f-428c-8b90-035dec2ac1c6",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29653-5ea2-745b-8c83-a61a725681c5",
+        "verified_revision": 3,
+        "verified_sentence_id": "a82fae40-e19e-52b4-a265-7b094deb97cf",
+        "verified_sense_id": "126e8149-b46f-428c-8b90-035dec2ac1c6"
       }
     },
     {
@@ -1524,6 +2489,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "妈妈",
+        "english": "a female parent",
+        "english_level": "A2",
+        "example": "This is my mother.",
+        "example_level": "A1",
+        "translation": "这是我妈妈。",
+        "same_level_distractors": [
+          "father",
+          "sister",
+          "brother"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "女性家长义，my mother 在儿童口语译作妈妈。保留浊辅音 /ð/，不用正式称谓作另一答案。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29834-e2d8-72f9-a3df-d1005508f4c8",
+        "verified_revision": 2,
+        "verified_sentence_id": "46a62ec1-4090-5e04-91e9-53db858467c2",
+        "verified_sense_id": "a8a0eaf0-7240-5347-a065-51db6b0b1b65"
       }
     },
     {
@@ -1572,6 +2569,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "爸爸",
+        "english": "a male parent",
+        "english_level": "A2",
+        "example": "My father is here.",
+        "example_level": "A1",
+        "translation": "我爸爸在这儿。",
+        "same_level_distractors": [
+          "sister",
+          "brother",
+          "baby"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "男性家长义，here 表示在场。父亲和爸爸归为同义，不加入重复称呼。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29834-ec18-76cb-8aa2-971f3d8baeb1",
+        "verified_revision": 2,
+        "verified_sentence_id": "c235f211-1a33-5353-8194-46a5f04ccc95",
+        "verified_sense_id": "d81f5c27-1533-57fd-a6bb-2a5dda0780dd"
       }
     },
     {
@@ -1620,6 +2649,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "姐姐或妹妹",
+        "english": "a girl or woman with the same parent as you",
+        "english_level": "A2",
+        "example": "This is my big sister.",
+        "example_level": "A1",
+        "translation": "这是我姐姐。",
+        "same_level_distractors": [
+          "brother",
+          "baby",
+          "mother"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "亲属称谓本身不标长幼，中文并列两种可能。例句增补 big，才足以译为姐姐。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29834-f547-754f-9913-0be05233cee8",
+        "verified_revision": 2,
+        "verified_sentence_id": "f6cc6238-2b21-520d-810c-bb5076feb6d5",
+        "verified_sense_id": "fbe7cec5-da07-55cb-b8b6-c2cb7a5d78bb"
       }
     },
     {
@@ -1668,6 +2729,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "哥哥或弟弟",
+        "english": "a boy or man with the same parent as you",
+        "english_level": "A2",
+        "example": "My little brother is seven.",
+        "example_level": "A1",
+        "translation": "我弟弟七岁。",
+        "same_level_distractors": [
+          "baby",
+          "mother",
+          "father"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "兄弟关系不由 seven 判断长幼。补 little 对应弟弟，首音节与 mother 同韵。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29834-fe3a-743e-b4de-10317bbbe347",
+        "verified_revision": 2,
+        "verified_sentence_id": "01e9edb9-5911-5e26-8591-2a29011e7d54",
+        "verified_sense_id": "d45ee1f3-73b7-578a-acdb-a3963e264969"
       }
     },
     {
@@ -1716,6 +2809,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "宝宝",
+        "english": "a very young child",
+        "english_level": "A2",
+        "example": "The baby is asleep.",
+        "example_level": "A1",
+        "translation": "宝宝睡着了。",
+        "same_level_distractors": [
+          "mother",
+          "father",
+          "sister"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "指婴幼儿，asleep 对应睡着的状态。排除爱称，复数 y 变 ies，人物图示不要兼示姐妹关系。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29835-0716-74fe-af8f-d69ed4b447ff",
+        "verified_revision": 2,
+        "verified_sentence_id": "f4f02c3c-2caf-5ff0-b871-ec029790952e",
+        "verified_sense_id": "309c0758-8a01-5f0b-a6c6-1289d2a83752"
       }
     },
     {
@@ -1764,6 +2889,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "衬衫",
+        "english": "a piece of clothing for your upper body, often with buttons",
+        "english_level": "A2",
+        "example": "My shirt is white.",
+        "example_level": "A1",
+        "translation": "我的衬衫是白色的。",
+        "same_level_distractors": [
+          "dress",
+          "shoe",
+          "sock"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "取上身衬衫，纽扣是常见特征。白色只描述眼前衣物，英美音注意卷舌。",
+        "target_entry_id": "01a2966a-89ae-723c-a32d-8e0b50630fa9",
+        "revision_before": 2,
+        "publication_before": "01a2966a-8c3e-778a-b22c-45ca3daa09c7",
+        "target_sense_id": "7f322886-3793-4de3-815c-fcc7c531afb8",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a2966a-89ae-723c-a32d-8e0b50630fa9",
+        "verified_revision": 3,
+        "verified_sentence_id": "df9cac55-01a0-5fbd-bd60-fda1370d514f",
+        "verified_sense_id": "7f322886-3793-4de3-815c-fcc7c531afb8"
       }
     },
     {
@@ -1812,6 +2969,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "外套",
+        "english": "warm outer clothing for your upper body",
+        "english_level": "A2",
+        "example": "Put on your coat.",
+        "example_level": "A1",
+        "translation": "穿上外套。",
+        "same_level_distractors": [
+          "dress",
+          "shoe",
+          "sock"
+        ],
+        "level_reason": "外套可用穿脱动作示范。衣物组只识别最外层衣服，不要求区分大衣细类。",
+        "decision": "穿在外层的衣物，put on 对应穿上的动作。排除涂层或动物皮毛。",
+        "target_entry_id": "01a29653-a435-7416-915f-76d2ab8914d8",
+        "revision_before": 2,
+        "publication_before": "01a29653-a731-77fa-8e27-79224f2c3761",
+        "target_sense_id": "a24f33d6-431c-4cc8-af08-140247d37a5b",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29653-a435-7416-915f-76d2ab8914d8",
+        "verified_revision": 3,
+        "verified_sentence_id": "c3313f37-b368-58f3-96e7-3a1c4be5d287",
+        "verified_sense_id": "a24f33d6-431c-4cc8-af08-140247d37a5b"
       }
     },
     {
@@ -1860,6 +3049,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "连衣裙",
+        "english": "one piece of clothing with a top and a skirt",
+        "english_level": "A2",
+        "example": "I like that dress.",
+        "example_level": "A1",
+        "translation": "我喜欢那条连衣裙。",
+        "same_level_distractors": [
+          "shoe",
+          "sock",
+          "shirt"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "单件连衣裙，that 与“那条”相合。按可数名词处理，排除穿衣动词和服装总称。",
+        "target_entry_id": "01a27aa0-1389-7060-a26e-c21085989c3a",
+        "revision_before": 13,
+        "publication_before": "01a2890b-03c3-74c7-b519-77e1250f5945",
+        "target_sense_id": "9eb9798b-0ad2-5bcc-b54d-c5a9c11d06c3",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a27aa0-1389-7060-a26e-c21085989c3a",
+        "verified_revision": 14,
+        "verified_sentence_id": "68d769b3-2d7e-5181-8e68-f89313cc793a",
+        "verified_sense_id": "9eb9798b-0ad2-5bcc-b54d-c5a9c11d06c3"
       }
     },
     {
@@ -1908,6 +3129,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "鞋",
+        "english": "a strong covering for your foot when you walk",
+        "english_level": "A2",
+        "example": "Where is my shoe?",
+        "example_level": "A1",
+        "translation": "我的鞋在哪儿？",
+        "same_level_distractors": [
+          "sock",
+          "shirt",
+          "dress"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "单只鞋的寻找场景使用 is。区别穿在内层的袜子，保留 /ʃ/ 和长元音。",
+        "target_entry_id": "01a29653-7203-7193-9c22-73f6e3450eb1",
+        "revision_before": 2,
+        "publication_before": "01a29653-748e-72bb-bd4b-62e1717c2fc5",
+        "target_sense_id": "33a73f1b-cec5-495b-9834-ea500af1a9db",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29653-7203-7193-9c22-73f6e3450eb1",
+        "verified_revision": 3,
+        "verified_sentence_id": "99ce7893-7665-5c52-9113-83c561ee4969",
+        "verified_sense_id": "33a73f1b-cec5-495b-9834-ea500af1a9db"
       }
     },
     {
@@ -1956,6 +3209,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "袜子",
+        "english": "a soft covering you wear under a shoe",
+        "english_level": "A2",
+        "example": "One sock is wet.",
+        "example_level": "A1",
+        "translation": "一只袜子湿了。",
+        "same_level_distractors": [
+          "shirt",
+          "dress",
+          "shoe"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "one 与“一只”匹配。新版已有袜子义，常规复数 socks，避免把一双教成单数。",
+        "target_entry_id": "01a297c3-e7f6-718e-ae55-c6bd81a3bdbb",
+        "revision_before": 2,
+        "publication_before": "01a297c4-a1b2-7312-92e4-34984cb10fa0",
+        "target_sense_id": "966dc4d5-c714-5b07-bc36-462844dd86f1",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a297c3-e7f6-718e-ae55-c6bd81a3bdbb",
+        "verified_revision": 3,
+        "verified_sentence_id": "9c3af3a1-4da1-5053-8b7e-d4c96d6ca176",
+        "verified_sense_id": "966dc4d5-c714-5b07-bc36-462844dd86f1"
       }
     },
     {
@@ -2004,6 +3289,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "小汽车",
+        "english": "a small road vehicle with four wheels",
+        "english_level": "A2",
+        "example": "Our car is red.",
+        "example_level": "A1",
+        "translation": "我们的小汽车是红色的。",
+        "same_level_distractors": [
+          "bus",
+          "train",
+          "boat"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "指日常小汽车，四轮仅作典型描述。排除车厢，our 的所属关系在译文保留。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29835-3521-737c-954c-91870f26b1d7",
+        "verified_revision": 2,
+        "verified_sentence_id": "5b420a10-84b1-5f96-a8ac-9304babe9590",
+        "verified_sense_id": "968dd836-904b-563b-b77b-b3d9dafc1778"
       }
     },
     {
@@ -2052,6 +3369,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "公交车",
+        "english": "a large road vehicle that takes many people to stops",
+        "english_level": "A2",
+        "example": "Here comes the bus.",
+        "example_level": "A1",
+        "translation": "公交车来了。",
+        "same_level_distractors": [
+          "train",
+          "boat",
+          "plane"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "以载客和停站定位公交车，倒装句译为“公交车来了”。优先复数 buses。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29835-3e62-7737-9373-45930ee991b8",
+        "verified_revision": 2,
+        "verified_sentence_id": "e642b9b3-2a42-53cb-91ac-96f81f0fcf76",
+        "verified_sense_id": "12391024-f84b-575c-b110-88c8785d8c1d"
       }
     },
     {
@@ -2100,6 +3449,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "火车",
+        "english": "a vehicle that travels on rails",
+        "english_level": "A2",
+        "example": "The train is long.",
+        "example_level": "A1",
+        "translation": "火车很长。",
+        "same_level_distractors": [
+          "boat",
+          "plane",
+          "car"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "第 20 义才是轨道列车，long 指车身长度。排除训练动词和连续序列义。",
+        "target_entry_id": "01a24679-0918-717c-a52f-62856c4c49cb",
+        "revision_before": 2,
+        "publication_before": "01a2925f-f44e-7669-aa42-9e701262b274",
+        "target_sense_id": "77931ada-ca85-59da-8b2a-846a9d67b499",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a24679-0918-717c-a52f-62856c4c49cb",
+        "verified_revision": 3,
+        "verified_sentence_id": "0667c88a-8d40-516e-a89e-245e76a4062d",
+        "verified_sense_id": "77931ada-ca85-59da-8b2a-846a9d67b499"
       }
     },
     {
@@ -2148,6 +3529,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "小船",
+        "english": "a small vehicle that travels on water",
+        "english_level": "A2",
+        "example": "I see a boat.",
+        "example_level": "A1",
+        "translation": "我看到一条小船。",
+        "same_level_distractors": [
+          "plane",
+          "car",
+          "bus"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "取小型水上交通工具，量词用条。与公交车、飞机、小汽车按水陆空区分。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29835-4d61-7380-bbf1-164bdf405f98",
+        "verified_revision": 2,
+        "verified_sentence_id": "0f836a3f-55d3-5fa1-a756-0e8eda96ab48",
+        "verified_sense_id": "7a4777e0-4191-55d6-83a9-c5efccbb4ebe"
       }
     },
     {
@@ -2196,6 +3609,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "飞机",
+        "english": "a vehicle with wings that flies",
+        "english_level": "A2",
+        "example": "Look at the plane.",
+        "example_level": "A1",
+        "translation": "看那架飞机。",
+        "same_level_distractors": [
+          "car",
+          "bus",
+          "train"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "有机翼的交通工具，量词架。排除平面和刨子，注意与 plain 同音。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29835-5625-75cb-b6f0-70d97b2c0b04",
+        "verified_revision": 2,
+        "verified_sentence_id": "e2a6635b-4b47-5055-810a-9dee47226253",
+        "verified_sense_id": "b08d7e71-4fbb-5b1e-b3b4-7c9801650f2f"
       }
     },
     {
@@ -2244,6 +3689,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "母牛",
+        "english": "an adult female of the cattle we keep for milk or meat",
+        "english_level": "A2",
+        "example": "The cow eats grass.",
+        "example_level": "A1",
+        "translation": "母牛吃草。",
+        "same_level_distractors": [
+          "horse",
+          "sheep",
+          "chicken"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "成年雌牛是来源限制，奶牛只覆盖部分，改为母牛。吃草不限制用途，复数 cows。",
+        "target_entry_id": "01a29657-cdc1-7446-952c-5c5a58edd68e",
+        "revision_before": 2,
+        "publication_before": "01a29657-d1e5-71ef-8770-40d5677bf55f",
+        "target_sense_id": "7651dcaf-911f-47b5-9934-6a02dc20f222",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29657-cdc1-7446-952c-5c5a58edd68e",
+        "verified_revision": 3,
+        "verified_sentence_id": "cedb6d91-14ec-5406-a276-8ec698d823a4",
+        "verified_sense_id": "7651dcaf-911f-47b5-9934-6a02dc20f222"
       }
     },
     {
@@ -2292,6 +3769,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "马",
+        "english": "a large animal that people can ride",
+        "english_level": "A2",
+        "example": "The horse can run.",
+        "example_level": "A1",
+        "translation": "马会跑。",
+        "same_level_distractors": [
+          "sheep",
+          "chicken",
+          "cow"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "取可骑乘动物，can run 自然表达能力。排除体育器械，末尾清 /s/。",
+        "target_entry_id": "01a27a9f-aaa4-7723-b945-523a5a2ae09e",
+        "revision_before": 4,
+        "publication_before": "01a29811-1dd8-7381-b5ae-5808bb538432",
+        "target_sense_id": "1b98c25d-b00d-5bf4-862a-81e6e155805a",
+        "action": "发布已更新，按最新目标义增补"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a27a9f-aaa4-7723-b945-523a5a2ae09e",
+        "verified_revision": 5,
+        "verified_sentence_id": "06d22b31-1a91-508c-aaec-ef2a4d924c18",
+        "verified_sense_id": "1b98c25d-b00d-5bf4-862a-81e6e155805a"
       }
     },
     {
@@ -2340,6 +3849,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "绵羊",
+        "english": "a farm animal with wool",
+        "english_level": "A2",
+        "example": "One sheep is here.",
+        "example_level": "A1",
+        "translation": "这儿有一只绵羊。",
+        "same_level_distractors": [
+          "chicken",
+          "cow",
+          "horse"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "有羊毛的绵羊，one 提示单数，复数同形。长 /iː/ 与 ship 区分。",
+        "target_entry_id": "01a29658-3f45-737c-ac62-3992f9e38ced",
+        "revision_before": 2,
+        "publication_before": "01a29658-40f3-73d1-a128-578f8ae8dce1",
+        "target_sense_id": "5a63faa9-6f74-43ed-8b91-c0179809a885",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29658-3f45-737c-ac62-3992f9e38ced",
+        "verified_revision": 3,
+        "verified_sentence_id": "501ff366-040e-52c0-af0c-db1aaf203e8d",
+        "verified_sense_id": "5a63faa9-6f74-43ed-8b91-c0179809a885"
       }
     },
     {
@@ -2389,7 +3930,39 @@
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
       },
-      "concept_id": "Q787"
+      "concept_id": "Q787",
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "猪",
+        "english": "a farm animal with a flat round nose",
+        "english_level": "A2",
+        "example": "The pig is pink.",
+        "example_level": "A1",
+        "translation": "这头猪是粉色的。",
+        "same_level_distractors": [
+          "chicken",
+          "cow",
+          "horse"
+        ],
+        "level_reason": "农场家猪的鼻吻易辨，词形短。未列不等于超纲，保留家猪目标并纠正概念映射。",
+        "decision": "来源有猪科兼家猪义，农场和量词头锁定家猪。Q780 后缀误指鸡，建议独立映射 Q787。粉色只描述该猪。",
+        "target_entry_id": "01a29657-ae16-74c9-9180-a818a88444e9",
+        "revision_before": 2,
+        "publication_before": "01a29657-b088-7089-a4f5-d6ef442abf36",
+        "target_sense_id": "221481f5-9b3d-44d7-a2d1-7ec0b9d4ead5",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29657-ae16-74c9-9180-a818a88444e9",
+        "verified_revision": 3,
+        "verified_sentence_id": "887666df-39e5-55b3-9a6a-c645e679bcca",
+        "verified_sense_id": "221481f5-9b3d-44d7-a2d1-7ec0b9d4ead5"
+      }
     },
     {
       "row": 50,
@@ -2438,7 +4011,39 @@
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
       },
-      "concept_id": "Q780"
+      "concept_id": "Q780",
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "鸡",
+        "english": "a bird people keep for eggs or meat",
+        "english_level": "A2",
+        "example": "I see a chicken.",
+        "example_level": "A1",
+        "translation": "我看见一只鸡。",
+        "same_level_distractors": [
+          "cow",
+          "horse",
+          "sheep"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "取驯养的活鸡，a 对应一只，排除不可数鸡肉。Q780 与家鸡相符，不能和 pig 合并。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29835-7851-77d9-8e27-6180cd74ae89",
+        "verified_revision": 2,
+        "verified_sentence_id": "a2575dd0-b422-5c23-a819-4c386eb429a5",
+        "verified_sense_id": "5cd0aa3e-87de-5139-b9b7-3050b5951404"
+      }
     },
     {
       "row": 51,
@@ -2486,6 +4091,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "梨",
+        "english": "a sweet fruit that is wider at the bottom",
+        "english_level": "A2",
+        "example": "This pear is sweet.",
+        "example_level": "A1",
+        "translation": "这个梨很甜。",
+        "same_level_distractors": [
+          "grape",
+          "lemon",
+          "apple"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "可食用梨果义，甜味是对这一个梨的描述。新版已有“梨子”，避开同音 pair。",
+        "target_entry_id": "01a297c4-fcdd-72a9-ac51-ae6d8f299b3f",
+        "revision_before": 2,
+        "publication_before": "01a297c6-14dd-723b-9e0e-070928c70f73",
+        "target_sense_id": "13620c06-bdba-5992-af6e-6fcf73042e30",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a297c4-fcdd-72a9-ac51-ae6d8f299b3f",
+        "verified_revision": 3,
+        "verified_sentence_id": "06ebd67c-365d-5e19-b16e-c035822af1d0",
+        "verified_sense_id": "13620c06-bdba-5992-af6e-6fcf73042e30"
       }
     },
     {
@@ -2534,6 +4171,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "葡萄",
+        "english": "a small juicy fruit that grows in bunches",
+        "english_level": "A2",
+        "example": "Try a grape.",
+        "example_level": "A1",
+        "translation": "尝一颗葡萄。",
+        "same_level_distractors": [
+          "lemon",
+          "apple",
+          "pear"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "成串生长但可逐颗计数，a grape 与“一颗”对应。不要将整串或葡萄酒作为答案。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29835-88d1-71e0-bae2-468635260a4d",
+        "verified_revision": 2,
+        "verified_sentence_id": "ba01be34-71bb-5237-a49b-d94e2127b81f",
+        "verified_sense_id": "be4d16e8-1cae-5b1c-8abb-c23a89e778ec"
       }
     },
     {
@@ -2582,6 +4251,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "柠檬",
+        "english": "a yellow fruit with sour juice",
+        "english_level": "A2",
+        "example": "The lemon is sour.",
+        "example_level": "A1",
+        "translation": "柠檬很酸。",
+        "same_level_distractors": [
+          "apple",
+          "pear",
+          "grape"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "黄色柑橘果实，sour 指酸味。排除次品的比喻义，后音节弱读。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29835-91b4-7793-bad7-0a1cba92aa34",
+        "verified_revision": 2,
+        "verified_sentence_id": "4d35170d-ca69-57c8-8a37-9c6fcf0305f6",
+        "verified_sense_id": "d8198fcb-2718-526c-85c5-27a89dc790b2"
       }
     },
     {
@@ -2630,6 +4331,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "草莓",
+        "english": "a soft red fruit with small seeds on the outside",
+        "english_level": "A2",
+        "example": "A big strawberry!",
+        "example_level": "A1",
+        "translation": "一颗大草莓！",
+        "same_level_distractors": [
+          "pear",
+          "grape",
+          "lemon"
+        ],
+        "level_reason": "可直接展示一颗带绿色蒂的红草莓。水果组只认整词，拼写和植物学解释后移。",
+        "decision": "直接教草莓果实，新版植物学长释不宜照搬。a big 对应一颗大的，复数变 ies。",
+        "target_entry_id": "01a297c4-19ad-73d2-af36-44ffea94f89d",
+        "revision_before": 3,
+        "publication_before": "01a2981a-d6e0-7486-ab14-707749e4dee6",
+        "target_sense_id": "6946fb72-1846-5341-9e70-360b379b810a",
+        "action": "发布已更新，按最新目标义增补"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a297c4-19ad-73d2-af36-44ffea94f89d",
+        "verified_revision": 4,
+        "verified_sentence_id": "edc1a0c1-acde-5028-9198-68640bf37ab5",
+        "verified_sense_id": "6946fb72-1846-5341-9e70-360b379b810a"
       }
     },
     {
@@ -2678,6 +4411,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "桃子",
+        "english": "a juicy fruit with soft skin and one hard stone",
+        "english_level": "A2",
+        "example": "I want a peach.",
+        "example_level": "A1",
+        "translation": "我想要一个桃子。",
+        "same_level_distractors": [
+          "pear",
+          "grape",
+          "lemon"
+        ],
+        "level_reason": "取有核的桃果，用切开果实的图辨认。与梨、葡萄、柠檬区别明显，桃树和颜色另教。",
+        "decision": "第 2 义是有核桃果，例句要一个桃子，排除桃树与桃色。复数加 es。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29835-a0b9-71fe-9a03-e5145bc7a172",
+        "verified_revision": 2,
+        "verified_sentence_id": "df067320-68e5-5d42-8470-3266dc0dfb5b",
+        "verified_sense_id": "39cfdd4e-cc71-5170-9467-e487648251a0"
       }
     },
     {
@@ -2726,6 +4491,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "盘子",
+        "english": "A flat dish used for serving or eating food.",
+        "english_level": "A2",
+        "example": "Here is your plate.",
+        "example_level": "A1",
+        "translation": "这是你的盘子。",
+        "same_level_distractors": [
+          "table",
+          "cake",
+          "bread"
+        ],
+        "level_reason": "餐桌上可用浅盘盛食物示范。与碗分开呈现，先教实物，再教一盘的量。",
+        "decision": "近乎平坦的盛食器具，your plate 对应盘子。排除金属板、车牌和一盘食物。 保留库内同级英文释义及原引用。",
+        "target_entry_id": "01a2964e-535b-761f-aacd-dcfa7ab1d8ed",
+        "revision_before": 2,
+        "publication_before": "01a2964e-55d3-73bc-b079-3f62db44e143",
+        "target_sense_id": "418abe0c-354d-4798-a782-021446dc20a4",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a2964e-535b-761f-aacd-dcfa7ab1d8ed",
+        "verified_revision": 3,
+        "verified_sentence_id": "8e5dd398-6ab5-54b7-8a9b-161abce1949b",
+        "verified_sense_id": "418abe0c-354d-4798-a782-021446dc20a4"
       }
     },
     {
@@ -2774,6 +4571,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "碗",
+        "english": "a deep round dish for food",
+        "english_level": "A2",
+        "example": "This is my bowl.",
+        "example_level": "A1",
+        "translation": "这是我的碗。",
+        "same_level_distractors": [
+          "table",
+          "milk",
+          "bread"
+        ],
+        "level_reason": "以深碗指物区分浅盘。只认容器，避免先教 a bowl of 的量词结构。",
+        "decision": "第 1 义首层是容器，末层是一碗的量。把点餐例句改成指认我的碗，草稿须单独核对。",
+        "target_entry_id": "01a21fd3-443f-75f8-b0d3-c7302d79920c",
+        "revision_before": 5,
+        "publication_before": null,
+        "target_sense_id": "198a504f-39d3-4359-bddf-5721f9a3eca9",
+        "action": "补充现有名词草稿，保留其余词性"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a21fd3-443f-75f8-b0d3-c7302d79920c",
+        "verified_revision": 6,
+        "verified_sentence_id": "7db03f6e-4b1d-5206-9534-1fae318a7961",
+        "verified_sense_id": "198a504f-39d3-4359-bddf-5721f9a3eca9"
       }
     },
     {
@@ -2822,6 +4651,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "勺子",
+        "english": "a tool with a small bowl and a handle, used for eating soup",
+        "english_level": "A2",
+        "example": "Use the spoon.",
+        "example_level": "A1",
+        "translation": "用勺子。",
+        "same_level_distractors": [
+          "table",
+          "bread",
+          "egg"
+        ],
+        "level_reason": "勺柄和凹面可配合舀汤动作。餐具组先识物，后学连缀辅音和拼写。",
+        "decision": "原来的圆头也可形容钝器，补出凹部和柄。use 指用勺，排除一勺的量。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29835-b6d5-7618-87ae-aa1205df2fef",
+        "verified_revision": 2,
+        "verified_sentence_id": "8c058803-5021-5a11-abc4-516b28af72e0",
+        "verified_sense_id": "24f92d99-99e7-5d9f-bb29-ea8571c6b311"
       }
     },
     {
@@ -2870,6 +4731,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "叉子",
+        "english": "a tool with points for picking up food",
+        "english_level": "A2",
+        "example": "I need a fork.",
+        "example_level": "A1",
+        "translation": "我需要一把叉子。",
+        "same_level_distractors": [
+          "table",
+          "egg",
+          "cake"
+        ],
+        "level_reason": "取有齿的餐叉，用叉取食物的图辨认。仅教餐具，不把道路分叉义引入本组。",
+        "decision": "尖齿取食的餐叉，通用译名叉子即可。舍去地域别称与岔路义，a 对应一把。",
+        "target_entry_id": "01a297c3-cc80-7757-aa00-5b7a45f8cf22",
+        "revision_before": 2,
+        "publication_before": "01a297c4-9020-7731-9dbf-6a57a689e9f7",
+        "target_sense_id": "f9267eaf-3b4f-5da4-8fcd-031827b0d253",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a297c3-cc80-7757-aa00-5b7a45f8cf22",
+        "verified_revision": 3,
+        "verified_sentence_id": "cbcb0370-8066-5a4b-b1b0-dfa43a5f10af",
+        "verified_sense_id": "f9267eaf-3b4f-5da4-8fcd-031827b0d253"
       }
     },
     {
@@ -2918,6 +4811,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "刀",
+        "english": "a tool with a sharp edge for cutting",
+        "english_level": "A2",
+        "example": "This knife is sharp.",
+        "example_level": "A1",
+        "translation": "这把刀很锋利。",
+        "same_level_distractors": [
+          "table",
+          "bread",
+          "apple"
+        ],
+        "level_reason": "只用图片指认餐刀，与叉勺轮廓可辨。静音字母和不规则复数后移，避免实物操作。",
+        "decision": "利刃切割工具，sharp 仅描述物品。首字母 k 不发音，复数 knives 需换尾辅音。",
+        "target_entry_id": "01a2966b-3576-7295-becf-14aa5d272973",
+        "revision_before": 2,
+        "publication_before": "01a2966b-3711-711a-bd17-9f878c3a8067",
+        "target_sense_id": "b92ce1e2-5d0f-4456-ac6e-8a2db7981947",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a2966b-3576-7295-becf-14aa5d272973",
+        "verified_revision": 3,
+        "verified_sentence_id": "8fe39c5a-84cc-5988-857d-4e7fd639d518",
+        "verified_sense_id": "b92ce1e2-5d0f-4456-ac6e-8a2db7981947"
       }
     },
     {
@@ -2966,6 +4891,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "脸",
+        "english": "the front of your head",
+        "english_level": "A2",
+        "example": "Wash your face.",
+        "example_level": "A1",
+        "translation": "洗洗脸。",
+        "same_level_distractors": [
+          "mouth",
+          "hair",
+          "hand"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "头部正面，wash your face 译成洗脸。避免用整个 head 作为选项，排除表面义。",
+        "target_entry_id": "01a24678-fe96-729a-8ae9-c1ac1781d6f6",
+        "revision_before": 4,
+        "publication_before": "01a27df6-f82d-73a5-9c9f-a66aaa3f2941",
+        "target_sense_id": "2d96a17b-c34e-55f1-a844-727ca572d038",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a24678-fe96-729a-8ae9-c1ac1781d6f6",
+        "verified_revision": 5,
+        "verified_sentence_id": "f5954a52-4f10-501c-90dd-ac692afa89b1",
+        "verified_sense_id": "2d96a17b-c34e-55f1-a844-727ca572d038"
       }
     },
     {
@@ -3014,6 +4971,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "嘴",
+        "english": "the part of your face you eat and speak with",
+        "english_level": "A2",
+        "example": "Touch your mouth.",
+        "example_level": "A1",
+        "translation": "摸摸你的嘴巴。",
+        "same_level_distractors": [
+          "face",
+          "hair",
+          "hand"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "已有同文 B1 例句，保留原文及关联，另用指认动作句。",
+        "target_entry_id": "01a27a9f-6112-71a0-bc19-0cc29ece704c",
+        "revision_before": 4,
+        "publication_before": "01a2980f-72f3-7250-b3ac-a702f8d011ce",
+        "target_sense_id": "aae6caab-54cd-571b-8931-136ca3e63a77",
+        "action": "发布已更新，按最新目标义增补"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a27a9f-6112-71a0-bc19-0cc29ece704c",
+        "verified_revision": 5,
+        "verified_sentence_id": "a7b63d3b-e8a4-5606-bb14-e3604ff04364",
+        "verified_sense_id": "aae6caab-54cd-571b-8931-136ca3e63a77"
       }
     },
     {
@@ -3062,6 +5051,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "牙齿",
+        "english": "a hard white part in your mouth used for biting",
+        "english_level": "A2",
+        "example": "My tooth hurts.",
+        "example_level": "A1",
+        "translation": "我牙疼。",
+        "same_level_distractors": [
+          "hair",
+          "head",
+          "face"
+        ],
+        "level_reason": "指一颗牙，配合张嘴示范。面部组先教单数，不要求同时掌握 teeth。",
+        "decision": "单颗牙配 hurts，中文习惯说牙疼。复数 teeth 改变元音，排除齿轮和梳齿。",
+        "target_entry_id": "01a29653-9312-74d9-84a9-4c1cc3eacb10",
+        "revision_before": 2,
+        "publication_before": "01a29653-96ca-721b-a0bf-9b72087ad4f9",
+        "target_sense_id": "cd3ef4ae-bd57-4fc3-993e-cec17a274f53",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29653-9312-74d9-84a9-4c1cc3eacb10",
+        "verified_revision": 3,
+        "verified_sentence_id": "31274623-f2e4-51cc-9dbc-0fcca4d3cadb",
+        "verified_sense_id": "cd3ef4ae-bd57-4fc3-993e-cec17a274f53"
       }
     },
     {
@@ -3110,6 +5131,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "头发",
+        "english": "the thin strands that grow on your head",
+        "english_level": "A2",
+        "example": "My hair is long.",
+        "example_level": "A1",
+        "translation": "我的头发很长。",
+        "same_level_distractors": [
+          "face",
+          "mouth",
+          "hand"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "第 3 义限定头发整体，is 与不可数用法一致。单根可数用法另教，避免等同于头部。",
+        "target_entry_id": "01a27a9f-3e6c-728a-a1be-b813ab7cddc1",
+        "revision_before": 4,
+        "publication_before": "01a2980e-a671-7176-8c67-1f3d489dc1c2",
+        "target_sense_id": "9b42a0a1-4b22-574c-8099-e1254b0660b2",
+        "action": "发布已更新，按最新目标义增补"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a27a9f-3e6c-728a-a1be-b813ab7cddc1",
+        "verified_revision": 5,
+        "verified_sentence_id": "763a6e71-94ca-54da-9856-086f85c9d267",
+        "verified_sense_id": "9b42a0a1-4b22-574c-8099-e1254b0660b2"
       }
     },
     {
@@ -3158,6 +5211,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "头",
+        "english": "the part of your body above your neck",
+        "english_level": "A2",
+        "example": "Touch your head.",
+        "example_level": "A1",
+        "translation": "摸摸你的头。",
+        "same_level_distractors": [
+          "mouth",
+          "hair",
+          "hand"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "颈部以上的整体，touch 指身体部位。排除领导和顶端，不用 face 与整体竞争。",
+        "target_entry_id": "01a24679-006b-76d5-88c1-7267d81d09db",
+        "revision_before": 4,
+        "publication_before": "01a27df6-c92b-7740-9cfa-cb60d5bbbec3",
+        "target_sense_id": "8af11f61-96fa-582f-8806-9998db434b2d",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a24679-006b-76d5-88c1-7267d81d09db",
+        "verified_revision": 5,
+        "verified_sentence_id": "96599bb3-9d09-5f00-abe0-5a342045db90",
+        "verified_sense_id": "8af11f61-96fa-582f-8806-9998db434b2d"
       }
     },
     {
@@ -3206,6 +5291,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "学校",
+        "english": "a place where children go to learn",
+        "english_level": "A2",
+        "example": "This is my school.",
+        "example_level": "A1",
+        "translation": "这是我的学校。",
+        "same_level_distractors": [
+          "teacher",
+          "pencil",
+          "ruler"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "教学机构，改为指认学校，避免只演示上学的固定搭配。保留 /skuːl/，库存 sguːl 需听辨。",
+        "target_entry_id": "01a20538-79f2-7577-b8fd-c38bd1d14e6d",
+        "revision_before": 16,
+        "publication_before": "01a28332-b0b6-75e4-a86f-7ef1285c2826",
+        "target_sense_id": "6ce63110-d2a0-44c7-9ea7-6053923c074b",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a20538-79f2-7577-b8fd-c38bd1d14e6d",
+        "verified_revision": 17,
+        "verified_sentence_id": "ff7516f4-cb6d-511a-ae6e-246edae94c0a",
+        "verified_sense_id": "6ce63110-d2a0-44c7-9ea7-6053923c074b"
       }
     },
     {
@@ -3254,6 +5371,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "老师",
+        "english": "a person who helps students learn",
+        "english_level": "A2",
+        "example": "This is my teacher.",
+        "example_level": "A1",
+        "translation": "这是我的老师。",
+        "same_level_distractors": [
+          "pencil",
+          "ruler",
+          "school"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "用 my teacher 自然介绍老师，替换生硬的通用称呼。教人者与教学场所分开。",
+        "target_entry_id": "01a28322-b5f1-7787-9904-2b7993e7bb80",
+        "revision_before": 2,
+        "publication_before": "01a28e81-646a-7300-8b97-28a88d424894",
+        "target_sense_id": "7f7a372e-0721-5078-aefd-52210023470e",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a28322-b5f1-7787-9904-2b7993e7bb80",
+        "verified_revision": 3,
+        "verified_sentence_id": "e0e7e293-6723-5011-87d2-f04895222024",
+        "verified_sense_id": "7f7a372e-0721-5078-aefd-52210023470e"
       }
     },
     {
@@ -3302,6 +5451,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "A1",
+        "zh_level": "A1",
+        "zh": "学生",
+        "english": "someone who studies at a school or college",
+        "english_level": "A1",
+        "example": "I am a student.",
+        "example_level": "A1",
+        "translation": "我是一名学生。",
+        "same_level_distractors": [
+          "wind",
+          "lake",
+          "river"
+        ],
+        "level_reason": "学生身份取决于在校学习关系，不能凭外貌或教室唯一判断。本组容易与 teacher 的动作混淆，留在身份介绍句中教。",
+        "decision": "复用已有在校生 A1 英文定义和中文“学生”，保留语法绑定。单独补本人身份例句。",
+        "target_entry_id": "01a28322-ecca-700e-b927-9bbd842b15a6",
+        "revision_before": 2,
+        "publication_before": "01a28322-ef76-71da-991e-a940acc5f3b3",
+        "target_sense_id": "67113c48-29e6-5238-8972-a857123fc160",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变。复用已有同级释义并增补例句",
+        "verified_entry_id": "01a28322-ecca-700e-b927-9bbd842b15a6",
+        "verified_revision": 3,
+        "verified_sentence_id": "e55f6ae3-f799-58b3-a0eb-a7cdfe9166f0",
+        "verified_sense_id": "67113c48-29e6-5238-8972-a857123fc160"
       }
     },
     {
@@ -3350,6 +5531,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "铅笔",
+        "english": "a tool with a grey or coloured point for writing or drawing",
+        "english_level": "A2",
+        "example": "I have a pencil.",
+        "example_level": "A1",
+        "translation": "我有一支铅笔。",
+        "same_level_distractors": [
+          "ruler",
+          "school",
+          "teacher"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "可擦去的是笔迹，原定义误指擦掉工具。新定义以笔尖和用途识别，须与石墨笔草稿协调。",
+        "target_entry_id": "01a272df-1c97-718d-8a28-e8788694ea4f",
+        "revision_before": 10,
+        "publication_before": null,
+        "target_sense_id": "cf895193-4b78-4dce-88a0-b7e2e0b7cca8",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a272df-1c97-718d-8a28-e8788694ea4f",
+        "verified_revision": 11,
+        "verified_sentence_id": "2314b587-61d4-5c93-b018-1568e2dea96f",
+        "verified_sense_id": "cf895193-4b78-4dce-88a0-b7e2e0b7cca8"
       }
     },
     {
@@ -3398,6 +5611,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "尺子",
+        "english": "a straight tool for measuring length",
+        "english_level": "A2",
+        "example": "This ruler is short.",
+        "example_level": "A1",
+        "translation": "这把尺子很短。",
+        "same_level_distractors": [
+          "school",
+          "teacher",
+          "pencil"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "量长度的尺子，short 指实物长度，排除统治者。新版草稿已提到测量和画线，勿重建。",
+        "target_entry_id": "01a272df-1c8a-76d9-a13a-a67beeccca1a",
+        "revision_before": 10,
+        "publication_before": null,
+        "target_sense_id": "6fb6e0a2-76d0-4067-ad9b-53ac636621b1",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a272df-1c8a-76d9-a13a-a67beeccca1a",
+        "verified_revision": 11,
+        "verified_sentence_id": "bc2ff03e-a18a-56f4-837c-df1dc120691f",
+        "verified_sense_id": "6fb6e0a2-76d0-4067-ad9b-53ac636621b1"
       }
     },
     {
@@ -3446,6 +5691,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "雨",
+        "english": "drops of water falling from clouds",
+        "english_level": "A2",
+        "example": "I hear the rain.",
+        "example_level": "A1",
+        "translation": "我听见雨声了。",
+        "same_level_distractors": [
+          "sun",
+          "tree",
+          "flower"
+        ],
+        "level_reason": "可用下雨的图和雨滴演示。天气组先区分降水与云，不教动词或次数。",
+        "decision": "听见的是下雨的声音，中文补“声”自然。降水作不可数名词，排除动词。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29836-15d3-77a2-874c-9d971ac485e7",
+        "verified_revision": 2,
+        "verified_sentence_id": "2a326bd3-4c2d-5f11-b9fc-60abbfec0434",
+        "verified_sense_id": "da30d9cc-d123-5c7e-a8be-cd10d9d776f7"
       }
     },
     {
@@ -3494,6 +5771,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "雪",
+        "english": "small white pieces of ice that fall from clouds",
+        "english_level": "A2",
+        "example": "Look at the snow!",
+        "example_level": "A1",
+        "translation": "看，雪！",
+        "same_level_distractors": [
+          "sun",
+          "tree",
+          "flower"
+        ],
+        "level_reason": "白色雪花飘落可与雨滴对照。只取雪的整体义，不要求数雪花。",
+        "decision": "降下的冰晶泛指雪，the 指眼前的雪。不能按单片雪花计数，保留英美不同双元音。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29836-1ff4-7498-a95f-4e9957eb17e9",
+        "verified_revision": 2,
+        "verified_sentence_id": "1ab8ccd0-4503-5f5d-b0aa-3cf964b7a0ef",
+        "verified_sense_id": "38437df9-9b71-58db-bb2b-515245787b76"
       }
     },
     {
@@ -3542,6 +5851,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "A1",
+        "zh_level": "A1",
+        "zh": "风",
+        "english": "air that moves outside",
+        "english_level": "A2",
+        "example": "The wind is strong.",
+        "example_level": "A1",
+        "translation": "风很大。",
+        "same_level_distractors": [
+          "student",
+          "lake",
+          "river"
+        ],
+        "level_reason": "需借树枝摆动等间接线索理解空气流动，还须区分同形动词。天气组先教可见现象，再用短句引入风。",
+        "decision": "户外空气流动义，strong 自然译为风大。只接受 /wɪnd/，严防卷绕义 /waɪnd/ 混音。",
+        "target_entry_id": "01a27aab-c306-71c4-a82a-466f71b01522",
+        "revision_before": 3,
+        "publication_before": "01a2981d-d193-7031-8341-5af9884cf32d",
+        "target_sense_id": "5e5e3b77-7940-519d-95bf-2f25fbae8fc8",
+        "action": "发布已更新，按最新目标义增补"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变。词义入口改为 A1，原有高阶释义全部保留",
+        "verified_entry_id": "01a27aab-c306-71c4-a82a-466f71b01522",
+        "verified_revision": 4,
+        "verified_sentence_id": "dfb434f9-cf98-527e-a171-ade842808bb9",
+        "verified_sense_id": "5e5e3b77-7940-519d-95bf-2f25fbae8fc8"
       }
     },
     {
@@ -3590,6 +5931,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "云",
+        "english": "a white or grey shape in the sky made of tiny water drops",
+        "english_level": "B1",
+        "example": "I see a cloud.",
+        "example_level": "A1",
+        "translation": "我看见一朵云。",
+        "same_level_distractors": [
+          "sun",
+          "tree",
+          "flower"
+        ],
+        "level_reason": "用蓝天中一朵云直接定位。排除云计算义，示范单朵即可。",
+        "decision": "水滴聚成可见的一朵云，a 对应一朵。排除云存储等引申义，注意 /aʊ/。",
+        "target_entry_id": "01a2966a-e736-703b-9e00-9c05e866b128",
+        "revision_before": 2,
+        "publication_before": "01a2966a-e944-739d-bfcf-eccd40527237",
+        "target_sense_id": "41521f2c-2880-4ca5-902e-42d74e361600",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a2966a-e736-703b-9e00-9c05e866b128",
+        "verified_revision": 3,
+        "verified_sentence_id": "744663eb-13c5-555b-adbf-af51c30582a0",
+        "verified_sense_id": "41521f2c-2880-4ca5-902e-42d74e361600"
       }
     },
     {
@@ -3638,6 +6011,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "彩虹",
+        "english": "a curve of colours in the sky after rain",
+        "english_level": "A2",
+        "example": "A rainbow!",
+        "example_level": "A1",
+        "translation": "一道彩虹！",
+        "same_level_distractors": [
+          "sun",
+          "tree",
+          "flower"
+        ],
+        "level_reason": "多色弧形可直接辨认。天气组以整词配图，折射原理和复合词拆分后移。",
+        "decision": "弧形多色光带对应一道彩虹。保留日常称呼，排除同义的虹与虹霓作为干扰。",
+        "target_entry_id": "01a297c4-24d3-76ec-b9a1-2824eeea3b92",
+        "revision_before": 2,
+        "publication_before": "01a297c4-ca2c-71a4-abb4-2deb0d91c33a",
+        "target_sense_id": "39fb6b81-806a-5958-930a-d57763572d27",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a297c4-24d3-76ec-b9a1-2824eeea3b92",
+        "verified_revision": 3,
+        "verified_sentence_id": "70a8b76b-064c-517c-90b9-9b2756a0b941",
+        "verified_sense_id": "39fb6b81-806a-5958-930a-d57763572d27"
       }
     },
     {
@@ -3686,6 +6091,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "球",
+        "english": "a round object for games",
+        "english_level": "A2",
+        "example": "Catch the ball.",
+        "example_level": "A1",
+        "translation": "接住球。",
+        "same_level_distractors": [
+          "doll",
+          "kite",
+          "robot"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "第 12 义与接球动作一致，替换几何球体。排除舞会和上位词玩具。美音 /ɔ/ 与 /ɑ/ 有变体，须配合实音。",
+        "target_entry_id": "01a27aa0-18f5-7262-baa0-0eb2291caebd",
+        "revision_before": 4,
+        "publication_before": "01a29814-6839-7725-b331-48aece6b4a96",
+        "target_sense_id": "cbb6665e-742c-5d62-90fe-c77fdbd8f2e1",
+        "action": "发布已更新，按最新目标义增补"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a27aa0-18f5-7262-baa0-0eb2291caebd",
+        "verified_revision": 5,
+        "verified_sentence_id": "6226001e-cc19-5525-822f-8a2bde19d4d1",
+        "verified_sense_id": "cbb6665e-742c-5d62-90fe-c77fdbd8f2e1"
       }
     },
     {
@@ -3734,6 +6171,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "玩具娃娃",
+        "english": "a toy that looks like a person",
+        "english_level": "A2",
+        "example": "My doll is small.",
+        "example_level": "A1",
+        "translation": "我的玩具娃娃很小。",
+        "same_level_distractors": [
+          "kite",
+          "robot",
+          "ball"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "来源特指人形玩具，原玩偶过宽，收窄为玩具娃娃并同步例句翻译。排除真人婴儿。",
+        "target_entry_id": "01a297c3-cc6a-77e6-ba15-ab33fb55da95",
+        "revision_before": 2,
+        "publication_before": "01a297c4-8e32-70b8-940d-b9e895863455",
+        "target_sense_id": "c5d65709-4fe2-5f4a-80e0-8438f1268c3b",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a297c3-cc6a-77e6-ba15-ab33fb55da95",
+        "verified_revision": 3,
+        "verified_sentence_id": "02395bb8-9c90-57d4-9516-1cc4d4e67a31",
+        "verified_sense_id": "c5d65709-4fe2-5f4a-80e0-8438f1268c3b"
       }
     },
     {
@@ -3782,6 +6251,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "风筝",
+        "english": "a light toy that flies in the wind on a long string",
+        "english_level": "B1",
+        "example": "My kite is high.",
+        "example_level": "A1",
+        "translation": "我的风筝飞得很高。",
+        "same_level_distractors": [
+          "robot",
+          "ball",
+          "doll"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "第 6 义以长线和风定位风筝，high 在译文补“飞得”。排除猛禽和几何图形。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29836-42da-739d-849f-f36b2fad23fd",
+        "verified_revision": 2,
+        "verified_sentence_id": "efbabc83-13e0-55d7-b383-def8c3831880",
+        "verified_sense_id": "f376cf0d-29f6-5428-8668-772dee42648e"
       }
     },
     {
@@ -3830,6 +6331,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "机器人",
+        "english": "a machine that can do tasks by itself",
+        "english_level": "A2",
+        "example": "The robot can walk.",
+        "example_level": "A1",
+        "translation": "机器人会走路。",
+        "same_level_distractors": [
+          "ball",
+          "doll",
+          "kite"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "会走路的机器符合具身机器人义，can 指能力。后半词采用英 /ɒ/ 美 /ɑ/，排除软件脚本。",
+        "target_entry_id": "01a29659-6b7b-779a-a9cd-cd6a1c90b13e",
+        "revision_before": 2,
+        "publication_before": "01a29659-6d82-7586-bd30-9836881eb78b",
+        "target_sense_id": "5be13f57-9de0-4c98-9b61-5397e0cbb7cf",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29659-6b7b-779a-a9cd-cd6a1c90b13e",
+        "verified_revision": 3,
+        "verified_sentence_id": "910de0bd-ac21-5e40-8d50-6e50e20e0e9f",
+        "verified_sense_id": "5be13f57-9de0-4c98-9b61-5397e0cbb7cf"
       }
     },
     {
@@ -3878,6 +6411,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "玩具",
+        "english": "something children play with",
+        "english_level": "A2",
+        "example": "This is my toy.",
+        "example_level": "A1",
+        "translation": "这是我的玩具。",
+        "same_level_distractors": [
+          "book",
+          "shirt",
+          "clock"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "玩耍用物的上位词。移开球、娃娃和风筝等子类，this 指面前一件玩具。",
+        "target_entry_id": "01a29653-807a-7520-8408-bca07866e46f",
+        "revision_before": 2,
+        "publication_before": "01a29653-8502-7528-bd7c-1b02a7c41e55",
+        "target_sense_id": "4f002801-41ec-487b-98cd-80d8232273dd",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29653-807a-7520-8408-bca07866e46f",
+        "verified_revision": 3,
+        "verified_sentence_id": "bf8e786a-c043-51b2-94de-d8476c27703a",
+        "verified_sense_id": "4f002801-41ec-487b-98cd-80d8232273dd"
       }
     },
     {
@@ -3926,6 +6491,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "桌子",
+        "english": "a piece of furniture with a flat top",
+        "english_level": "A2",
+        "example": "The cup is on the table.",
+        "example_level": "A1",
+        "translation": "杯子在桌上。",
+        "same_level_distractors": [
+          "lamp",
+          "sofa",
+          "box"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "取家具，on 表示杯子在桌面上。排除表格，不把同属桌类的书桌作选项。 保留库内同级英文释义及原引用。",
+        "target_entry_id": "01a24679-06a9-764a-977a-c922d6124cfb",
+        "revision_before": 2,
+        "publication_before": "01a28e82-2f03-7644-a93c-271b714a5ea2",
+        "target_sense_id": "f95a445f-47c4-524a-846d-351235b586ed",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a24679-06a9-764a-977a-c922d6124cfb",
+        "verified_revision": 3,
+        "verified_sentence_id": "9834700c-8a9a-5ff8-80f3-23f7e1ba7ea5",
+        "verified_sense_id": "f95a445f-47c4-524a-846d-351235b586ed"
       }
     },
     {
@@ -3974,6 +6571,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "灯",
+        "english": "a thing that gives light in a room",
+        "english_level": "A2",
+        "example": "Turn on the lamp.",
+        "example_level": "A1",
+        "translation": "打开灯。",
+        "same_level_distractors": [
+          "sofa",
+          "box",
+          "table"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "室内照明器具，turn on 指开灯。排除加热灯等专用设备，旧新草稿均需协调。",
+        "target_entry_id": "01a1f4b2-eb9d-7310-ac25-0a629ef31d1d",
+        "revision_before": 3,
+        "publication_before": null,
+        "target_sense_id": "92a1bf85-1bed-4c4f-8749-3a4802f8f016",
+        "action": "补充现有名词草稿，保留其余词性"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a1f4b2-eb9d-7310-ac25-0a629ef31d1d",
+        "verified_revision": 4,
+        "verified_sentence_id": "13980311-0384-5c68-ac5f-78b2f7465d62",
+        "verified_sense_id": "92a1bf85-1bed-4c4f-8749-3a4802f8f016"
       }
     },
     {
@@ -4022,6 +6651,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "沙发",
+        "english": "a long soft seat for several people",
+        "english_level": "A2",
+        "example": "Sit on the sofa.",
+        "example_level": "A1",
+        "translation": "坐在沙发上。",
+        "same_level_distractors": [
+          "box",
+          "table",
+          "lamp"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "第 2 义是多人软座，sit on 对应坐在沙发上。不要用同义 couch 干扰。",
+        "target_entry_id": "01a29662-9f4d-7717-8960-9d2dc9824688",
+        "revision_before": 2,
+        "publication_before": "01a29662-a28e-7774-b5c0-cdc2d3bfcd19",
+        "target_sense_id": "36edb61d-bb0e-4a43-9928-03857acb1070",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29662-9f4d-7717-8960-9d2dc9824688",
+        "verified_revision": 3,
+        "verified_sentence_id": "fc06c963-8e7f-5c86-b4d6-455fb11dedc6",
+        "verified_sense_id": "36edb61d-bb0e-4a43-9928-03857acb1070"
       }
     },
     {
@@ -4070,6 +6731,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "盒子",
+        "english": "a container with flat sides",
+        "english_level": "A2",
+        "example": "Open the box.",
+        "example_level": "A1",
+        "translation": "打开盒子。",
+        "same_level_distractors": [
+          "table",
+          "lamp",
+          "sofa"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "有平面的容器，open 指开盒。拟用小型盒子场景，排除拳击，复数 boxes。",
+        "target_entry_id": "01a29653-59c2-72fc-b9b8-461146876f6b",
+        "revision_before": 2,
+        "publication_before": "01a29653-5d05-71b4-9d23-c975e77bed04",
+        "target_sense_id": "fc906746-6f5a-4ae4-8058-f4d14c7c1a4f",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29653-59c2-72fc-b9b8-461146876f6b",
+        "verified_revision": 3,
+        "verified_sentence_id": "faf06d36-ef14-59e1-9a15-730b06c3f0b2",
+        "verified_sense_id": "fc906746-6f5a-4ae4-8058-f4d14c7c1a4f"
       }
     },
     {
@@ -4118,6 +6811,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "钥匙",
+        "english": "a small object used to open a lock",
+        "english_level": "A2",
+        "example": "Here is the key.",
+        "example_level": "A1",
+        "translation": "钥匙在这儿。",
+        "same_level_distractors": [
+          "table",
+          "lamp",
+          "sofa"
+        ],
+        "level_reason": "只取开锁钥匙，锁孔配对可演示。房间组不引入答案、关键或键盘义。",
+        "decision": "能开锁的小物件，here 指位置。排除键盘按键、答案和关键，保留长 /iː/。",
+        "target_entry_id": "01a27a9f-43dd-748f-8d7f-e4d868c09526",
+        "revision_before": 4,
+        "publication_before": "01a2980e-d10f-77d7-a3c6-031e60763bb0",
+        "target_sense_id": "f4810041-b741-5b09-bab8-33fdd9c73767",
+        "action": "发布已更新，按最新目标义增补"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a27a9f-43dd-748f-8d7f-e4d868c09526",
+        "verified_revision": 5,
+        "verified_sentence_id": "dcf4fd45-5e23-5615-86e2-7b036ea8a79c",
+        "verified_sense_id": "f4810041-b741-5b09-bab8-33fdd9c73767"
       }
     },
     {
@@ -4167,7 +6892,39 @@
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
       },
-      "source_sense_ordinal": 2
+      "source_sense_ordinal": 2,
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "公园",
+        "english": "a public place with grass and trees for people to enjoy",
+        "english_level": "A2",
+        "example": "We play in the park.",
+        "example_level": "A1",
+        "translation": "我们在公园里玩。",
+        "same_level_distractors": [
+          "beach",
+          "school",
+          "tree"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "同一来源 ID 对应两义。第 2 义公共休闲空间匹配玩耍，第 3 义猎场不符，另有同名草稿。",
+        "target_entry_id": "01a27aab-c502-74b7-a489-1a12442afec9",
+        "revision_before": 3,
+        "publication_before": "01a2981d-d445-7374-bdec-d6ae7bd715e5",
+        "target_sense_id": "d17c2754-dd4a-5c2b-9c1f-b3914706ad95",
+        "action": "发布已更新，按最新目标义增补"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a27aab-c502-74b7-a489-1a12442afec9",
+        "verified_revision": 4,
+        "verified_sentence_id": "a47da7dc-9960-57f2-8cbe-495cbe4d2af5",
+        "verified_sense_id": "d17c2754-dd4a-5c2b-9c1f-b3914706ad95"
+      }
     },
     {
       "row": 87,
@@ -4215,6 +6972,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "A1",
+        "zh_level": "A1",
+        "zh": "湖",
+        "english": "a large area of water surrounded by land",
+        "english_level": "A2",
+        "example": "The lake is blue.",
+        "example_level": "A1",
+        "translation": "湖水是蓝色的。",
+        "same_level_distractors": [
+          "student",
+          "wind",
+          "river"
+        ],
+        "level_reason": "湖与河都可能呈现大片水面，需解释陆地环绕。户外组留到能看懂简图和地理对比时教。",
+        "decision": "陆地包围的水域，蓝色描述湖水，中文补水自然。与海滩的岸边陆地区分。",
+        "target_entry_id": "01a29653-848d-744e-bacb-f413712b8ca9",
+        "revision_before": 2,
+        "publication_before": "01a29653-87b5-70bd-aea7-46c42ea70e1d",
+        "target_sense_id": "2696c8f2-ba78-4d02-aaf0-9b25064a23fc",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变。词义入口改为 A1，原有高阶释义全部保留",
+        "verified_entry_id": "01a29653-848d-744e-bacb-f413712b8ca9",
+        "verified_revision": 3,
+        "verified_sentence_id": "df38a95c-8752-5e65-87a6-5c3db1b206fb",
+        "verified_sense_id": "2696c8f2-ba78-4d02-aaf0-9b25064a23fc"
       }
     },
     {
@@ -4263,6 +7052,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "A1",
+        "zh_level": "A1",
+        "zh": "河流",
+        "english": "A large natural stream of water flowing in a channel.",
+        "english_level": "A2",
+        "example": "The river is wide.",
+        "example_level": "A1",
+        "translation": "这条河很宽。",
+        "same_level_distractors": [
+          "student",
+          "wind",
+          "lake"
+        ],
+        "level_reason": "需辨识流动水道并与湖对照，静态局部图易混。与 lake 一起后移，保留河流义。",
+        "decision": "复用原有 A1 中文“河流”和 A2 流经河道的自然水流释义，保留原 ID，避免新增同级近义项。",
+        "target_entry_id": "01a2468f-8bbf-7365-87d4-2fe5878ac29a",
+        "revision_before": 9,
+        "publication_before": "01a27243-ba92-72f2-bca1-a78869f47730",
+        "target_sense_id": "73cac805-8444-5ea6-8c09-e4427030e3eb",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变。复用已有同级释义并增补例句",
+        "verified_entry_id": "01a2468f-8bbf-7365-87d4-2fe5878ac29a",
+        "verified_revision": 10,
+        "verified_sentence_id": "4953623f-e303-5eaa-a355-3dd7b4bfbe7e",
+        "verified_sense_id": "73cac805-8444-5ea6-8c09-e4427030e3eb"
       }
     },
     {
@@ -4311,6 +7132,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "山",
+        "english": "a very high area of land",
+        "english_level": "A2",
+        "example": "Look at the mountain.",
+        "example_level": "A1",
+        "translation": "看那座山。",
+        "same_level_distractors": [
+          "school",
+          "park",
+          "beach"
+        ],
+        "level_reason": "山体轮廓鲜明，可在户外图中点指。仅识别山，暂不比较山丘高度。",
+        "decision": "高起地形，量词座。英末音节 /ɪn/ 与美 /ən/ 都有依据，旧库另有草稿。",
+        "target_entry_id": "01a27aa0-8562-75d4-9c46-4496c21fc850",
+        "revision_before": 4,
+        "publication_before": "01a29816-e6ee-7363-b49e-978ca5c6a32d",
+        "target_sense_id": "2de22f7b-c367-5d40-9d82-77f1a231e711",
+        "action": "发布已更新，按最新目标义增补"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a27aa0-8562-75d4-9c46-4496c21fc850",
+        "verified_revision": 5,
+        "verified_sentence_id": "cdb890f3-00d2-568c-8197-2fbcd2cc18f2",
+        "verified_sense_id": "2de22f7b-c367-5d40-9d82-77f1a231e711"
       }
     },
     {
@@ -4359,6 +7212,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "海滩",
+        "english": "land with sand or stones beside water",
+        "english_level": "A2",
+        "example": "We are at the beach.",
+        "example_level": "A1",
+        "translation": "我们在海滩上。",
+        "same_level_distractors": [
+          "park",
+          "school",
+          "tree"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "取水边沙石地带的海滨场景，at 译为在。长 /iː/ 需听清，排除只指沙子的答案。",
+        "target_entry_id": "01a2964e-574a-7223-8d56-37e76a5c95f2",
+        "revision_before": 2,
+        "publication_before": "01a2964e-5a61-730f-872a-f7cdcc86fbc7",
+        "target_sense_id": "90d8109d-2aaf-4284-a132-d7f5450cc8bd",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a2964e-574a-7223-8d56-37e76a5c95f2",
+        "verified_revision": 3,
+        "verified_sentence_id": "13ad20c7-be81-5caf-802a-824f4c09606d",
+        "verified_sense_id": "90d8109d-2aaf-4284-a132-d7f5450cc8bd"
       }
     },
     {
@@ -4407,6 +7292,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "水",
+        "english": "a clear liquid you drink",
+        "english_level": "A2",
+        "example": "More water, please.",
+        "example_level": "A1",
+        "translation": "请再给我一些水。",
+        "same_level_distractors": [
+          "rice",
+          "cake",
+          "milk"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "饮用水物质义，more 对应再要一些。美音 /ɔ/ 和 /ɑ/ 均有变体，既有美音仍须听审。",
+        "target_entry_id": "01a24679-074c-70b7-89e3-cd05eb7eee60",
+        "revision_before": 4,
+        "publication_before": "01a27df9-9fb1-7349-8ad8-2b28fb2cae4e",
+        "target_sense_id": "20d99817-788d-57dd-b982-6eb1a642840c",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a24679-074c-70b7-89e3-cd05eb7eee60",
+        "verified_revision": 5,
+        "verified_sentence_id": "de650dbd-e32c-5808-926b-e22ff682ab36",
+        "verified_sense_id": "20d99817-788d-57dd-b982-6eb1a642840c"
       }
     },
     {
@@ -4455,6 +7372,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "米饭",
+        "english": "small white or brown grains cooked for a meal",
+        "english_level": "A2",
+        "example": "I eat rice.",
+        "example_level": "A1",
+        "translation": "我吃米饭。",
+        "same_level_distractors": [
+          "cake",
+          "milk",
+          "water"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "来源包括食用稻米，本课用 eat 限定熟米饭。按不可数处理，米粒需另加单位。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29836-9257-7351-a44d-21d26e064008",
+        "verified_revision": 2,
+        "verified_sentence_id": "667d3172-00c1-5e78-95a7-dbda73a99850",
+        "verified_sense_id": "933208bb-e548-53e9-9b10-0e7779a94025"
       }
     },
     {
@@ -4503,6 +7452,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "汤",
+        "english": "a liquid food often served hot",
+        "english_level": "A2",
+        "example": "I like this soup.",
+        "example_level": "A1",
+        "translation": "我喜欢这道汤。",
+        "same_level_distractors": [
+          "milk",
+          "water",
+          "rice"
+        ],
+        "level_reason": "碗中汤和舀汤动作可直观区分汤与饮用水。按不可数教，份数表达后移。",
+        "decision": "已有同文 B1 例句且译文不同，改用简单喜好句，避免改动共用资源。",
+        "target_entry_id": "01a297c3-aff8-7672-9d45-fcb4dd4310f1",
+        "revision_before": 2,
+        "publication_before": "01a297c4-808c-74c2-a175-8d1e0a4c9a3b",
+        "target_sense_id": "7f232edb-316a-5e5d-b957-01dd76c23964",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a297c3-aff8-7672-9d45-fcb4dd4310f1",
+        "verified_revision": 3,
+        "verified_sentence_id": "470e7bb8-fdd1-5d32-bf42-7e240c5e01f0",
+        "verified_sense_id": "7f232edb-316a-5e5d-b957-01dd76c23964"
       }
     },
     {
@@ -4551,6 +7532,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "蛋糕",
+        "english": "a sweet food made with flour and sugar and baked in an oven",
+        "english_level": "A2",
+        "example": "A birthday cake!",
+        "example_level": "A1",
+        "translation": "一个生日蛋糕！",
+        "same_level_distractors": [
+          "milk",
+          "water",
+          "rice"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "一个生日蛋糕是完整可数物，去掉定义中必须逢特殊日子的限制。切片或散量另教。",
+        "target_entry_id": "01a2966a-6cf8-73e4-90c1-557f99a77bcd",
+        "revision_before": 2,
+        "publication_before": "01a2966a-6f44-74ba-ad7d-40cf7f99708a",
+        "target_sense_id": "c9ed442c-b9ff-4275-87e4-3f091d74b67e",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a2966a-6cf8-73e4-90c1-557f99a77bcd",
+        "verified_revision": 3,
+        "verified_sentence_id": "90a6d353-1a71-5d67-a8eb-7158102dce29",
+        "verified_sense_id": "c9ed442c-b9ff-4275-87e4-3f091d74b67e"
       }
     },
     {
@@ -4599,6 +7612,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "奶酪",
+        "english": "a food made from milk, often yellow or white",
+        "english_level": "A2",
+        "example": "I like cheese.",
+        "example_level": "A1",
+        "translation": "我喜欢奶酪。",
+        "same_level_distractors": [
+          "cake",
+          "milk",
+          "rice"
+        ],
+        "level_reason": "典型奶酪块或片可实物指认，饮食组不要求解释奶制工艺。保留不可数用法。",
+        "decision": "奶制成的固体食物，like 后泛指奶酪。保留不可数用法，不把原料 milk 当同义词。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "映射旧库，新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29836-a8e0-7038-b7c1-f0e77a13ba61",
+        "verified_revision": 2,
+        "verified_sentence_id": "0ebe78cb-f1eb-534f-93d8-631b4642e0bc",
+        "verified_sense_id": "120382a2-c1be-51ca-96df-7fd3325eb2dc"
       }
     },
     {
@@ -4647,6 +7692,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "狮子",
+        "english": "a big wild cat whose male has long hair around its head",
+        "english_level": "B1",
+        "example": "The lion is big.",
+        "example_level": "A1",
+        "translation": "狮子很大。",
+        "same_level_distractors": [
+          "tiger",
+          "bear",
+          "elephant"
+        ],
+        "level_reason": "野生动物组用雄狮鬃毛和老虎条纹对照，先教狮子通称。鬃毛仅作示例特征。",
+        "decision": "以雄狮鬃毛区别虎纹，big 只形容眼前的狮子。避免与泛称猫科动物混选。",
+        "target_entry_id": "01a29659-5eaa-7119-a1dd-337a3e64d0c7",
+        "revision_before": 2,
+        "publication_before": "01a29659-60c1-74b9-9a82-d11e3f41ffb8",
+        "target_sense_id": "9051162b-f96f-482e-9003-705715d4ee42",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29659-5eaa-7119-a1dd-337a3e64d0c7",
+        "verified_revision": 3,
+        "verified_sentence_id": "03ad9d6c-dd2d-569d-a964-9391fcd6cb20",
+        "verified_sense_id": "9051162b-f96f-482e-9003-705715d4ee42"
       }
     },
     {
@@ -4695,6 +7772,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "老虎",
+        "english": "a big wild cat with dark stripes",
+        "english_level": "A2",
+        "example": "I see a tiger.",
+        "example_level": "A1",
+        "translation": "我看见一只老虎。",
+        "same_level_distractors": [
+          "bear",
+          "elephant",
+          "monkey"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "条纹是区别狮子的关键。a 对应一只，英美尾音卷舌有别，查重后方可补录。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29836-b7dd-7561-8bb7-f8b099a01f14",
+        "verified_revision": 2,
+        "verified_sentence_id": "4889543f-1b9b-57f6-8c86-cc761569f073",
+        "verified_sense_id": "e86bb013-f8a2-5c8a-8cee-70a7df47b308"
       }
     },
     {
@@ -4743,6 +7852,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "熊",
+        "english": "a large wild animal with thick fur",
+        "english_level": "A2",
+        "example": "The bear is brown.",
+        "example_level": "A1",
+        "translation": "这头熊是棕色的。",
+        "same_level_distractors": [
+          "elephant",
+          "monkey",
+          "tiger"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "毛皮厚的野生动物，棕色只指这一头。新版动词与动物名词分开，现有动词音频不计入。",
+        "target_entry_id": "01a27a9f-b2c7-7253-9dde-c1d4edee8583",
+        "revision_before": 4,
+        "publication_before": "01a29811-4516-71a0-884e-ea8a4d060ec2",
+        "target_sense_id": null,
+        "action": "保留动词，新增动物名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a27a9f-b2c7-7253-9dde-c1d4edee8583",
+        "verified_revision": 5,
+        "verified_sentence_id": "3eb1b308-548c-5c5d-8796-291f892298a0",
+        "verified_sense_id": "b19d2a09-0424-5d53-80b6-e9b5ce71bf29"
       }
     },
     {
@@ -4791,6 +7932,38 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "大象",
+        "english": "A very large animal with a long trunk and two tusks.",
+        "english_level": "A2",
+        "example": "An elephant!",
+        "example_level": "A1",
+        "translation": "一头大象！",
+        "same_level_distractors": [
+          "monkey",
+          "tiger",
+          "bear"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "长鼻是辨认特征，an 对应一头。中间弱音英 /ɪ/ 美 /ə/，不取象牙义。 保留库内同级英文释义及原引用。",
+        "target_entry_id": "01a2965c-9c45-7396-9800-d3601ca95f6e",
+        "revision_before": 2,
+        "publication_before": "01a2965c-9dee-76b9-b3f9-45de957cef6a",
+        "target_sense_id": "fb78a0ef-beb6-4ca8-ab5e-b533ec023f25",
+        "action": "复用现有名词义"
+      },
+      "draft_intake": {
+        "status": "更新",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a2965c-9c45-7396-9800-d3601ca95f6e",
+        "verified_revision": 3,
+        "verified_sentence_id": "a97bd305-855a-5762-92c1-cc24ae1f80d7",
+        "verified_sense_id": "fb78a0ef-beb6-4ca8-ab5e-b533ec023f25"
       }
     },
     {
@@ -4839,7 +8012,52 @@
         "withdrawal_risk_review": "pending",
         "formal_approval": "pending",
         "formal_write": "blocked_pending_approval"
+      },
+      "non_audio_review": {
+        "reviewer": "AI",
+        "status": "reviewed",
+        "sense_level": "Pre-A1",
+        "zh_level": "Pre-A1",
+        "zh": "猴子",
+        "english": "an animal that often climbs trees and usually has a long tail",
+        "english_level": "B1",
+        "example": "The monkey can climb.",
+        "example_level": "A1",
+        "translation": "猴子会爬树。",
+        "same_level_distractors": [
+          "tiger",
+          "bear",
+          "elephant"
+        ],
+        "level_reason": "Starters 名词，按本课限定的具体义识读。",
+        "decision": "攀树与常有长尾为典型特征，can 表能力。复数 monkeys 不改 y，注意 /ŋk/。",
+        "target_entry_id": null,
+        "revision_before": null,
+        "publication_before": null,
+        "target_sense_id": null,
+        "action": "新建新版词头"
+      },
+      "draft_intake": {
+        "status": "新增",
+        "reason": "正式草稿重新 GET 及独立只读核对通过，原发布未变",
+        "verified_entry_id": "01a29836-ce60-77e2-a394-7414966867a1",
+        "verified_revision": 2,
+        "verified_sentence_id": "a19d11f7-989e-57d4-9f1e-0c2188e63c16",
+        "verified_sense_id": "27b27b03-9727-5526-a5d6-0ea794e0dc88"
       }
     }
-  ]
+  ],
+  "draft_intake": {
+    "environment": "tshb-test",
+    "publication": "not_requested",
+    "run": "pre-a1/non-audio/2026-12-21",
+    "counts": {
+      "新增": 34,
+      "更新": 66,
+      "已符合": 0,
+      "待处理": 0,
+      "失败": 0
+    },
+    "read_back": 100
+  }
 }
