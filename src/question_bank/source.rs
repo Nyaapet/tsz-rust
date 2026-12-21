@@ -44,17 +44,13 @@ pub(crate) async fn sense_equivalents(
 }
 
 pub fn validate_context(level: &str, profile: &str) -> Result<(), AppError> {
-    if !["A1", "A2", "B1", "B2", "C1", "C2"].contains(&level) || !["BrE", "AmE"].contains(&profile)
-    {
+    if !crate::cefr::LEVELS.contains(&level) || !["BrE", "AmE"].contains(&profile) {
         return Err(invalid("级别或英美档位无效"));
     }
     Ok(())
 }
 fn rank(level: &str) -> usize {
-    ["A1", "A2", "B1", "B2", "C1", "C2"]
-        .iter()
-        .position(|v| *v == level)
-        .unwrap_or(99)
+    crate::cefr::rank(level).unwrap_or(usize::MAX)
 }
 pub async fn candidates(
     tx: &mut Tx<'_>,
@@ -88,6 +84,7 @@ pub(super) async fn candidates_for(
 
 #[derive(Default)]
 pub(crate) struct CandidateRows {
+    pub(crate) higher_senses: HashSet<Uuid>,
     pub(crate) regular: Vec<QuestionCandidate>,
     pub(crate) structured_positives: HashMap<(QuestionSource, String), QuestionCandidate>,
 }
@@ -178,8 +175,16 @@ fn project_candidates_for_use(
                 continue;
             };
             for sense in &meanings.senses {
+                if sense.level != "Pre-A1"
+                    && sense.definitions.iter().any(
+                        |d| matches!(d,WordDefinitionV3::ZhDefinition{level,..} if level=="Pre-A1"),
+                    )
+                {
+                    result.higher_senses.insert(sense.id);
+                }
                 if (sense.depends_on_context && !project_structured && !skill)
-                    || (skill && rank(&sense.level) > rank(level))
+                    || ((skill || level == "Pre-A1")
+                        && !crate::cefr::within_level(&sense.level, level))
                 {
                     continue;
                 }

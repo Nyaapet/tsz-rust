@@ -30,10 +30,7 @@ fn validate(input: &CreateDictationBatch) -> Result<()> {
                         && s.chars().count() <= *max
                         && !s.chars().any(char::is_control)
                 })
-            || !matches!(
-                c.min_level.as_str(),
-                "A1" | "A2" | "B1" | "B2" | "C1" | "C2"
-            )
+            || !crate::cefr::LEVELS.contains(&c.min_level.as_str())
             || !c.sentence.to_lowercase().contains(&c.answer.to_lowercase())
             || !sources.insert(&c.source_id)
             || !variants.insert((c.sentence_id, c.accent))

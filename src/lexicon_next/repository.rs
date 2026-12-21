@@ -257,6 +257,7 @@ pub(super) async fn node(
     Ok(())
 }
 pub(super) struct SaveCapabilities {
+    pub pre_a1: bool,
     pub sentence_drafts: bool,
     pub relations: bool,
     pub pairs: bool,
@@ -406,6 +407,13 @@ pub(super) async fn save_in_tx(
         .await
         .map_err(AppError::internal)?
         .entry()?;
+    // Compare with the full locked revision. A legacy PUT can omit every hidden node.
+    super::authorize_pre_a1_edit(
+        conn,
+        capabilities.pre_a1,
+        super::requires_pre_a1(&previous.draft) || super::requires_pre_a1(draft),
+    )
+    .await?;
     super::grammar::prepare_save(draft, &previous.draft, capabilities.grammar_multi_sub_pos)?;
     super::sense_groups::prepare_subtitles(
         draft,
@@ -538,8 +546,16 @@ pub(super) async fn save_in_tx(
         }
     }
     timing.enter(Stage::SaveSentences);
-    super::sentence_drafts::save_changes(tx, auth, &previous, draft, input.sentence_changes, run)
-        .await?;
+    super::sentence_drafts::save_changes(
+        tx,
+        auth,
+        &previous,
+        draft,
+        input.sentence_changes,
+        run,
+        capabilities.pre_a1,
+    )
+    .await?;
     let conn = &mut **tx;
     timing.enter(Stage::PersistForms);
     super::forms::persist(conn, id, draft, &previous.draft).await?;
@@ -595,7 +611,14 @@ pub(super) async fn save_in_tx(
     if !can_read_sentences {
         super::sentences::hide_references(&mut result.draft);
     } else if capabilities.sentence_drafts {
-        result.sentence_resources = Some(super::sentence_drafts::resources(tx, draft).await?);
+        let resources = super::sentence_drafts::resources(tx, draft).await?;
+        super::require_pre_a1(
+            capabilities.pre_a1,
+            resources
+                .iter()
+                .any(|s| super::sentences::has_pre_a1(&s.draft)),
+        )?;
+        result.sentence_resources = Some(resources);
     }
     Ok(result)
 }

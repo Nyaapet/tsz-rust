@@ -163,20 +163,23 @@ fn unavailable_list() -> AppError {
     AppError::not_found("词表不存在")
 }
 
-async fn locale(tx: &mut Tx<'_>, auth: &AuthUser) -> Result<FollowAlongLocale, AppError> {
+async fn locale(tx: &mut Tx<'_>, auth: &AuthUser) -> Result<(FollowAlongLocale, String), AppError> {
     let settings = learner(tx, auth).await?;
-    Ok(if settings.english_variant == "BrE" {
-        FollowAlongLocale::EnGb
-    } else {
-        FollowAlongLocale::EnUs
-    })
+    Ok((
+        if settings.english_variant == "BrE" {
+            FollowAlongLocale::EnGb
+        } else {
+            FollowAlongLocale::EnUs
+        },
+        settings.cefr_level,
+    ))
 }
 
 async fn preview_locale(
     tx: &mut Tx<'_>,
     auth: &AuthUser,
     wordlist: Uuid,
-) -> Result<FollowAlongLocale, AppError> {
+) -> Result<(FollowAlongLocale, String), AppError> {
     let locale = locale(tx, auth).await?;
     source::list_generation(tx, auth.subject, wordlist, false)
         .await?
@@ -214,7 +217,7 @@ pub async fn availability(
     include_readiness: bool,
 ) -> Result<FollowAlongAvailability, AppError> {
     let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
-    let locale = preview_locale(&mut tx, auth, wordlist).await?;
+    let (locale, level) = preview_locale(&mut tx, auth, wordlist).await?;
     let available = state.follow_along_speech.is_some();
     let active: Option<(i32, sqlx::types::Json<FollowAlongLocale>)> =
         if available || include_readiness {
@@ -235,7 +238,7 @@ pub async fn availability(
     let eligible_count = match (available, &active) {
         (false, _) => 0,
         (true, Some((count, _))) => *count,
-        (true, None) => source::candidates(&mut tx, wordlist, locale, None)
+        (true, None) => source::candidates(&mut tx, wordlist, locale, &level, None)
             .await?
             .len() as i32,
     };
@@ -295,9 +298,9 @@ pub async fn start(
         if state.follow_along_speech.is_none() {
             return Err(service_disabled());
         }
-        let locale = locale(&mut tx, auth).await?;
+        let (locale, level) = locale(&mut tx, auth).await?;
         let after = source::resume_position(&mut tx, auth.subject, wordlist, generation).await?;
-        let candidates = source::candidates(&mut tx, wordlist, locale, Some(after)).await?;
+        let candidates = source::candidates(&mut tx, wordlist, locale, &level, Some(after)).await?;
         if candidates.is_empty() {
             return Err(AppError::conflict(
                 ErrorCode::LearningInsufficientQuestions,

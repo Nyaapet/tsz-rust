@@ -15,6 +15,7 @@ pub(crate) mod readiness;
 mod runs;
 mod source_refresh;
 mod spelling_resume;
+pub mod starter;
 pub mod study;
 use super::adaptive;
 use super::skills;
@@ -46,6 +47,7 @@ struct PlanMeta {
     translation_mode: Option<String>,
     start_date: Option<NaiveDate>,
     end_date: Option<NaiveDate>,
+    plan_level: Option<String>,
 }
 #[derive(sqlx::FromRow)]
 struct CycleRow {
@@ -69,12 +71,13 @@ struct Unit {
     practice_success_days: i16,
 }
 async fn meta(tx: &mut Tx<'_>, id: Uuid) -> Result<PlanMeta, AppError> {
-    sqlx::query_as("SELECT skill_text_config,generation_policy,choice_policy,follow_along_mode,translation_mode,start_date,end_date FROM learning_tasks WHERE id=$1")
+    sqlx::query_as("SELECT skill_text_config,generation_policy,choice_policy,follow_along_mode,translation_mode,start_date,end_date,settings_snapshot->>'cefr_level' AS plan_level FROM learning_tasks WHERE id=$1")
         .bind(id)
         .fetch_one(&mut **tx)
         .await
         .map_err(AppError::internal)
 }
+
 impl PlanMeta {
     fn extra_questions(&self) -> ExtraQuestions {
         ExtraQuestions {
@@ -444,15 +447,7 @@ async fn preview_in(
     } else if input.practice_mode.as_deref() == Some(adaptive::MODE) {
         adaptive_pool::prepare(tx, auth, input, extra).await?
     } else {
-        service::pool_for_plan(
-            tx,
-            auth,
-            &input.wordlist_ids,
-            input.question_type.as_deref(),
-            input.choice_policy.as_deref(),
-            extra,
-        )
-        .await?
+        service::pool_for_policy(tx, auth, &input.wordlist_ids, None, Some(input), extra).await?
     };
     let custom_word_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM wordlist_items WHERE wordlist_id=ANY($1) AND entry_id IS NULL",
@@ -824,14 +819,14 @@ async fn write_cycle(
     task_id: Uuid,
     predecessor: Option<&CycleRow>,
     earliest: NaiveDate,
-    preview: &LearningPlanPreview,
+    (settings, skill_preview): (&LearningContext, Option<&skills::SkillPreview>),
     candidates: &[Candidate],
 ) -> Result<Uuid, AppError> {
     let id = Uuid::now_v7();
     let choice = candidates
         .iter()
         .any(|c| c.answer.choice.is_some() || c.answer.multi_select.is_some());
-    sqlx::query("INSERT INTO learning_cycles(id,task_id,user_id,cycle_number,state,total_count,settings_snapshot,generation_version,grading_version,after_cycle_id,earliest_day) VALUES($1,$2,$3,$4,'active',$5,$6,$7,$8,$9,$10)").bind(id).bind(task_id).bind(auth.subject).bind(predecessor.map_or(1, |c| c.cycle_number+1)).bind(candidates.len() as i32).bind(serde_json::to_value(&preview.settings).map_err(AppError::internal)?).bind(WORDLIST_GENERATION_VERSION).bind(if choice {WORDLIST_GRADING_VERSION} else {GRADING_VERSION}).bind(predecessor.map(|c|c.id)).bind(earliest).execute(&mut **tx).await.map_err(AppError::internal)?;
+    sqlx::query("INSERT INTO learning_cycles(id,task_id,user_id,cycle_number,state,total_count,settings_snapshot,generation_version,grading_version,after_cycle_id,earliest_day) VALUES($1,$2,$3,$4,'active',$5,$6,$7,$8,$9,$10)").bind(id).bind(task_id).bind(auth.subject).bind(predecessor.map_or(1, |c| c.cycle_number+1)).bind(candidates.len() as i32).bind(serde_json::to_value(settings).map_err(AppError::internal)?).bind(WORDLIST_GENERATION_VERSION).bind(if choice {WORDLIST_GRADING_VERSION} else {GRADING_VERSION}).bind(predecessor.map(|c|c.id)).bind(earliest).execute(&mut **tx).await.map_err(AppError::internal)?;
     // Keep the parameter count and temporary answer snapshots bounded. All
     // chunks belong to the same transaction, including the cycle header.
     const BATCH: usize = 100;
@@ -889,14 +884,14 @@ async fn write_cycle(
             .await
             .map_err(AppError::internal)?;
     }
-    if choice && preview.skill_preview.is_none() {
+    if choice && skill_preview.is_none() {
         sqlx::query(include_str!("initial_choice_batch.sql"))
             .bind(id)
             .execute(&mut **tx)
             .await
             .map_err(AppError::internal)?;
     }
-    if let Some(summary) = &preview.skill_preview {
+    if let Some(summary) = skill_preview {
         skills::register(tx, id, &summary.frequencies, candidates).await?;
     }
     Ok(id)
@@ -1148,8 +1143,8 @@ async fn create_with_cache(
         ),
         |c| c.stored(),
     );
-    sqlx::query("INSERT INTO learning_tasks(id,user_id,name,task_type,wordlist_ids,daily_question_count,ends_at,create_key,create_hash,generation_policy,start_date,end_date,question_type,choice_policy,follow_along_mode,translation_mode) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$13,$10,$11,$12,$14,$15,$16)")
- .bind(id).bind(auth.subject).bind(input.name.trim()).bind(input.task_type).bind(&input.wordlist_ids).bind(input.daily_question_count).bind(s.map(|s|boundary(s.end_date+Duration::days(1)))).bind(input.idempotency_key).bind(h).bind(s.map(|s|s.start_date)).bind(s.map(|s|s.end_date)).bind(stored_kind).bind(input.practice_mode.as_deref().unwrap_or("coverage_v1")).bind(stored_policy).bind(input.follow_along_mode.map(FollowAlongMode::as_str)).bind(input.translation_mode.map(TranslationMode::as_str)).execute(&mut *tx).await.map_err(AppError::internal)?;
+    sqlx::query("INSERT INTO learning_tasks(id,user_id,name,task_type,wordlist_ids,daily_question_count,ends_at,create_key,create_hash,generation_policy,start_date,end_date,question_type,choice_policy,follow_along_mode,translation_mode,settings_snapshot) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$13,$10,$11,$12,$14,$15,$16,$17)")
+ .bind(id).bind(auth.subject).bind(input.name.trim()).bind(input.task_type).bind(&input.wordlist_ids).bind(input.daily_question_count).bind(s.map(|s|boundary(s.end_date+Duration::days(1)))).bind(input.idempotency_key).bind(h).bind(s.map(|s|s.start_date)).bind(s.map(|s|s.end_date)).bind(stored_kind).bind(input.practice_mode.as_deref().unwrap_or("coverage_v1")).bind(stored_policy).bind(input.follow_along_mode.map(FollowAlongMode::as_str)).bind(input.translation_mode.map(TranslationMode::as_str)).bind(serde_json::to_value(&p.settings).map_err(AppError::internal)?).execute(&mut *tx).await.map_err(AppError::internal)?;
     if let Some(config) = input.skill_config.as_ref().filter(|c| c.text) {
         sqlx::query("UPDATE learning_tasks SET skill_text_config=$2 WHERE id=$1")
             .bind(id)
@@ -1172,7 +1167,7 @@ async fn create_with_cache(
         id,
         None,
         s.map_or(p.business_day, |s| s.start_date),
-        &p,
+        (&p.settings, p.skill_preview.as_ref()),
         &candidates,
     )
     .await?;
@@ -1345,6 +1340,25 @@ async fn cycle_preview_in(
         daily_question_count: t.daily_question_count,
         schedule: schedule(m),
     };
+    let frozen = if let Some(level) = m.plan_level.as_deref() {
+        Some(
+            service::pool_for_policy(
+                tx,
+                auth,
+                &req.wordlist_ids,
+                Some(level),
+                Some(&req),
+                ExtraQuestions {
+                    prepare_multiselect_review,
+                    follow_along: req.follow_along_mode,
+                    translation: req.translation_mode,
+                },
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     let (p, cs) = preview_in(
         tx,
         auth,
@@ -1352,7 +1366,7 @@ async fn cycle_preview_in(
         Some(earliest),
         false,
         prepare_multiselect_review,
-        None,
+        frozen,
     )
     .await?;
     if p.business_day != day {
@@ -1474,7 +1488,7 @@ pub async fn cycle_create(
             id,
             Some(&c),
             p.earliest_day,
-            &p.preview,
+            (&p.preview.settings, p.preview.skill_preview.as_ref()),
             &candidates,
         )
         .await?

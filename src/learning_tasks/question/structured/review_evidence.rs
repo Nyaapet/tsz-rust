@@ -120,7 +120,7 @@ pub(super) async fn recall_candidates(
                     FROM learning_source.next_choice_candidates c
                     JOIN learning_source.next_entries e
                       ON e.id = c.entry_id AND e.current_publication_id = c.publication_id
-                    WHERE c.answer_profile = $1 AND c.level <= $2 AND c.part_of_speech = $3
+                    WHERE c.answer_profile = $1 AND c.level = ANY(public.cefr_levels_through($2)) AND c.part_of_speech = $3
                       AND c.entry_id <> $4 AND e.teaching_eligible
                       AND char_length(c.definition) <= 1000 AND char_length(c.spelling) <= 255
                       AND (

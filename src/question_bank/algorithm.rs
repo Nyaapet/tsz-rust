@@ -46,8 +46,8 @@ struct Recall {
     related: Vec<String>,
     definition: String,
 }
-// Cached only inside one pool. A distractor is always projected at C2,
-// independently of the learner-level projection used for the target.
+// Cache only inside a pool. Pre-A1 also checks the parent sense, which the
+// definition-level index cannot represent. Other levels keep full projection.
 struct Distractor {
     keys: HashSet<String>,
     spelling: String,
@@ -235,9 +235,9 @@ impl Pool {
         query.push(" AND c.answer_profile=");
         query
             .push_bind(&self.profile)
-            .push(" AND c.level<=")
+            .push(" AND c.level=ANY(public.cefr_levels_through(")
             .push_bind(&self.level)
-            .push(" AND c.part_of_speech=")
+            .push(")) AND c.part_of_speech=")
             .push_bind(&key.pos);
         query
             .push(" AND NOT (")
@@ -465,7 +465,11 @@ impl Pool {
                         }) {
                             source::project_documents(
                                 vec![p],
-                                "C2",
+                                if self.level == "Pre-A1" {
+                                    &self.level
+                                } else {
+                                    "C2"
+                                },
                                 &self.profile,
                                 &HashSet::new(),
                             )?
@@ -742,7 +746,7 @@ fn best_choices(
     selected
 }
 fn level_distance(a: &str, b: &str) -> usize {
-    let levels = ["A1", "A2", "B1", "B2", "C1", "C2"];
+    let levels = crate::cefr::LEVELS;
     levels
         .iter()
         .position(|s| *s == a)

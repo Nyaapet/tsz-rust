@@ -3494,3 +3494,46 @@ async fn legacy_sentence_read_is_nonmutating_and_v6_save_keeps_recordings_and_ra
         json!([asset])
     );
 }
+
+#[sqlx::test]
+async fn pre_a1_shared_sentence_rejects_legacy_replacement(pool: PgPool) {
+    let state = AppState::for_test(pool.clone());
+    let actor = admin(&pool).await;
+    let mut data = content(entry(&pool, actor, "wonderful").await);
+    data["annotations"] = json!([]);
+    let (status, created) = call(
+        &state,
+        actor,
+        Method::POST,
+        ROOT,
+        Some(json!({"content":data})),
+    )
+    .await;
+    assert_eq!(status, 200, "{created}");
+    let id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+    sqlx::query("UPDATE pre_a1_controls SET editing=true")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(r#"UPDATE lexicon.shared_sentences SET content=jsonb_set(content,'{level}','"Pre-A1"') WHERE id=$1"#).bind(id).execute(&pool).await.unwrap();
+    let (status, problem) = call(
+        &state,
+        actor,
+        Method::PUT,
+        &format!("{ROOT}/{id}"),
+        Some(json!({"content":data,"base_revision":1})),
+    )
+    .await;
+    assert_eq!(status, 422, "{problem}");
+    assert_eq!(problem["code"], "capability_unavailable");
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT content->>'level' FROM lexicon.shared_sentences WHERE id=$1"
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        "Pre-A1"
+    );
+}

@@ -128,7 +128,7 @@ pub(super) fn max_reachable_step(completed: &[String]) -> WordCreationStep {
 }
 
 pub(super) fn valid_level(value: &str) -> bool {
-    matches!(value, "A1" | "A2" | "B1" | "B2" | "C1" | "C2")
+    crate::cefr::rank(value).is_some()
 }
 
 pub(super) fn trimmed(value: Option<String>) -> Option<String> {

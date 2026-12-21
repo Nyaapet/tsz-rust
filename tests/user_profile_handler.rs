@@ -779,3 +779,134 @@ fn openapi_declares_strict_request_and_wrapped_profile() {
         "#/components/schemas/UserProfile"
     );
 }
+
+#[sqlx::test]
+async fn pre_a1_read_and_retry_preserves_level(pool: PgPool) {
+    let id = create_user(&pool, UserRole::Student).await;
+    sqlx::query("INSERT INTO student_profiles(user_id,cefr_level,english_variant) VALUES($1,'Pre-A1','BrE') ON CONFLICT(user_id) DO UPDATE SET cefr_level='Pre-A1', english_variant='BrE'")
+        .bind(id).execute(&pool).await.unwrap();
+    let state = AppState::for_test(pool);
+    let token = state.token_manager.generate(id, "student").unwrap();
+    let initial = json!({"cefr_level":"Pre-A1","english_variant":"BrE"});
+    let (status, body) = learning_write(&state, &token, "POST", initial.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["learning_settings"], initial);
+    let (status, body) =
+        learning_write(&state, &token, "PATCH", json!({"english_variant":"AmE"})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["learning_settings"]["cefr_level"], "Pre-A1");
+}
+
+#[sqlx::test]
+async fn pre_a1_sql_order_and_enrollment(pool: PgPool) {
+    let levels = ["Pre-A1", "A1", "A2", "B1", "B2", "C1", "C2"];
+    for (i, level) in levels.iter().enumerate() {
+        let allowed: Vec<String> = sqlx::query_scalar("SELECT public.cefr_levels_through($1)")
+            .bind(level)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(allowed, levels[..=i]);
+    }
+    let id = create_user(&pool, UserRole::Student).await;
+    let mut state = AppState::for_test(pool.clone());
+    state.learning_skills_enabled = true;
+    let token = state.token_manager.generate(id, "student").unwrap();
+    let initial = json!({"cefr_level":"Pre-A1","english_variant":"BrE"});
+    for method in ["POST", "PUT"] {
+        let (status, body) = learning_write(&state, &token, method, initial.clone()).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["code"], "pre_a1_unavailable");
+    }
+    sqlx::query("INSERT INTO pre_a1_pilot_students(user_id) VALUES($1)")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        learning_write(&state, &token, "POST", initial).await.0,
+        StatusCode::CONFLICT,
+        "a pilot without an available lesson must not be enrolled"
+    );
+}
+
+async fn promote_pilot(state: &AppState, token: &str, key: Uuid) -> (StatusCode, Value) {
+    let response = tsz_rust::router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/me/learning-settings/promote")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::from(
+                    json!({"target_level":"A1","idempotency_key":key}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let code = response.status();
+    (
+        code,
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+            .unwrap_or(Value::Null),
+    )
+}
+
+#[sqlx::test]
+async fn pre_a1_promotion_is_serialized_and_replay_keeps_variant(pool: PgPool) {
+    let id = create_user(&pool, UserRole::Student).await;
+    let state = AppState::for_test(pool.clone());
+    let token = state.token_manager.generate(id, "student").unwrap();
+    let key = Uuid::now_v7();
+    assert_eq!(
+        promote_pilot(&state, &token, key).await.1["code"],
+        "learning_settings_required"
+    );
+    sqlx::query("INSERT INTO student_profiles(user_id,cefr_level,english_variant) VALUES($1,'Pre-A1','BrE')").bind(id).execute(&pool).await.unwrap();
+    let other = Uuid::now_v7();
+    let (a, b) = tokio::join!(
+        promote_pilot(&state, &token, key),
+        promote_pilot(&state, &token, other)
+    );
+    let (ok, failed, retry) = if a.0 == StatusCode::OK {
+        (a, b, key)
+    } else {
+        (b, a, other)
+    };
+    assert_eq!(ok.0, StatusCode::OK, "{ok:?}");
+    assert_eq!(
+        ok.1["learning_settings"],
+        json!({"cefr_level":"A1","english_variant":"BrE"})
+    );
+    assert_eq!(failed.1["code"], "cefr_level_locked");
+    assert_eq!(
+        learning_write(&state, &token, "PATCH", json!({"english_variant":"AmE"}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        promote_pilot(&state, &token, retry).await.1["learning_settings"],
+        json!({"cefr_level":"A1","english_variant":"AmE"})
+    );
+    assert_eq!(
+        learning_write(
+            &state,
+            &token,
+            "POST",
+            json!({"cefr_level":"Pre-A1","english_variant":"BrE"})
+        )
+        .await
+        .1["code"],
+        "cefr_level_locked"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pre_a1_promotions WHERE user_id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        1
+    );
+}

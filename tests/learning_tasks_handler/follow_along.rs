@@ -359,6 +359,12 @@ async fn early_finish_counts_only_committed_progress(pool: PgPool) {
 }
 
 async fn equipped(pool: &PgPool) -> (AppState, AuthUser, Uuid, [Uuid; 3], [String; 2]) {
+    equipped_with_draft(pool, |_| {}).await
+}
+async fn equipped_with_draft(
+    pool: &PgPool,
+    edit: impl FnOnce(&mut Value),
+) -> (AppState, AuthUser, Uuid, [Uuid; 3], [String; 2]) {
     let (mut state, auth, list) = setup(pool).await;
     let config = AzureSpeechConfig::from_pairs([
         ("AZURE_SPEECH_ENABLED".into(), "true".into()),
@@ -387,7 +393,9 @@ async fn equipped(pool: &PgPool) -> (AppState, AuthUser, Uuid, [Uuid; 3], [Strin
             .unwrap();
     let second = wordlists_support::next::entry(pool, "pear").await;
     let third = wordlists_support::next::entry(pool, "peach").await;
-    let uk_first = with_demo(pool, &*store, first, "en-GB", "uk").await;
+    let uk_first =
+        wordlists_support::classroom::with_demo_draft(pool, &*store, first, "en-GB", "uk", edit)
+            .await;
     let uk_second = with_demo(pool, &*store, second, "en-GB", "uk").await;
     with_demo(pool, &*store, third, "en-US", "us").await;
     sqlx::query(
@@ -1344,4 +1352,41 @@ async fn class_v2_follow_along_minimum_requires_an_accepted_recording(pool: PgPo
     assert_eq!(turn["question"]["can_skip"], false);
     assert_eq!(turn["work"]["progress"]["answered"], 1);
     assert_eq!(turn["work"]["progress"]["graded"], 0);
+}
+
+#[sqlx::test]
+async fn pre_a1_follow_along_limits_both_senses_and_definitions(pool: PgPool) {
+    sqlx::query("UPDATE pre_a1_controls SET editing=true,publishing=true")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (state, auth, list, _, _) = equipped_with_draft(&pool, |draft| {
+        draft["senses"][0]["level"] = json!("Pre-A1");
+        draft["senses"][0]["definitions"][0]["level"] = json!("Pre-A1");
+        draft["senses"][1]["definitions"][0]["level"] = json!("Pre-A1");
+    })
+    .await;
+    sqlx::query("UPDATE student_profiles SET cefr_level='Pre-A1' WHERE user_id=$1")
+        .bind(auth.subject)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let path = format!("/api/v1/me/wordlists/{list}/follow-along");
+    let (status, preview) = call(&state, &auth, "GET", &path, Value::Null).await;
+    assert_eq!(status, 200);
+    assert_eq!(preview["eligible_count"], 1);
+    let (status, run) = call(
+        &state,
+        &auth,
+        "POST",
+        &path,
+        json!({"operation_id":Uuid::now_v7()}),
+    )
+    .await;
+    assert_eq!(status, 200, "{run}");
+    assert_eq!(run["total_count"], 1);
+    assert_eq!(
+        run["current_question"]["meanings"],
+        json!([{"text":"测试中文","cefr":"Pre-A1"}])
+    );
 }

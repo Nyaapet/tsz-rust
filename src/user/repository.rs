@@ -37,8 +37,12 @@ pub enum SaveLearningSettingsError {
     InvalidSession,
     #[error("learning settings require a student profile")]
     StudentRequired,
+    #[error("Pre-A1 is not available")]
+    PreA1Unavailable,
     #[error("CEFR level cannot be changed")]
     LevelLocked,
+    #[error("starter course unavailable")]
+    Course(crate::error::AppError),
     #[error("learning settings already initialized")]
     AlreadyInitialized,
     #[error("learning settings required")]
@@ -51,6 +55,7 @@ pub enum LearningSettingsWrite {
     Initialize(LearningSettings),
     UpdateVariant(EnglishVariant),
     Legacy(LearningSettings),
+    Promote(Uuid),
 }
 
 #[derive(Debug, PartialEq)]
@@ -180,6 +185,7 @@ impl UserRepository {
         user_id: Uuid,
         security_version: i64,
         write: LearningSettingsWrite,
+        skills_enabled: bool,
     ) -> Result<LearningSettings, SaveLearningSettingsError> {
         let mut tx = self.pool.begin().await?;
         // Lock the user because a first-time learner may not have a profile row yet.
@@ -211,7 +217,7 @@ impl UserRepository {
         .fetch_optional(&mut *tx)
         .await?;
         let saved = match (current, write) {
-            (None, LearningSettingsWrite::UpdateVariant(_)) => {
+            (None, LearningSettingsWrite::UpdateVariant(_) | LearningSettingsWrite::Promote(_)) => {
                 return Err(SaveLearningSettingsError::SettingsRequired);
             }
             (
@@ -219,6 +225,15 @@ impl UserRepository {
                 LearningSettingsWrite::Initialize(settings)
                 | LearningSettingsWrite::Legacy(settings),
             ) => {
+                // Retry of a completed initialization never depends on pilot membership.
+                if settings.cefr_level == CefrLevel::PreA1
+                    && (!skills_enabled
+                        || !crate::learning_tasks::plans::starter::admissible(&mut tx, user_id)
+                            .await
+                            .map_err(SaveLearningSettingsError::Course)?)
+                {
+                    return Err(SaveLearningSettingsError::PreA1Unavailable);
+                }
                 sqlx::query_as::<_, LearningSettings>(
                     "INSERT INTO student_profiles (user_id, cefr_level, english_variant) \
                      VALUES ($1, $2, $3) \
@@ -249,6 +264,29 @@ impl UserRepository {
                     LearningSettingsWrite::Initialize(_) => current.english_variant,
                     LearningSettingsWrite::Legacy(settings) => settings.english_variant,
                     LearningSettingsWrite::UpdateVariant(variant) => variant,
+                    LearningSettingsWrite::Promote(key) => {
+                        // The user lock serializes this with competing promotions and accent edits.
+                        if current.cefr_level == CefrLevel::PreA1 {
+                            sqlx::query(
+                                "INSERT INTO pre_a1_promotions(user_id,request_key) VALUES($1,$2)",
+                            )
+                            .bind(user_id)
+                            .bind(key)
+                            .execute(&mut *tx)
+                            .await?;
+                            let saved=sqlx::query_as::<_,LearningSettings>(
+                                "UPDATE student_profiles SET cefr_level='A1' WHERE user_id=$1 AND cefr_level='Pre-A1' RETURNING cefr_level,english_variant")
+                                .bind(user_id).fetch_one(&mut *tx).await?;
+                            tx.commit().await?;
+                            return Ok(saved);
+                        }
+                        if current.cefr_level != CefrLevel::A1 || !sqlx::query_scalar::<_,bool>(
+                            "SELECT EXISTS(SELECT FROM pre_a1_promotions WHERE user_id=$1 AND request_key=$2)")
+                            .bind(user_id).bind(key).fetch_one(&mut *tx).await? {
+                            return Err(SaveLearningSettingsError::LevelLocked);
+                        }
+                        current.english_variant
+                    }
                 };
                 if current.english_variant == variant {
                     current

@@ -43,7 +43,7 @@ fn supply(row: Publication) -> Result<serde_json::Value, AppError> {
             publication_id: doc.publication_id,
             content: doc.question_content(Some(dialect))?,
         };
-        for level in ["A1", "A2", "B1", "B2", "C1", "C2"] {
+        for level in crate::cefr::LEVELS {
             let context = LearningContext {
                 cefr_level: level.into(),
                 english_variant: dialect.into(),
@@ -66,7 +66,7 @@ pub(crate) async fn ensure_supply(tx: &mut Tx<'_>, lists: &[Uuid]) -> Result<(),
          FROM learning_source.current_publications p
          WHERE p.is_next AND p.teaching_eligible
            AND p.entry_id IN (SELECT i.entry_id FROM wordlist_items i WHERE i.wordlist_id=ANY($1))
-           AND NOT EXISTS(SELECT FROM check_in_legacy_supply s WHERE s.publication_id=p.publication_id)
+           AND NOT EXISTS(SELECT FROM check_in_legacy_supply s WHERE s.publication_id=p.publication_id AND s.counts ?& ARRAY['Pre-A1/BrE','Pre-A1/AmE'])
          ORDER BY p.publication_id")
         .bind(lists).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
     if rows.is_empty() {
@@ -79,7 +79,7 @@ pub(crate) async fn ensure_supply(tx: &mut Tx<'_>, lists: &[Uuid]) -> Result<(),
     }
     sqlx::query(
         "INSERT INTO check_in_legacy_supply SELECT id,counts
-         FROM jsonb_to_recordset($1) AS x(id uuid,counts jsonb) ON CONFLICT DO NOTHING",
+         FROM jsonb_to_recordset($1) AS x(id uuid,counts jsonb) ON CONFLICT (publication_id) DO UPDATE SET counts=excluded.counts",
     )
     .bind(sqlx::types::Json(values))
     .execute(&mut **tx)

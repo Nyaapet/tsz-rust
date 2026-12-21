@@ -145,12 +145,17 @@ pub(super) async fn preview_in(
             practice_mode: Some(skills::MODE.into()),
             question_type: None,
         };
-        let (fresh, _, current, _) = skills::prepare(tx, auth, &request).await?;
-        if current.cefr_level != settings.cefr_level
-            || current.english_variant != settings.english_variant
+        let (current, access, count) =
+            service::plan_sources(tx, auth, &request.wordlist_ids).await?;
+        if settings.cefr_level != "Pre-A1"
+            && (current.cefr_level != settings.cefr_level
+                || current.english_variant != settings.english_variant)
         {
             return Err(conflict("学习等级或口音已变化，请按新设置创建任务"));
         }
+        let (fresh, _, _, _) =
+            skills::prepare_in_context(tx, auth.subject, &request, settings.clone(), access, count)
+                .await?;
         fresh
     } else if extra.follow_along.is_some() || extra.translation.is_some() {
         mixed_questions::refresh_pool(

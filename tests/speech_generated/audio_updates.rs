@@ -334,6 +334,45 @@ async fn delayed_updates_merge_and_reuse_final_effects_without_touching_publicat
 }
 
 #[sqlx::test]
+async fn pre_a1_audio_update_rechecks_editing_before_synthesis(pool: PgPool) {
+    let (actor, id, version, provider, storage) = setup(&pool).await;
+    let sentence = sentence(
+        &pool,
+        actor,
+        json!({"voices":[],"dubbing":{"area":"example","uk":{"mode":"inherit"},"us":{"mode":"inherit"}}}),
+    )
+    .await;
+    sqlx::query("UPDATE pre_a1_controls SET editing=true")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(r#"UPDATE lexicon.shared_sentences SET content=jsonb_set(content,'{level}','"Pre-A1"') WHERE id=$1"#)
+        .bind(sentence).execute(&pool).await.unwrap();
+    save(&pool, actor, group(id, version, 0), 0).await;
+    sqlx::query("UPDATE pre_a1_controls SET editing=false")
+        .execute(&pool)
+        .await
+        .unwrap();
+    due(&pool).await;
+    audio_updates::sweep(&pool, Some(provider.clone()), Some(storage.clone()))
+        .await
+        .unwrap();
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(current(&pool, sentence).await["voices"], json!([]));
+    sqlx::query("UPDATE pre_a1_controls SET editing=true")
+        .execute(&pool)
+        .await
+        .unwrap();
+    save(&pool, actor, group(id, version, 5), 1).await;
+    due(&pool).await;
+    audio_updates::sweep(&pool, Some(provider.clone()), Some(storage))
+        .await
+        .unwrap();
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    assert!(current(&pool, sentence).await["voices"][0]["audio_asset_id"].is_string());
+}
+
+#[sqlx::test]
 async fn delayed_updates_recheck_permissions_and_exclude_independent_targets(pool: PgPool) {
     let (actor, id, version, provider, storage) = setup(&pool).await;
     let inherited = sentence(

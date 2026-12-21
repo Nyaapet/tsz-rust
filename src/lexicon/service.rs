@@ -198,6 +198,7 @@ pub struct LexiconService {
     surface_snapshots: SurfaceSnapshotStore,
     surface_policies: SurfacePolicyStore,
     related_search_cursor_key: std::sync::Arc<[u8]>,
+    pre_a1_supported: bool,
     sentence_formatting_supported: bool,
     voice_versions_supported: bool,
     generated_audio_supported: bool,
@@ -289,6 +290,11 @@ impl LexiconService {
         self
     }
 
+    pub(crate) fn with_pre_a1_support(mut self, supported: bool) -> Self {
+        self.pre_a1_supported = supported;
+        self
+    }
+
     pub(crate) fn with_sentence_formatting_support(mut self, supported: bool) -> Self {
         self.sentence_formatting_supported = supported;
         self
@@ -309,6 +315,7 @@ impl LexiconService {
             surface_snapshots,
             surface_policies,
             related_search_cursor_key,
+            pre_a1_supported: false,
             sentence_formatting_supported: true,
             voice_versions_supported: true,
             generated_audio_supported: true,

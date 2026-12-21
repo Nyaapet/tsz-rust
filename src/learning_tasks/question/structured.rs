@@ -125,7 +125,7 @@ fn visible_correct_options(
 }
 
 pub(in crate::learning_tasks) fn within_level(value: &str, limit: &str) -> bool {
-    rank(value).zip(rank(limit)).is_some_and(|(v, l)| v <= l)
+    crate::cefr::within_level(value, limit)
 }
 
 /// Prefer the shortest approved, comprehensible definition; deduplicate variants in this sense.
@@ -141,7 +141,7 @@ pub(super) fn definitions<'a>(sense: &'a WordSenseV3, level: &str) -> Vec<&'a Wo
         .collect();
     defs.sort_by_key(|d| {
         let (id, text) = definition_text(d).expect("filtered Chinese definition");
-        (text.chars().count(), id)
+        (definition_level(d) == "Pre-A1", text.chars().count(), id)
     });
     defs
 }

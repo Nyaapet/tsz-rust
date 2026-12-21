@@ -50,6 +50,9 @@ impl UserRole {
 #[derive(sqlx::Type, Debug, Serialize, Deserialize, PartialEq, Clone, Copy, ToSchema)]
 #[sqlx(type_name = "text")]
 pub enum CefrLevel {
+    #[serde(rename = "Pre-A1")]
+    #[sqlx(rename = "Pre-A1")]
+    PreA1,
     A1,
     A2,
     B1,

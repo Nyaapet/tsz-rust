@@ -266,7 +266,7 @@ fn validate(content: &SharedSentenceContent) -> Result<(), AppError> {
     if !issues.is_empty() {
         return Err(invalid("英文语音或富文本设置无效"));
     }
-    if !["A1", "A2", "B1", "B2", "C1", "C2"].contains(&sentence.level.as_str()) {
+    if !crate::cefr::LEVELS.contains(&sentence.level.as_str()) {
         return Err(invalid("请选择例句等级"));
     }
     if !sentence.links.is_empty() {
@@ -628,6 +628,7 @@ pub(crate) async fn replace_dubbing_audio(
     let before: serde_json::Value =
         crate::lexicon::voice_versions::stored_dubbing(row.get("content"));
     crate::speech::audio_updates::ensure_audio_only(&before["en_text"], value)?;
+    crate::cefr::authorize_pre_a1_edit(tx, true, crate::cefr::contains_pre_a1(&before)).await?;
     let mut text: crate::lexicon::dto::EnglishTextV3 =
         serde_json::from_value(value.clone()).map_err(AppError::internal)?;
     audio::validate_assets(tx, actor, id, &mut text).await?;
@@ -812,7 +813,7 @@ pub async fn get(
     )
 }
 
-#[utoipa::path(post,path="/api/v1/admin/lexicon/sentences",tag="admin-lexicon",security(("bearer_auth"=[])),request_body=CreateSharedSentence,params(("X-TSZ-Voice-Models"=Option<String>,Header,description="v1 支持已验证模型；旧读取隐藏模型配置并保护旧写"),("X-TSZ-Voice-Versions"=Option<String>,Header,description="v1 返回命名版本；v2 另返回正式音频引用；v3 支持分组继承；v4 支持显式官方 ID 局部池与推荐来源；v5 支持多选推荐来源。与 X-TSZ-Voice-Locales:v1 组合支持原生英语地区及补充音频；旧客户端读取兼容视图并拒绝有损保存。 v5 为旧整份多选推荐模型；v6 使用逐侧继承/独立、推荐来源数组、发音来源及归属；旧客户端读取兼容视图并保护旧写。",example="v1"),("X-TSZ-Sentence-Formatting"=Option<String>,Header,description="v1 返回完整句子格式；缺省或未知值隐藏新增格式，并保护旧保存。",example="v1")),responses((status=200,body=SharedSentence),(status=400,description="内容或目标无效"),(status=401,description="未登录"),(status=403,description="管理员不可用或无权编辑目标词条"),(status=404,description="例句或词条不存在"),(status=409,description="版本或幂等冲突"),(status=422,description="请求结构无效")))]
+#[utoipa::path(post,path="/api/v1/admin/lexicon/sentences",tag="admin-lexicon",security(("bearer_auth"=[])),request_body=CreateSharedSentence,params(("x-tsz-next-pre-a1"=Option<String>,Header,description="v1 required for writing or replacing Pre-A1 material."),("X-TSZ-Voice-Models"=Option<String>,Header,description="v1 支持已验证模型；旧读取隐藏模型配置并保护旧写"),("X-TSZ-Voice-Versions"=Option<String>,Header,description="v1 返回命名版本；v2 另返回正式音频引用；v3 支持分组继承；v4 支持显式官方 ID 局部池与推荐来源；v5 支持多选推荐来源。与 X-TSZ-Voice-Locales:v1 组合支持原生英语地区及补充音频；旧客户端读取兼容视图并拒绝有损保存。 v5 为旧整份多选推荐模型；v6 使用逐侧继承/独立、推荐来源数组、发音来源及归属；旧客户端读取兼容视图并保护旧写。",example="v1"),("X-TSZ-Sentence-Formatting"=Option<String>,Header,description="v1 返回完整句子格式；缺省或未知值隐藏新增格式，并保护旧保存。",example="v1")),responses((status=200,body=SharedSentence),(status=400,description="内容或目标无效"),(status=401,description="未登录"),(status=403,description="管理员不可用或无权编辑目标词条"),(status=404,description="例句或词条不存在"),(status=409,description="版本或幂等冲突"),(status=422,description="请求结构无效")))]
 pub async fn create(
     State(state): State<AppState>,
     auth: AdminAuth,
@@ -864,6 +865,12 @@ pub async fn create(
     let mut tx = state.pool.begin().await.map_err(AppError::internal)?;
     let authorization = crate::admin::permissions::lock(&mut tx, admin.id).await?;
     authorization.require("sentences.create")?;
+    crate::cefr::authorize_pre_a1_edit(
+        &mut tx,
+        crate::cefr::supports_pre_a1(&headers),
+        input.content.sentence.level == "Pre-A1",
+    )
+    .await?;
     lock_targets(&mut tx, Some(&input.content), input.source_entry_id, None).await?;
     if let Some(source) = input.source_entry_id {
         writable_entry(&mut tx, source, &authorization).await?;
@@ -903,7 +910,7 @@ pub async fn create(
     formatting_response(&headers, StatusCode::OK, read(&state.pool, id).await?)
 }
 
-#[utoipa::path(put,path="/api/v1/admin/lexicon/sentences/{id}",tag="admin-lexicon",security(("bearer_auth"=[])),params(("id"=Uuid,Path),("X-TSZ-Voice-Models"=Option<String>,Header,description="v1 支持已验证模型；旧读取隐藏模型配置并保护旧写"),("X-TSZ-Voice-Versions"=Option<String>,Header,description="v1 返回命名版本；v2 另返回正式音频引用；v3 支持分组继承；v4 支持显式官方 ID 局部池与推荐来源；v5 支持多选推荐来源。与 X-TSZ-Voice-Locales:v1 组合支持原生英语地区及补充音频；旧客户端读取兼容视图并拒绝有损保存。 v5 为旧整份多选推荐模型；v6 使用逐侧继承/独立、推荐来源数组、发音来源及归属；旧客户端读取兼容视图并保护旧写。",example="v1"),("X-TSZ-Sentence-Formatting"=Option<String>,Header,description="v1 返回完整句子格式；缺省或未知值隐藏新增格式，并保护旧保存。",example="v1")),request_body=UpdateSharedSentence,responses((status=200,body=SharedSentence),(status=400,description="内容或目标无效"),(status=401,description="未登录"),(status=403,description="管理员不可用或无权编辑目标词条"),(status=404,description="例句或词条不存在"),(status=409,description="版本或幂等冲突"),(status=422,description="请求结构无效")))]
+#[utoipa::path(put,path="/api/v1/admin/lexicon/sentences/{id}",tag="admin-lexicon",security(("bearer_auth"=[])),params(("x-tsz-next-pre-a1"=Option<String>,Header,description="v1 required for writing or replacing Pre-A1 material."),("id"=Uuid,Path),("X-TSZ-Voice-Models"=Option<String>,Header,description="v1 支持已验证模型；旧读取隐藏模型配置并保护旧写"),("X-TSZ-Voice-Versions"=Option<String>,Header,description="v1 返回命名版本；v2 另返回正式音频引用；v3 支持分组继承；v4 支持显式官方 ID 局部池与推荐来源；v5 支持多选推荐来源。与 X-TSZ-Voice-Locales:v1 组合支持原生英语地区及补充音频；旧客户端读取兼容视图并拒绝有损保存。 v5 为旧整份多选推荐模型；v6 使用逐侧继承/独立、推荐来源数组、发音来源及归属；旧客户端读取兼容视图并保护旧写。",example="v1"),("X-TSZ-Sentence-Formatting"=Option<String>,Header,description="v1 返回完整句子格式；缺省或未知值隐藏新增格式，并保护旧保存。",example="v1")),request_body=UpdateSharedSentence,responses((status=200,body=SharedSentence),(status=400,description="内容或目标无效"),(status=401,description="未登录"),(status=403,description="管理员不可用或无权编辑目标词条"),(status=404,description="例句或词条不存在"),(status=409,description="版本或幂等冲突"),(status=422,description="请求结构无效")))]
 pub async fn update(
     State(state): State<AppState>,
     auth: AdminAuth,
@@ -961,6 +968,12 @@ pub async fn update(
     .await?;
     lock(&mut tx, id, input.base_revision).await?;
     let current = read_on(&mut tx, id).await?;
+    crate::cefr::authorize_pre_a1_edit(
+        &mut tx,
+        crate::cefr::supports_pre_a1(&headers),
+        current.content.sentence.level == "Pre-A1" || input.content.sentence.level == "Pre-A1",
+    )
+    .await?;
     crate::speech::dubbing::ensure_direct_phonemes_preserved(
         &serde_json::to_value(&current.content).map_err(AppError::internal)?,
         &serde_json::to_value(&input.content).map_err(AppError::internal)?,

@@ -242,18 +242,7 @@ async fn verify_recipients(
     d: &AssignmentDraft,
     people: &[Recipient],
 ) -> Result<()> {
-    let ids: Vec<_> = people.iter().map(|p| p.student_id).collect();
-    sqlx::query("SELECT id FROM users WHERE id=ANY($1) ORDER BY id FOR SHARE NOWAIT")
-        .bind(ids)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(|err| {
-            if err.as_database_error().and_then(|db| db.code()).as_deref() == Some("55P03") {
-                changed()
-            } else {
-                AppError::internal(err)
-            }
-        })?;
+    lock_recipients(tx, people).await?;
     let (_, latest) = targets(tx, owner, d, true).await?;
     if latest != people {
         return Err(changed());
@@ -280,8 +269,8 @@ async fn build(
     for profile in learners.values().filter_map(|r| r.profile.as_ref()) {
         *profiles.entry(profile.clone()).or_insert(0i64) += 1;
     }
-    let (scope, supply) =
-        assignment_pool::prepare(tx, owner, d, &profiles.keys().cloned().collect()).await?;
+    let enabled = super::enabled_profiles(tx, profiles.keys().cloned().collect()).await?;
+    let (scope, supply) = assignment_pool::prepare(tx, owner, d, &enabled).await?;
     let sources = source_labels(tx, &scope).await?;
     let sizes = counts(&scope);
     let groups = groups(d, &scope, &profiles, &supply)?;
@@ -328,6 +317,12 @@ async fn build(
         .filter(|k| !supply.values().any(|s| s.contains(k)))
         .collect();
     let mut blocking_reasons = vec![];
+    if profiles
+        .keys()
+        .any(|profile| profile.starts_with("Pre-A1/") && !sizes.contains_key(profile))
+    {
+        blocking_reasons.push("starter_no_questions".into());
+    }
     if participating == 0 {
         blocking_reasons.push("no_eligible".into())
     }

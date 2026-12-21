@@ -121,7 +121,8 @@ pub(crate) async fn project(
                     continue;
                 };
                 if ids.is_empty()
-                    || (skill && !structured::within_level(&sense.level, &context.cefr_level))
+                    || ((skill || context.cefr_level == "Pre-A1")
+                        && !structured::within_level(&sense.level, &context.cefr_level))
                 {
                     continue;
                 }
@@ -172,7 +173,8 @@ pub(crate) async fn project(
                     | WordDefinitionV3::ZhSentence {
                         id, content, level, ..
                     } if chinese_prompt(content.text())
-                        && (!skill || structured::within_level(level, &context.cefr_level))
+                        && ((!skill && context.cefr_level != "Pre-A1")
+                            || structured::within_level(level, &context.cefr_level))
                         && selection.is_none_or(|s| {
                             s.publication_id == source.publication_id
                                 && s.definition_ids.contains(id)
@@ -564,7 +566,7 @@ fn chinese_clues(
 ) -> Vec<TranslationClue> {
     // Select once when freezing the exercise. Review uses this same clue.
     let preferred = match level {
-        "A1" | "A2" => Style::WordForWord,
+        "Pre-A1" | "A1" | "A2" => Style::WordForWord,
         "C1" | "C2" => Style::AdaptedCreation,
         _ => Style::BalancedFluency,
     };

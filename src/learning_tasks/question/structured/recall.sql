@@ -5,7 +5,7 @@ WITH targets AS (
     FROM learning_source.next_choice_candidates c
     JOIN learning_source.next_entries e ON e.id=c.entry_id AND e.current_publication_id=c.publication_id
     CROSS JOIN LATERAL unnest(c.accepted_keys) term
-    WHERE c.entry_id=ANY($1) AND c.answer_profile=$2 AND c.level<=$3
+    WHERE c.entry_id=ANY($1) AND c.answer_profile=$2 AND c.level = ANY(public.cefr_levels_through($3))
     GROUP BY c.entry_id,c.part_of_speech
 ), evidence AS MATERIALIZED (
     SELECT t.entry_id,t.part_of_speech,s.domains,s.antonyms,s.meanings
@@ -35,7 +35,7 @@ CROSS JOIN LATERAL (
     FROM dictionary.choice_semantics s
     JOIN dictionary.datasets d ON d.id=s.dataset_id AND d.status='active'
     JOIN learning_source.next_choice_candidates c ON c.part_of_speech=f.part_of_speech
-        AND c.answer_profile=$2 AND c.level<=$3 AND lexicon.question_candidate_key_v1(c.spelling)=s.normalized_term
+        AND c.answer_profile=$2 AND c.level = ANY(public.cefr_levels_through($3)) AND lexicon.question_candidate_key_v1(c.spelling)=s.normalized_term
     JOIN learning_source.next_entries e ON e.id=c.entry_id AND e.current_publication_id=c.publication_id
     WHERE s.pos=f.part_of_speech AND c.entry_id<>f.entry_id
       AND (s.domains && f.domains OR s.normalized_term=ANY(f.related) OR s.antonyms && f.keys)

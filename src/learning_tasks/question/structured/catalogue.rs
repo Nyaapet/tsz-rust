@@ -257,6 +257,7 @@ impl Catalogue {
         };
         let mut rows = Vec::new();
         let mut positives = HashMap::new();
+        let mut higher_senses = HashSet::new();
         let target_ids: Vec<_> = ids
             .iter()
             .copied()
@@ -265,6 +266,7 @@ impl Catalogue {
         for chunk in target_ids.chunks(64) {
             let projected =
                 source::catalogue_candidates(tx, chunk, &ctx.english_variant, &targets).await?;
+            higher_senses.extend(projected.higher_senses);
             rows.extend(projected.regular);
             positives.extend(projected.structured_positives);
         }
@@ -292,7 +294,10 @@ impl Catalogue {
         }
         let remaining: Vec<_> = ids.into_iter().filter(|id| !targets.contains(id)).collect();
         for chunk in remaining.chunks(64) {
-            rows.extend(source::candidates(tx, chunk, "C2", &ctx.english_variant).await?);
+            let projected =
+                source::catalogue_candidates(tx, chunk, &ctx.english_variant, &targets).await?;
+            higher_senses.extend(projected.higher_senses);
+            rows.extend(projected.regular);
         }
         let outside: Vec<_> = rows
             .iter()
@@ -387,6 +392,11 @@ impl Catalogue {
                 .as_ref()
                 .and_then(|code| sub_pos_names.get(code))
                 .cloned();
+        }
+        // Higher senses still disambiguate spelling, but must not become visible choices.
+        if ctx.cefr_level == "Pre-A1" {
+            rows.retain(|r| !higher_senses.contains(&r.source.sense_id));
+            positives.retain(|_, r| !higher_senses.contains(&r.source.sense_id));
         }
         let reviews = if multi && !private {
             review::cached(

@@ -98,6 +98,7 @@ pub enum ErrorCode {
     TaxonomyConflict,
     AnnotationConflict,
     RevisionConflict,
+    PreA1Unavailable,
     CefrLevelLocked,
     ReferenceConflict,
     RelationPrebindingFanoutExceeded,
@@ -174,7 +175,7 @@ pub struct ErrorDescriptor {
 }
 
 impl ErrorCode {
-    pub const ALL: [Self; 152] = [
+    pub const ALL: [Self; 153] = [
         Self::NotFound,
         Self::InvalidJson,
         Self::InvalidRequestBody,
@@ -261,6 +262,7 @@ impl ErrorCode {
         Self::TaxonomyConflict,
         Self::AnnotationConflict,
         Self::RevisionConflict,
+        Self::PreA1Unavailable,
         Self::CefrLevelLocked,
         Self::ReferenceConflict,
         Self::RelationPrebindingFanoutExceeded,
@@ -764,6 +766,11 @@ impl ErrorCode {
             Self::RevisionConflict => (
                 "revision_conflict",
                 "Revision conflict",
+                StatusCode::CONFLICT,
+            ),
+            Self::PreA1Unavailable => (
+                "pre_a1_unavailable",
+                "Pre-A1 is not available",
                 StatusCode::CONFLICT,
             ),
             Self::CefrLevelLocked => (
@@ -1330,6 +1337,18 @@ impl AppError {
     /// 内部原因仅写服务端日志，对外固定为 internal_error。
     pub fn internal<E: Into<anyhow::Error>>(source: E) -> Self {
         let source = source.into();
+        if source
+            .downcast_ref::<sqlx::Error>()
+            .and_then(|e| e.as_database_error())
+            .and_then(|e| e.constraint())
+            == Some("pre_a1_control")
+        {
+            return Self::conflict(
+                ErrorCode::PreA1Unavailable,
+                Some("level"),
+                "Pre-A1 is not available",
+            );
+        }
         let timeout = matches!(
             crate::safe_log::error_kind(source.as_ref()),
             "database_pool_timeout" | "database_statement_timeout" | "database_lock_timeout"

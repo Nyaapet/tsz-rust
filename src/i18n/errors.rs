@@ -90,6 +90,7 @@ pub fn title(code: ErrorCode, locale: Locale) -> &'static str {
         TaxonomyConflict => ("同类别的编码或名称已存在", "同類別的編碼或名稱已存在"),
         AnnotationConflict => ("词条标注需要确认", "詞條標註需要確認"),
         RevisionConflict => ("内容版本已变化", "內容版本已變更"),
+        PreA1Unavailable => ("英语启蒙暂未开放", "英語啟蒙暫未開放"),
         CefrLevelLocked => ("初始 CEFR 等级已锁定", "初始 CEFR 等級已鎖定"),
         ReferenceConflict => ("引用存在冲突", "引用發生衝突"),
         RelationPrebindingFanoutExceeded => ("关联数量超出上限", "關聯數量超出上限"),

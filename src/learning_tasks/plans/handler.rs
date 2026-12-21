@@ -112,6 +112,11 @@ fn reuse_handwriting(headers: &HeaderMap) -> bool {
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/v1/me/starter-course", get(super::starter::course))
+        .route(
+            "/api/v1/me/starter-course/practice",
+            post(super::starter::practice),
+        )
         .route("/api/v1/me/study-overview", get(study::overview))
         .route("/api/v1/me/study-tasks", get(study::tasks))
         .route("/api/v1/me/class-tasks/{id}", get(study::class_detail))

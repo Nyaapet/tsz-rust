@@ -524,7 +524,11 @@ async fn lookup_candidates(
                     pos_id: pos.pos_id,
                     pos: pos.pos.clone(),
                     gloss: gloss.to_owned(),
-                    level: level.to_owned(),
+                    level: if level == "Pre-A1" && sense.level != "Pre-A1" {
+                        sense.level.clone()
+                    } else {
+                        level.to_owned()
+                    },
                 });
             }
             for form in pos.forms.unwrap_or_default() {

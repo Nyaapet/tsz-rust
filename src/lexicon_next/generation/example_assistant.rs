@@ -111,7 +111,14 @@ impl NextExampleAssistantInput {
                 || change.before == change.after
                 || change.after.trim() != change.after
                 || language::text(&change.after, 500).is_err()
-                || (change.field == NextExampleAssistantField::Level && !valid_level(&change.after))
+                || (change.field == NextExampleAssistantField::Level
+                    && (!valid_level(&change.after)
+                        || (change.after == "Pre-A1"
+                            && !self
+                                .generation
+                                .example_options
+                                .as_ref()
+                                .is_some_and(|o| o.levels.iter().any(|v| v == "Pre-A1")))))
             {
                 return Err(unavailable());
             }

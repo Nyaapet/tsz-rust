@@ -182,9 +182,9 @@ impl LexiconRepository {
                        WHERE pos.entry_id = entry.id
                    ), ARRAY[]::text[]) AS pos_list,
                    COALESCE((
-                       SELECT array_agg(DISTINCT sense.level ORDER BY sense.level)
-                       FROM lexicon.senses sense
-                       WHERE sense.entry_id = entry.id
+                       SELECT array_agg(l ORDER BY ord)
+                       FROM unnest(public.cefr_levels_through('C2')) WITH ORDINALITY AS level(l,ord)
+                       WHERE EXISTS (SELECT FROM lexicon.senses sense WHERE sense.entry_id = entry.id AND sense.level=l)
                    ), ARRAY[]::text[]) AS levels,
                    -- V3 列表的方言摘要按变化组当前设置聚合：step 1 的英美选择只是建条快照，
                    -- 之后各组在词形步各改各的。组上的 spelling_mode 是 NOT NULL，不用滤空。

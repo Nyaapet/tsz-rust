@@ -42,7 +42,7 @@ pub(super) async fn load(
     let plans: Vec<PlanRow> = sqlx::query_as(
         "SELECT id,name,task_type,wordlist_ids,daily_question_count,ends_at,state,revision,created_at,
                 NULLIF(question_type,'spelling_zh_to_en') AS question_type,
-                skill_text_config,generation_policy,choice_policy,follow_along_mode,translation_mode,start_date,end_date
+                skill_text_config,generation_policy,choice_policy,follow_along_mode,translation_mode,start_date,end_date,settings_snapshot->>'cefr_level' AS plan_level
          FROM learning_tasks WHERE user_id=$1 AND id=ANY($2) AND wordlist_ids=$3
             AND (NOT $4 OR state='active')
             AND private_practice.readable(user_id,wordlist_ids)
@@ -160,6 +160,11 @@ pub(super) async fn load(
     } else {
         None
     };
+    let legacy_levels: HashMap<_, _> = plans
+        .iter()
+        .filter(|p| p.meta.generation_policy == "legacy_v1")
+        .map(|p| (p.task.id, p.meta.plan_level.clone()))
+        .collect();
     let mut counts = HashMap::new();
     let metadata_ms = start.elapsed().as_millis() as u64 - begin_ms;
     let mut items = Vec::with_capacity(plans.len());
@@ -211,7 +216,7 @@ pub(super) async fn load(
         }
     }
     if matches!(view, View::Board(_)) {
-        check_legacy_starts(&mut tx, auth, lists, &mut items).await?;
+        check_legacy_starts(&mut tx, auth, lists, &mut items, &legacy_levels).await?;
     }
     // Recheck permissions after potentially slow source resolution, without
     // carrying over any run-specific deletion grace to the source cards.
@@ -242,6 +247,7 @@ async fn check_legacy_starts(
     auth: &AuthUser,
     lists: &[Uuid],
     plans: &mut [LearningPlan],
+    levels: &HashMap<Uuid, Option<String>>,
 ) -> Result<(), AppError> {
     use crate::error::ErrorCode;
     fn needs_pool(p: &LearningPlan) -> bool {
@@ -257,21 +263,29 @@ async fn check_legacy_starts(
     if !plans.iter().any(needs_pool) {
         return Ok(());
     }
-    let supply = match service::pool_for(tx, auth, lists).await {
-        Ok((pool, _, _)) => pool.candidates.len() as i64,
-        // Missing sources or a pool above the legacy entry/question limits
-        // disable this group only. Propagate auth and infrastructure failures.
-        Err(e)
-            if matches!(
-                e.code(),
-                ErrorCode::LearningRunUnavailable | ErrorCode::InvalidRequestBody
-            ) =>
-        {
-            0
-        }
-        Err(e) => return Err(e),
-    };
+    let mut supplies = HashMap::new();
     for p in plans.iter_mut().filter(|p| needs_pool(p)) {
+        let level = levels[&p.task.id].as_deref();
+        let supply = if let Some(n) = supplies.get(&level) {
+            *n
+        } else {
+            let supply = match service::legacy_pool(tx, auth, lists, level).await {
+                Ok((pool, _, _)) => pool.candidates.len() as i64,
+                // Missing sources or a pool above the legacy entry/question limits
+                // disable this group only. Propagate auth and infrastructure failures.
+                Err(e)
+                    if matches!(
+                        e.code(),
+                        ErrorCode::LearningRunUnavailable | ErrorCode::InvalidRequestBody
+                    ) =>
+                {
+                    0
+                }
+                Err(e) => return Err(e),
+            };
+            supplies.insert(level, supply);
+            supply
+        };
         let target = p.task.daily_question_count.map(i64::from).unwrap_or(supply);
         p.can_start = target > 0 && supply >= target;
         p.today_available_count = if p.can_start { target } else { 0 };

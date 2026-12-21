@@ -1139,7 +1139,7 @@ impl Pool {
         let ids:Vec<Uuid>=sqlx::query_scalar(
         "SELECT DISTINCT c.entry_id FROM learning_source.next_choice_candidates c
         JOIN learning_source.current_publications p ON p.publication_id=c.publication_id AND p.entry_id=c.entry_id
-        WHERE c.answer_profile=$1 AND c.level<=$2 AND c.part_of_speech=$3 AND p.is_next AND p.teaching_eligible
+        WHERE c.answer_profile=$1 AND c.level = ANY(public.cefr_levels_through($2)) AND c.part_of_speech=$3 AND p.is_next AND p.teaching_eligible
         AND NOT (c.entry_id=ANY($4))
         AND ($5 OR EXISTS (SELECT FROM dictionary.entry_contents d JOIN dictionary.datasets ds ON ds.id=d.dataset_id
               WHERE ds.status='active' AND d.normalized_term=lexicon.question_candidate_key_v1(c.spelling)))

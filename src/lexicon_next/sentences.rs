@@ -26,6 +26,9 @@ pub(super) fn supports_details(headers: &HeaderMap) -> bool {
         .get(DETAILS_HEADER)
         .is_some_and(|value| value == "v1")
 }
+pub(super) fn has_pre_a1(draft: &NextSentenceDraft) -> bool {
+    draft.variants.iter().any(|v| v.level == "Pre-A1")
+}
 fn for_client(mut sentence: NextSentence, headers: &HeaderMap) -> NextSentence {
     if !supports_details(headers) {
         for variant in &mut sentence.draft.variants {
@@ -95,7 +98,7 @@ pub(super) fn valid_source_segments(text: &str, associations: &[NextSentenceAnno
     })
 }
 
-const LEVELS: &[&str] = &["A1", "A2", "B1", "B2", "C1", "C2"];
+const LEVELS: &[&str] = &crate::cefr::LEVELS;
 const COLUMNS: &str = "s.id,s.target_language,s.owner_id,s.revision,s.updated_at,s.document,(SELECT count(*) FROM lexicon_next.sentence_references r WHERE r.sentence_id=s.id) AS reference_count";
 
 pub(super) fn decode(row: sqlx::postgres::PgRow) -> Result<NextSentence, AppError> {
@@ -356,8 +359,11 @@ pub(super) fn dedicated_target_allowed(
         })
 }
 
-async fn get(pool: &PgPool, id: Uuid) -> Result<NextSentence, AppError> {
-    let mut tx = super::repository::read_snapshot(pool).await?;
+async fn get(
+    conn: &mut PgConnection,
+    id: Uuid,
+    headers: &HeaderMap,
+) -> Result<NextSentence, AppError> {
     let mut query = QueryBuilder::<Postgres>::new("SELECT ");
     query
         .push(COLUMNS)
@@ -365,13 +371,13 @@ async fn get(pool: &PgPool, id: Uuid) -> Result<NextSentence, AppError> {
         .push_bind(id);
     let row = query
         .build()
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *conn)
         .await
         .map_err(AppError::internal)?
         .ok_or_else(|| AppError::not_found("例句不存在"))?;
     let mut sentence = decode(row)?;
-    hydrate_associations(&mut tx, std::slice::from_mut(&mut sentence)).await?;
-    tx.commit().await.map_err(AppError::internal)?;
+    hydrate_associations(conn, std::slice::from_mut(&mut sentence)).await?;
+    super::require_pre_a1(super::supports_pre_a1(headers), has_pre_a1(&sentence.draft))?;
     Ok(sentence)
 }
 
@@ -737,7 +743,7 @@ pub(super) fn merge_variant(
     Ok(())
 }
 
-#[utoipa::path(get,path="/api/v1/admin/lexicon-next/sentences/{id}",tag="admin-lexicon-next",security(("bearer_auth"=[])),params(("id"=Uuid,Path),("x-tsz-next-sentence-details"=Option<String>, Header, description="v1 negotiates sentence_details: freedom, taxonomy and manual source metadata. Omission hides metadata; legacy writes to enhanced content are refused.")),responses((status=200,body=NextSentence),(status=401),(status=403),(status=404)))]
+#[utoipa::path(get,path="/api/v1/admin/lexicon-next/sentences/{id}",tag="admin-lexicon-next",security(("bearer_auth"=[])),params(("x-tsz-next-pre-a1"=Option<String>,Header,description="v1 enables Pre-A1 levels. Unnegotiated readers receive a restricted view or capability_unavailable. Saving a draft containing hidden levels requires v1."),("id"=Uuid,Path),("x-tsz-next-sentence-details"=Option<String>, Header, description="v1 negotiates sentence_details: freedom, taxonomy and manual source metadata. Omission hides metadata; legacy writes to enhanced content are refused.")),responses((status=422,description="capability_unavailable"),(status=200,body=NextSentence),(status=401),(status=403),(status=404)))]
 pub async fn read(
     State(state): State<AppState>,
     auth: AdminAuth,
@@ -748,20 +754,27 @@ pub async fn read(
         .await?
         .require("sentences.access")?;
     super::practice_copy::require_scope(&state, &headers, auth.subject, &[id]).await?;
+    let mut tx = super::repository::read_snapshot(&state.pool).await?;
+    let sentence = get(&mut tx, id, &headers).await?;
+    tx.commit().await.map_err(AppError::internal)?;
     Ok((
         [(VARY, DETAILS_HEADER)],
-        Json(for_client(get(&state.pool, id).await?, &headers)),
+        Json(for_client(sentence, &headers)),
     )
         .into_response())
 }
 
-#[utoipa::path(post,path="/api/v1/admin/lexicon-next/sentences",tag="admin-lexicon-next",security(("bearer_auth"=[])),request_body=CreateNextSentence,params(("X-TSZ-Test-Run"=Option<String>, Header, description="专用测试管理员的独占批次"),("x-tsz-next-sentence-details"=Option<String>, Header, description="v1 negotiates sentence_details: freedom, taxonomy and manual source metadata. Omission hides metadata; legacy writes to enhanced content are refused.")),responses((status=201,body=NextSentence),(status=401),(status=403),(status=409),(status=422)))]
+#[utoipa::path(post,path="/api/v1/admin/lexicon-next/sentences",tag="admin-lexicon-next",security(("bearer_auth"=[])),request_body=CreateNextSentence,params(("x-tsz-next-pre-a1"=Option<String>,Header,description="v1 enables Pre-A1 levels. Unnegotiated readers receive a restricted view or capability_unavailable. Saving a draft containing hidden levels requires v1."),("X-TSZ-Test-Run"=Option<String>, Header, description="专用测试管理员的独占批次"),("x-tsz-next-sentence-details"=Option<String>, Header, description="v1 negotiates sentence_details: freedom, taxonomy and manual source metadata. Omission hides metadata; legacy writes to enhanced content are refused.")),responses((status=201,body=NextSentence),(status=401),(status=403),(status=409),(status=422)))]
 pub async fn create(
     State(state): State<AppState>,
     auth: AdminAuth,
     headers: HeaderMap,
     ApiJson(mut input): ApiJson<CreateNextSentence>,
 ) -> Result<Response, AppError> {
+    super::require_pre_a1(
+        super::supports_pre_a1(&headers),
+        input.variant.level == "Pre-A1",
+    )?;
     require_details(&input.variant, &input.medium_locale, &headers)?;
     sentence_details::normalize(&mut input.variant)?;
     language::require_language(&input.target_language)?;
@@ -795,6 +808,12 @@ pub async fn create(
             "例句身份已属于其他资源",
         ));
     }
+    super::authorize_pre_a1_edit(
+        &mut tx,
+        super::supports_pre_a1(&headers),
+        has_pre_a1(&draft),
+    )
+    .await?;
     let inserted=sqlx::query("INSERT INTO lexicon_next.sentences(id,target_language,owner_id,revision,document,create_digest) VALUES($1,$2,$3,1,$4,$5) ON CONFLICT(id) DO NOTHING").bind(input.id).bind(&input.target_language).bind(auth.subject).bind(serde_json::to_value(&draft).map_err(AppError::internal)?).bind(&digest).execute(&mut *tx).await.map_err(AppError::internal)?.rows_affected();
     if inserted == 0 {
         let existing: (Uuid, Vec<u8>) = sqlx::query_as(
@@ -833,16 +852,17 @@ pub async fn create(
             .await
             .map_err(AppError::internal)?;
     }
+    let sentence = get(&mut tx, input.id, &headers).await?;
     tx.commit().await.map_err(AppError::internal)?;
     Ok((
         StatusCode::CREATED,
         [(VARY, DETAILS_HEADER)],
-        Json(for_client(get(&state.pool, input.id).await?, &headers)),
+        Json(for_client(sentence, &headers)),
     )
         .into_response())
 }
 
-#[utoipa::path(put,path="/api/v1/admin/lexicon-next/sentences/{id}",tag="admin-lexicon-next",security(("bearer_auth"=[])),params(("X-TSZ-Test-Run"=Option<String>, Header, description="专用测试管理员的独占批次"),("id"=Uuid,Path),("x-tsz-next-sentence-details"=Option<String>, Header, description="v1 negotiates sentence_details: freedom, taxonomy and manual source metadata. Omission hides metadata; legacy writes to enhanced content are refused.")),request_body=SaveNextSentence,responses((status=200,body=NextSentence),(status=401),(status=403),(status=404),(status=409),(status=422)))]
+#[utoipa::path(put,path="/api/v1/admin/lexicon-next/sentences/{id}",tag="admin-lexicon-next",security(("bearer_auth"=[])),params(("x-tsz-next-pre-a1"=Option<String>,Header,description="v1 enables Pre-A1 levels. Unnegotiated readers receive a restricted view or capability_unavailable. Saving a draft containing hidden levels requires v1."),("X-TSZ-Test-Run"=Option<String>, Header, description="专用测试管理员的独占批次"),("id"=Uuid,Path),("x-tsz-next-sentence-details"=Option<String>, Header, description="v1 negotiates sentence_details: freedom, taxonomy and manual source metadata. Omission hides metadata; legacy writes to enhanced content are refused.")),request_body=SaveNextSentence,responses((status=200,body=NextSentence),(status=401),(status=403),(status=404),(status=409),(status=422)))]
 pub async fn save(
     State(state): State<AppState>,
     auth: AdminAuth,
@@ -850,6 +870,10 @@ pub async fn save(
     headers: HeaderMap,
     ApiJson(mut input): ApiJson<SaveNextSentence>,
 ) -> Result<Response, AppError> {
+    super::require_pre_a1(
+        super::supports_pre_a1(&headers),
+        input.variant.level == "Pre-A1",
+    )?;
     require_details(&input.variant, &input.medium_locale, &headers)?;
     sentence_details::normalize(&mut input.variant)?;
     if input.expected_revision < 1 {
@@ -884,6 +908,12 @@ pub async fn save(
     }
     let mut draft: NextSentenceDraft =
         serde_json::from_value(document).map_err(AppError::internal)?;
+    super::authorize_pre_a1_edit(
+        &mut tx,
+        super::supports_pre_a1(&headers),
+        has_pre_a1(&draft) || input.variant.level == "Pre-A1",
+    )
+    .await?;
     if let Some(position) = draft
         .variants
         .iter()
@@ -907,10 +937,11 @@ pub async fn save(
     )
     .await?;
     sqlx::query("UPDATE lexicon_next.sentences SET revision=revision+1,document=$2,updated_at=clock_timestamp() WHERE id=$1").bind(id).bind(serde_json::to_value(draft).map_err(AppError::internal)?).execute(&mut *tx).await.map_err(AppError::internal)?;
+    let sentence = get(&mut tx, id, &headers).await?;
     tx.commit().await.map_err(AppError::internal)?;
     Ok((
         [(VARY, DETAILS_HEADER)],
-        Json(for_client(get(&state.pool, id).await?, &headers)),
+        Json(for_client(sentence, &headers)),
     )
         .into_response())
 }

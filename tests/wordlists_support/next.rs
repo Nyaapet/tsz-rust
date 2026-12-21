@@ -57,6 +57,7 @@ pub async fn scoped_command(
         request = request.header("X-TSZ-Test-Run", run);
     }
     for capability in [
+        "pre-a1",
         "forms",
         "medium-ownership",
         "sense-groups",

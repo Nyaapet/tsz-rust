@@ -45,7 +45,7 @@ fn rich(text: &str) -> Result<RichTextV3, AppError> {
     decode(json!({"version":2,"text":text,"annotations":[]}))
 }
 fn level(value: &str) -> bool {
-    matches!(value, "A1" | "A2" | "B1" | "B2" | "C1" | "C2")
+    crate::cefr::rank(value).is_some()
 }
 
 fn origins(entry: &NextEntry, medium: &str) -> Vec<(Uuid, NextAgentSenseContext)> {

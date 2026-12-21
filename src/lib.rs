@@ -4,6 +4,7 @@ pub mod api;
 pub mod auth;
 pub mod avatar;
 pub mod catalog;
+mod cefr;
 pub mod check_ins;
 pub mod coins;
 pub mod config;
@@ -150,6 +151,11 @@ pub fn router(state: AppState) -> Router {
             get(user::handler::me)
                 .patch(user::handler::update_profile)
                 .layer(axum::extract::DefaultBodyLimit::max(2 * 1024)),
+        )
+        .route(
+            "/api/v1/me/learning-settings/promote",
+            axum::routing::post(user::handler::promote)
+                .layer(axum::extract::DefaultBodyLimit::max(2048)),
         )
         .route(
             "/api/v1/me/learning-settings",

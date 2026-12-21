@@ -244,7 +244,7 @@ pub(super) async fn prepare(
                         } else {
                             FollowAlongLocale::EnUs
                         };
-                        let prompts = task_prompts(tx, &ids, locale).await?;
+                        let prompts = task_prompts(tx, &ids, locale, &settings.cefr_level).await?;
                         readings
                             .iter()
                             .filter_map(|c| {
