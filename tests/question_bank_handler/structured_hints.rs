@@ -482,7 +482,20 @@ async fn check_in_counts_single_choice_replacements(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
+    let cached_version = || {
+        sqlx::query_scalar::<_, Value>(
+        "SELECT version FROM study_replacement_cache WHERE cycle_id IN (SELECT id FROM learning_cycles WHERE task_id=$1)",
+    ).bind(tid).fetch_one(&pool)
+    };
+    let prior = cached_version().await.unwrap();
+    tsz_rust::check_ins::backfill(&pool).await.unwrap();
+    let warmed = cached_version().await.unwrap();
+    assert_ne!(
+        prior, warmed,
+        "a changed catalogue must be refreshed before the first board read"
+    );
     let changed = structured_request(&f, "GET", board, Value::Null).await;
+    assert_eq!(cached_version().await.unwrap(), warmed);
     let detail = structured_request(&f, "GET", &format!("{path}/{tid}"), Value::Null).await;
     assert_eq!(
         changed["items"][0]["total"], detail["today_available_count"],

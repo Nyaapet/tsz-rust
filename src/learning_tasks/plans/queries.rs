@@ -655,14 +655,14 @@ pub struct PlanFilter {
     pub include_translation: bool,
 }
 
-async fn page_rows(
+pub(super) async fn page_rows(
     tx: &mut Tx<'_>,
     auth: &AuthUser,
     state: LearningTaskState,
     p: u32,
     s: u32,
     filter: &PlanFilter,
-    view: batch::View<'_>,
+    include_direct: bool,
 ) -> Result<Vec<(Uuid, Vec<Uuid>)>, AppError> {
     // The home page can resume wordlist practice, but it must not take up a personal task slot.
     sqlx::query_as(
@@ -682,7 +682,7 @@ async fn page_rows(
     .bind(filter.include_configured)
     .bind(filter.include_follow_along)
     .bind(filter.include_translation)
-    .bind(matches!(view, batch::View::Featured))
+    .bind(include_direct)
     .bind(i64::from(s))
     .bind(i64::from(p - 1) * i64::from(s))
     .bind(filter.include_adaptive)
@@ -697,34 +697,18 @@ async fn page_rows(
 pub(super) async fn board_plans(
     app: &crate::state::AppState,
     auth: &AuthUser,
-    filter: PlanFilter,
+    rows: Vec<(Uuid, Vec<Uuid>)>,
     history: bool,
     activity: &[super::study::Activity],
     day: chrono::NaiveDate,
     requested: Instant,
 ) -> Result<Vec<Arc<LearningPlan>>, AppError> {
     let pool = &app.pool;
-    let mut tx = begin_plan_read(pool, auth, &[]).await?;
     let state = if history {
         LearningTaskState::Archived
     } else {
         LearningTaskState::Active
     };
-    let rows = page_rows(
-        &mut tx,
-        auth,
-        state,
-        1,
-        u32::MAX,
-        &filter,
-        if activity.iter().any(|m| m.direct) {
-            batch::View::Featured
-        } else {
-            batch::View::Board(&app.board_reads.fingerprints)
-        },
-    )
-    .await?;
-    tx.commit().await.map_err(AppError::internal)?;
     let mut visible: HashMap<_, _> = rows.into_iter().collect();
     let mut groups = HashMap::<Vec<Uuid>, Vec<Uuid>>::new();
     let mut direct = Vec::new();
@@ -806,7 +790,7 @@ pub(super) async fn featured(
         1,
         20,
         &filter,
-        batch::View::Featured,
+        true,
     )
     .await?;
     tx.commit().await.map_err(AppError::internal)?;
@@ -859,7 +843,7 @@ pub async fn list(
     .fetch_one(&mut *tx)
     .await
     .map_err(AppError::internal)?;
-    let page_rows = page_rows(&mut tx, auth, state, p, s, &filter, batch::View::Full).await?;
+    let page_rows = page_rows(&mut tx, auth, state, p, s, &filter, false).await?;
     tx.commit().await.map_err(AppError::internal)?;
     let pagination_ms = started.elapsed().as_millis() as u64;
     // A private practice grant changes the transaction-local publication view.

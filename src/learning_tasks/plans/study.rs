@@ -336,7 +336,15 @@ async fn candidates(
     .map_err(AppError::internal)?;
     let mut entries = vec![];
     let history = view == StudyView::History;
-    if source != StudyFilter::Personal {
+    if source != StudyFilter::Personal
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM class_works WHERE student_id=$1)",
+        )
+        .bind(auth.subject)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(AppError::internal)?
+    {
         let ids =
             practice::task_ids_by_history(&mut tx, auth.subject, "", day, history, v2).await?;
         let works = practice::load(
@@ -383,18 +391,29 @@ async fn candidates(
         .bind(at)
         .fetch_all(&mut *tx).await.map_err(AppError::internal)?
     };
-    tx.commit().await.map_err(AppError::internal)?;
-    if !meta.is_empty() {
-        let plans = queries::board_plans(
-            state,
+    let visible = if meta.is_empty() {
+        vec![]
+    } else {
+        queries::page_rows(
+            &mut tx,
             auth,
-            plan_filter(headers),
-            history,
-            &meta,
-            day,
-            request.requested,
+            if history {
+                LearningTaskState::Archived
+            } else {
+                LearningTaskState::Active
+            },
+            1,
+            u32::MAX,
+            &plan_filter(headers),
+            overview,
         )
-        .await?;
+        .await?
+    };
+    tx.commit().await.map_err(AppError::internal)?;
+    if !visible.is_empty() {
+        let plans =
+            queries::board_plans(state, auth, visible, history, &meta, day, request.requested)
+                .await?;
         let by_id: HashMap<_, _> = meta.into_iter().map(|m| (m.id, m)).collect();
         for p in plans {
             let Some(m) = by_id.get(&p.task.id) else {
