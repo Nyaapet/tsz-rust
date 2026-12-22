@@ -19,7 +19,15 @@ use utoipa::{IntoParams, ToSchema};
 
 pub async fn backfill(pool: &sqlx::PgPool) -> Result<(), AppError> {
     legacy::backfill_legacy(pool).await?;
-    crate::learning_tasks::plans::backfill_replacements(pool).await
+    crate::learning_tasks::plans::backfill_replacements(pool).await?;
+    // Bound startup work. The worker continues sweeping after handoff.
+    if let Err(error) = crate::learning_tasks::plans::warm_next_board(pool, None).await {
+        tracing::warn!(
+            event = "study_warm_failed",
+            status = error.status_code().as_u16()
+        );
+    }
+    Ok(())
 }
 
 #[derive(Serialize, ToSchema, PartialEq)]

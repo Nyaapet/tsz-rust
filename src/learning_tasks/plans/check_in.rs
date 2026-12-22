@@ -41,6 +41,17 @@ pub(super) async fn board_version(
         .iter()
         .filter_map(|u| u.question.publication_id)
         .collect();
+    let inputs = board_inputs(tx, &publications).await?;
+    Ok(serde_json::json!([
+        2,
+        inputs,
+        task.revision,
+        lists,
+        targets
+    ]))
+}
+
+async fn board_inputs(tx: &mut Tx<'_>, publications: &[Uuid]) -> Result<String, AppError> {
     let inputs: String = sqlx::query_scalar(
         "SELECT encode(sha256(convert_to(jsonb_build_array(
             (SELECT coalesce(sum(revision),0) FROM learning_source.choice_preview_catalogue_version),
@@ -53,13 +64,7 @@ pub(super) async fn board_version(
                FROM learning_source.multiselect_review_jobs WHERE publication_id=ANY($1))
         )::text, 'UTF8')), 'hex')",
     ).bind(publications).fetch_one(&mut **tx).await.map_err(AppError::internal)?;
-    Ok(serde_json::json!([
-        2,
-        inputs,
-        task.revision,
-        lists,
-        targets
-    ]))
+    Ok(inputs)
 }
 
 pub(super) async fn cache_groups(
@@ -119,7 +124,7 @@ pub(crate) async fn refresh_check_in_replacements(
                UNION ALL SELECT task_id FROM check_in_replacements WHERE dependencies @> ARRAY[$1::uuid]
            ) ORDER BY t.id")
         .bind(entry).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
-    project(tx, affected, false).await
+    project(tx, affected, Projection::Publication).await
 }
 
 // Existing plans may have lost an option before this migration was installed.
@@ -145,12 +150,23 @@ pub(crate) async fn backfill_replacements(pool: &PgPool) -> Result<(), AppError>
             return Ok(());
         };
         cursor = Some(last.task.id);
-        project(&mut tx, batch, true).await?;
+        project(&mut tx, batch, Projection::Backfill).await?;
         tx.commit().await.map_err(AppError::internal)?;
     }
 }
 
-async fn project(tx: &mut Tx<'_>, affected: Vec<Affected>, backfill: bool) -> Result<(), AppError> {
+#[derive(Clone, Copy, PartialEq)]
+enum Projection {
+    Publication,
+    Backfill,
+    BoardOnly,
+}
+
+async fn project(
+    tx: &mut Tx<'_>,
+    affected: Vec<Affected>,
+    mode: Projection,
+) -> Result<(), AppError> {
     for Affected {
         user_id,
         task,
@@ -169,6 +185,13 @@ async fn project(tx: &mut Tx<'_>, affected: Vec<Affected>, backfill: bool) -> Re
         let questions: Vec<_> = rows.iter().map(|u| &u.question).collect();
         let access = projection_sources(tx, user_id, &task.wordlist_ids, &questions).await?;
         let version = board_version(tx, &task, &access, &rows).await?;
+        if mode == Projection::BoardOnly
+            && (access.practice_run.is_some()
+                || access.lists.len() != task.wordlist_ids.len()
+                || stale_targets(&rows, &access).is_empty())
+        {
+            continue;
+        }
         let replacements = replacement_options(
             tx,
             &task,
@@ -186,6 +209,9 @@ async fn project(tx: &mut Tx<'_>, affected: Vec<Affected>, backfill: bool) -> Re
             // Use the pre-computation stamp so later review results cannot
             // be attributed to a calculation which did not observe them.
             cache_groups(tx, cycle.id, &version, &board_groups(&replacements)).await?;
+        }
+        if mode == Projection::BoardOnly {
+            continue;
         }
         let mut groups = serde_json::Map::new();
         let mut dependencies = std::collections::BTreeSet::new();
@@ -218,10 +244,107 @@ async fn project(tx: &mut Tx<'_>, affected: Vec<Affected>, backfill: bool) -> Re
         .bind(cycle.id)
         .bind(sqlx::types::Json(groups))
         .bind(Vec::from_iter(dependencies))
-        .bind(backfill)
+        .bind(mode == Projection::Backfill)
         .execute(&mut **tx)
         .await
         .map_err(AppError::internal)?;
     }
     Ok(())
+}
+
+// A catalogue change can affect a distractor without touching the task's
+// recorded dependencies. Recheck one existing projection at a time. The
+// handler still verifies the full stamp and handles a concurrent miss.
+pub(crate) async fn warm_next_board(
+    pool: &PgPool,
+    after: Option<Uuid>,
+) -> Result<Option<Uuid>, AppError> {
+    let mut tx = pool.begin().await.map_err(AppError::internal)?;
+    let next: Option<(Uuid, Option<String>, Vec<Uuid>)> = sqlx::query_as(
+        "SELECT c.id,
+            CASE WHEN b.version->>0='2' AND b.version->2=to_jsonb(t.revision)
+              AND b.version->3=(
+                SELECT jsonb_agg(jsonb_build_array(w.id,jsonb_build_array(w.revision,
+                         CASE WHEN w.owner_user_id IS DISTINCT FROM t.user_id
+                              THEN w.learning_public_generation END)) ORDER BY l.pos)
+                FROM unnest(t.wordlist_ids) WITH ORDINALITY l(id,pos)
+                JOIN wordlists w ON w.id=l.id)
+            THEN b.version->>1 END,
+            ARRAY(SELECT DISTINCT publication_id FROM learning_cycle_units
+                WHERE cycle_id=c.id AND publication_id IS NOT NULL)
+         FROM study_replacement_cache b JOIN learning_cycles c ON c.id=b.cycle_id
+         JOIN learning_tasks t ON t.id=c.task_id
+         WHERE ($1::uuid IS NULL OR c.id>$1) AND c.state='active' AND t.state='active'
+           AND t.question_type='multi_select_en_to_zh'
+           AND (t.ends_at IS NULL OR t.ends_at>clock_timestamp())
+           AND NOT EXISTS (SELECT FROM private_practice.grants g WHERE g.wordlist_id=ANY(t.wordlist_ids))
+         ORDER BY c.id LIMIT 1",
+    ).bind(after).fetch_optional(&mut *tx).await.map_err(AppError::internal)?;
+    let Some((cycle, previous, publications)) = next else {
+        return Ok(None);
+    };
+    let current = board_inputs(&mut tx, &publications).await?;
+    if previous.as_deref() != Some(&current) {
+        let affected = sqlx::query_as::<_, Affected>(
+            "SELECT t.*,t.settings_snapshot->>'cefr_level' AS plan_level
+             FROM learning_tasks t JOIN learning_cycles c ON c.task_id=t.id
+             WHERE c.id=$1 AND c.state='active' AND t.state='active'
+               AND NOT EXISTS (SELECT FROM private_practice.grants g WHERE g.wordlist_id=ANY(t.wordlist_ids))
+             FOR SHARE OF t,c SKIP LOCKED",
+        ).bind(cycle).fetch_all(&mut *tx).await.map_err(AppError::internal)?;
+        // Avoid waiting behind a live writer and do not let one bad cycle
+        // starve later cycles. Dropping this transaction rolls back all work.
+        sqlx::query("SET LOCAL lock_timeout = '250ms'")
+            .execute(&mut *tx)
+            .await
+            .map_err(AppError::internal)?;
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            project(&mut tx, affected, Projection::BoardOnly),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(
+                    event = "study_warm_failed",
+                    status = error.status_code().as_u16()
+                );
+                return Ok(Some(cycle));
+            }
+            Err(_) => {
+                tracing::warn!(event = "study_warm_timeout");
+                return Ok(Some(cycle));
+            }
+        }
+    }
+    tx.commit().await.map_err(AppError::internal)?;
+    Ok(Some(cycle))
+}
+
+pub(crate) fn run_board_worker(pool: PgPool, workers: &mut crate::deployment_workers::Workers) {
+    workers.spawn("learning_tasks/board_replacements", |mut stop| async move {
+        let mut cursor = None;
+        loop {
+            let delay = if cursor.is_some() { 1 } else { 30 };
+            if !crate::deployment_workers::next(
+                &mut stop,
+                tokio::time::sleep(std::time::Duration::from_secs(delay)),
+            )
+            .await
+            {
+                break;
+            }
+            match warm_next_board(&pool, cursor).await {
+                Ok(next) => cursor = next,
+                Err(error) => {
+                    tracing::warn!(
+                        event = "study_warm_failed",
+                        status = error.status_code().as_u16()
+                    );
+                    cursor = None;
+                }
+            }
+        }
+    });
 }

@@ -69,6 +69,7 @@ pub(crate) async fn run(
         tasks: JoinSet::new(),
     };
     tracing::info!(port, event = "deployment_workers_started");
+    crate::learning_tasks::plans::run_board_worker(state.pool.clone(), &mut workers);
     crate::learning_memory::retention::run_worker(state.pool.clone(), &mut workers);
     crate::learning_tasks::question::structured::run_multiselect_review_worker(
         state.clone(),

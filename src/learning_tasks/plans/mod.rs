@@ -4,7 +4,9 @@
 mod adaptive_pool;
 pub(crate) mod admission;
 mod check_in;
-pub(crate) use check_in::{backfill_replacements, refresh_check_in_replacements};
+pub(crate) use check_in::{
+    backfill_replacements, refresh_check_in_replacements, run_board_worker, warm_next_board,
+};
 pub mod dto;
 pub mod handler;
 pub(crate) mod mixed_questions;
