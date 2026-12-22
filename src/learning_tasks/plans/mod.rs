@@ -122,6 +122,7 @@ async fn units_subset(
     .map_err(AppError::internal)
 }
 enum ReplacementUse {
+    MasteryBoard,
     Availability,
     Materialize,
 }
@@ -181,13 +182,55 @@ async fn replacement_options(
     if stale.is_empty() {
         return Ok(result);
     }
-    let settings =
+    let settings: LearningContext =
         serde_json::from_value(cycle.settings_snapshot.clone()).map_err(AppError::internal)?;
     // Keep all sources for ambiguity checks and distractors. Only the stale
     // targets need new candidates when reporting availability.
     let targets =
-        matches!(purpose, ReplacementUse::Availability).then(|| stale.keys().copied().collect());
+        (!matches!(purpose, ReplacementUse::Materialize)).then(|| stale.keys().copied().collect());
     let start = std::time::Instant::now();
+    // Mastery cards count eligible senses, irrespective of question type.
+    // Generate actual spelling substitutions before searching for distractors.
+    // Only a complete set proves availability. Coverage and issuance need
+    // the original preference order and structure groups.
+    if matches!(purpose, ReplacementUse::MasteryBoard)
+        && crate::question_bank::learning::multi_allows_spelling(plan.choice_policy.as_deref())
+        && access.practice_run.is_none()
+    {
+        let sources = access.learning_sources(&settings.english_variant)?;
+        let spelling = structured::configured_pool(
+            tx,
+            &sources,
+            &settings,
+            &service::structured_custom(access),
+            structured::PoolOptions {
+                spelling: true,
+                multiple: false,
+                prepare: false,
+                strict_private: false,
+            },
+            targets.as_ref(),
+            None,
+        )
+        .await?;
+        for candidate in spelling.candidates {
+            if let Some(id) = candidate.target().and_then(|key| stale.get(&key)) {
+                result.insert(*id, candidate);
+            }
+        }
+        if result.len() == stale.len() {
+            tracing::info!(
+                event = "plan_replacements",
+                targets = stale.len(),
+                replaced = result.len(),
+                availability_only = true,
+                strategy = "spelling",
+                elapsed_ms = start.elapsed().as_millis() as u64
+            );
+            return Ok(result);
+        }
+        result.clear();
+    }
     let pool = service::structured_candidates(
         tx,
         access,

@@ -204,7 +204,11 @@ impl CycleView {
                 plan_meta,
                 rows,
                 access,
-                super::ReplacementUse::Availability,
+                if is_board && plan_meta.generation_policy == mastery::MODE {
+                    super::ReplacementUse::MasteryBoard
+                } else {
+                    super::ReplacementUse::Availability
+                },
             )
             .await?;
             let groups = super::check_in::board_groups(&candidates);

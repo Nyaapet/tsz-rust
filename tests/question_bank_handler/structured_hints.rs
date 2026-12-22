@@ -457,6 +457,74 @@ async fn daily_with_withdrawn_option(pool: &PgPool, f: &Fixture, limit: i32) -> 
 }
 
 #[sqlx::test]
+async fn study_board_recomputes_missing_spelling_supply_before_distractor_search(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let list = structured_cricket_list(&pool, &f).await;
+    let mut body = json!({
+        "task_type":"daily", "wordlist_ids":[list], "practice_mode":"mastery_v1",
+        "daily_question_count":2, "schedule":null, "question_type":"multi_select_en_to_zh",
+        "choice_policy":"mixed_tiered_v1"
+    });
+    let root = "/api/v1/me/learning-plans";
+    let preview = structured_request(&f, "POST", &format!("{root}/preview"), body.clone()).await;
+    body["name"] = json!("同步替补");
+    body["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    body["idempotency_key"] = json!(Uuid::now_v7());
+    let plan = structured_request(&f, "POST", root, body).await;
+    let cycle: Uuid = serde_json::from_value(plan["current_cycle"]["id"].clone()).unwrap();
+    let polo: Uuid =
+        sqlx::query_scalar("SELECT id FROM lexicon_next.entries WHERE headword='polo'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    wordlists_support::next::set_archived(&pool, polo, true).await;
+    let lost: i64 = sqlx::query_scalar("SELECT count(*) FROM learning_cycle_units WHERE cycle_id=$1 AND NOT check_in_available(answer_snapshot,true)")
+        .bind(cycle).fetch_one(&pool).await.unwrap();
+    assert_eq!(lost, 2);
+    sqlx::query("DELETE FROM study_replacement_cache WHERE cycle_id=$1")
+        .bind(cycle)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE dictionary.choice_semantics IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let path = "/api/v1/me/study-tasks";
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        structured_request(&f, "GET", path, Value::Null),
+    )
+    .await;
+    gate.rollback().await.unwrap();
+    let page = read.expect("both missing targets have live spelling replacements");
+    assert_eq!(page["items"][0]["total"], 2);
+    assert_eq!(page["items"][0]["blocked"], false);
+
+    // The previously unambiguous clue now names another word too.
+    wordlists_support::next::published_entry(&pool, "rival", &["板球"]).await;
+    let changed = structured_request(&f, "GET", path, Value::Null).await;
+    assert_eq!(changed["items"][0]["total"], 1, "{changed}");
+    assert_eq!(changed["items"][0]["blocked"], true);
+    let detail = structured_request(
+        &f,
+        "GET",
+        &format!("{root}/{}", plan["task"]["id"].as_str().unwrap()),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        changed["items"][0]["total"],
+        detail["today_available_count"]
+    );
+    assert_eq!(
+        changed["items"][0]["blocked"],
+        detail["current_cycle"]["blocked_count"].as_i64().unwrap() > 0
+    );
+}
+
+#[sqlx::test]
 async fn study_board_cold_mastery_skips_only_irrelevant_replacements(pool: PgPool) {
     let f = fixture(&pool).await;
     let plan = daily_with_withdrawn_option(&pool, &f, 2).await;
