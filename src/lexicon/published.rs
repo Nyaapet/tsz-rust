@@ -110,12 +110,21 @@ pub(crate) async fn lock_learning_entries(
     .map_err(AppError::internal)?;
     Ok(legacy + next.len())
 }
+/// Match the transaction-local gate of private_practice.current_publications.
+/// Planning its private joins for every public point lookup is expensive.
+pub(crate) async fn private_scope(tx: &mut Transaction<'_, Postgres>) -> Result<bool, AppError> {
+    sqlx::query_scalar("SELECT nullif(current_setting('tsz.practice_run',true),'') IS NOT NULL")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::internal)
+}
+
 pub(crate) async fn read_learning_in(
     tx: &mut Transaction<'_, Postgres>,
     ids: &[Uuid],
 ) -> Result<HashMap<Uuid, CurrentPublication>, AppError> {
     lock_learning_entries(tx, ids).await?;
-    read_learning_snapshot(tx, ids).await
+    read_documents(tx, ids, ids.len() <= 64).await
 }
 
 /// For a read-only catalogue snapshot whose version is rechecked before use.
@@ -140,11 +149,11 @@ async fn read_documents(
     ids: &[Uuid],
     point_lookup: bool,
 ) -> Result<HashMap<Uuid, CurrentPublication>, AppError> {
-    let query = if point_lookup {
+    let query = if point_lookup && !private_scope(tx).await? {
         "SELECT p.entry_id,p.publication_id,p.wordlist_archive_generation,p.snapshot,p.is_next,p.teaching_eligible
          FROM unnest($1::uuid[]) AS i(id)
          CROSS JOIN LATERAL (
-             SELECT * FROM private_practice.current_publications WHERE entry_id=i.id OFFSET 0
+             SELECT * FROM learning_source.current_publications WHERE entry_id=i.id OFFSET 0
          ) p"
     } else {
         "SELECT entry_id,publication_id,wordlist_archive_generation,snapshot,is_next,teaching_eligible FROM private_practice.current_publications WHERE entry_id=ANY($1)"

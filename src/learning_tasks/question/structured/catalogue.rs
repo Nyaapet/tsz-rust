@@ -202,12 +202,7 @@ impl Catalogue {
         multi: bool,
         spelling_targets: Option<&HashSet<LearningTarget>>,
     ) -> Result<Self, AppError> {
-        let private: bool = sqlx::query_scalar(
-            "SELECT nullif(current_setting('tsz.practice_run',true),'') IS NOT NULL",
-        )
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(AppError::internal)?;
+        let private = crate::lexicon::published::private_scope(tx).await?;
         let contrast = if multi {
             contrast::Contrast::open(tx).await?
         } else {
