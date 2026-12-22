@@ -505,7 +505,7 @@ async fn add_choice_sources(
         published::lock_learning_entries(tx, &multi_ids).await?;
         // A large ANY list can turn the publication view into a catalogue
         // scan. Keep each option lookup correlated after locking the batch.
-        let query = if cache.is_some() && access.practice_run.is_none() {
+        let query = if access.practice_run.is_none() && !published::private_scope(tx).await? {
             "SELECT p.entry_id,p.publication_id FROM unnest($1::uuid[]) i(id)
              CROSS JOIN LATERAL (
                  SELECT entry_id,publication_id FROM learning_source.current_publications

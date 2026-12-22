@@ -487,7 +487,9 @@ async fn study_board_recomputes_missing_spelling_supply_before_distractor_search
         .await
         .unwrap();
     let mut gate = pool.begin().await.unwrap();
-    sqlx::query("LOCK TABLE dictionary.choice_semantics IN ACCESS EXCLUSIVE MODE")
+    // Public spelling replacements need neither the distractor search nor
+    // documents owned by a private practice grant.
+    sqlx::query("LOCK TABLE dictionary.choice_semantics, private_practice.documents IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *gate)
         .await
         .unwrap();
