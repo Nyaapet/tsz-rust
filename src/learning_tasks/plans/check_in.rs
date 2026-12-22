@@ -261,7 +261,16 @@ pub(crate) async fn warm_next_board(
 ) -> Result<Option<Uuid>, AppError> {
     let mut tx = pool.begin().await.map_err(AppError::internal)?;
     let next: Option<(Uuid, Option<String>, Vec<Uuid>)> = sqlx::query_as(
-        "SELECT c.id,b.version->>1,ARRAY(SELECT DISTINCT publication_id FROM learning_cycle_units
+        "SELECT c.id,
+            CASE WHEN b.version->>0='2' AND b.version->2=to_jsonb(t.revision)
+              AND b.version->3=(
+                SELECT jsonb_agg(jsonb_build_array(w.id,jsonb_build_array(w.revision,
+                         CASE WHEN w.owner_user_id IS DISTINCT FROM t.user_id
+                              THEN w.learning_public_generation END)) ORDER BY l.pos)
+                FROM unnest(t.wordlist_ids) WITH ORDINALITY l(id,pos)
+                JOIN wordlists w ON w.id=l.id)
+            THEN b.version->>1 END,
+            ARRAY(SELECT DISTINCT publication_id FROM learning_cycle_units
                 WHERE cycle_id=c.id AND publication_id IS NOT NULL)
          FROM study_replacement_cache b JOIN learning_cycles c ON c.id=b.cycle_id
          JOIN learning_tasks t ON t.id=c.task_id

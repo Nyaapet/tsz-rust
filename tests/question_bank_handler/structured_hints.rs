@@ -494,8 +494,16 @@ async fn check_in_counts_single_choice_replacements(pool: PgPool) {
         prior, warmed,
         "a changed catalogue must be refreshed before the first board read"
     );
+    sqlx::query("UPDATE learning_tasks SET name='改名后的计划',revision=revision+1 WHERE id=$1")
+        .bind(tid)
+        .execute(&pool)
+        .await
+        .unwrap();
+    tsz_rust::check_ins::backfill(&pool).await.unwrap();
+    let renamed = cached_version().await.unwrap();
+    assert_ne!(renamed, warmed);
     let changed = structured_request(&f, "GET", board, Value::Null).await;
-    assert_eq!(cached_version().await.unwrap(), warmed);
+    assert_eq!(cached_version().await.unwrap(), renamed);
     let detail = structured_request(&f, "GET", &format!("{path}/{tid}"), Value::Null).await;
     assert_eq!(
         changed["items"][0]["total"], detail["today_available_count"],
@@ -510,7 +518,11 @@ async fn check_in_counts_single_choice_replacements(pool: PgPool) {
         &f,
         "POST",
         &format!("{path}/{}/runs", plan["task"]["id"].as_str().unwrap()),
-        learning_tasks_support::start_body(None),
+        {
+            let mut request = learning_tasks_support::start_body(None);
+            request["expected_revision"] = detail["task"]["revision"].clone();
+            request
+        },
     )
     .await;
     assert_eq!(run["target_count"], 5, "{run}");
