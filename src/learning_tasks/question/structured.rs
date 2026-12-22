@@ -414,8 +414,15 @@ pub(crate) async fn configured_pool(
         Dialect::Us
     };
     let materials = load_materials(sources, ctx);
-    let mut catalog =
-        catalogue::Catalogue::load(tx, &materials, custom, ctx, include_multi_select).await?;
+    let mut catalog = catalogue::Catalogue::load_for_targets(
+        tx,
+        &materials,
+        custom,
+        ctx,
+        include_multi_select,
+        if include_multi_select { None } else { targets },
+    )
+    .await?;
     let policy = if catalog.private && include_multi_select {
         curated::Policy::load(tx).await?
     } else {

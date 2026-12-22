@@ -191,6 +191,17 @@ impl Catalogue {
         ctx: &LearningContext,
         multi: bool,
     ) -> Result<Self, AppError> {
+        Self::load_for_targets(tx, materials, custom, ctx, multi, None).await
+    }
+
+    pub(super) async fn load_for_targets(
+        tx: &mut Tx<'_>,
+        materials: &HashMap<(Uuid, Uuid, Uuid), Material<'_>>,
+        custom: &[Candidate],
+        ctx: &LearningContext,
+        multi: bool,
+        spelling_targets: Option<&HashSet<LearningTarget>>,
+    ) -> Result<Self, AppError> {
         let private: bool = sqlx::query_scalar(
             "SELECT nullif(current_setting('tsz.practice_run',true),'') IS NOT NULL",
         )
@@ -211,7 +222,15 @@ impl Catalogue {
         let mut ids: BTreeSet<Uuid> = local.iter().copied().collect();
         let mut glosses = BTreeSet::new();
 
-        for material in materials.values() {
+        // Only the requested clues and their equivalents can collide with a
+        // spelling fallback. Keep every local word, relation and custom rival.
+        let focus = spelling_targets.map(|targets| {
+            targets
+                .iter()
+                .map(|&(entry, pos, sense, _)| (entry, pos, sense))
+                .collect::<HashSet<_>>()
+        });
+        for (key, material) in materials {
             ids.extend(
                 material
                     .sense
@@ -219,9 +238,13 @@ impl Catalogue {
                     .iter()
                     .filter_map(|r| r.target_word_id),
             );
-            glosses.extend(material.clues.iter().map(|c| key_v1(&c.text)));
+            if focus.as_ref().is_none_or(|keys| keys.contains(key)) {
+                glosses.extend(material.clues.iter().map(|c| key_v1(&c.text)));
+            }
         }
-        glosses.extend(custom.iter().map(|c| key_v1(&c.prompt.definition)));
+        if focus.is_none() {
+            glosses.extend(custom.iter().map(|c| key_v1(&c.prompt.definition)));
+        }
         let publications = materials
             .values()
             .map(|m| m.publication)
@@ -229,7 +252,17 @@ impl Catalogue {
         let mut equivalents =
             source::sense_equivalents(tx, &publications.iter().copied().collect::<Vec<_>>())
                 .await?;
-        glosses.extend(equivalents.values().flatten().map(|s| key_v1(s)));
+        if let Some(keys) = &focus {
+            for key in keys {
+                if let Some(material) = materials.get(key)
+                    && let Some(terms) = equivalents.get(&(material.publication, material.sense.id))
+                {
+                    glosses.extend(terms.iter().map(|s| key_v1(s)));
+                }
+            }
+        } else {
+            glosses.extend(equivalents.values().flatten().map(|s| key_v1(s)));
+        }
         let glosses: Vec<_> = glosses.into_iter().collect();
         // Competitors can live outside the learner's lists and above their level.
         // This index holds definitions from every known sense, plus equivalent terms.
