@@ -79,7 +79,10 @@ struct CycleView {
 
 enum CycleRead<'a> {
     Full,
-    Board(Option<&'a mut BoardSources>),
+    Board {
+        sources: Option<&'a mut BoardSources>,
+        idle_mastery: Option<&'a mastery::CycleProgress>,
+    },
 }
 
 impl CycleView {
@@ -94,10 +97,17 @@ impl CycleView {
     ) -> Result<Self, AppError> {
         let start = Instant::now();
         let refs: Vec<_> = rows.iter().map(|u| &u.question).collect();
-        let is_board = matches!(read, CycleRead::Board(_));
+        let is_board = matches!(read, CycleRead::Board { .. });
+        let (sources, idle_mastery) = match read {
+            CycleRead::Full => (None, None),
+            CycleRead::Board {
+                sources,
+                idle_mastery,
+            } => (sources, idle_mastery),
+        };
         let full;
-        let compact = matches!(read, CycleRead::Board(Some(_)));
-        let access = if let CycleRead::Board(Some(sources)) = read {
+        let compact = sources.is_some();
+        let access = if let Some(sources) = sources {
             sources.cycle(tx, &refs).await?
         } else {
             full = sources_for_units(tx, auth, &t.wordlist_ids, &refs).await?;
@@ -124,6 +134,48 @@ impl CycleView {
         } else {
             None
         };
+        if cached.is_none()
+            && version.is_some()
+            && let Some(progress) = idle_mastery
+        {
+            // A daily mastery card exposes a capped total and a boolean, never
+            // the exact number of blocked units. Prove both from live sources.
+            // No current run can lend grace. Never persist this lower bound.
+            let available: HashSet<_> = refs
+                .iter()
+                .filter(|q| access.can_practice(q))
+                .map(|q| q.id)
+                .collect();
+            let limit = mastery_limit(t);
+            let full_day = progress
+                .eligible
+                .iter()
+                .filter(|id| available.contains(*id))
+                .take(limit)
+                .count()
+                == limit;
+            let blocked = rows.iter().any(|unit| {
+                unit.practice_success_days != 2
+                    && !available.contains(&unit.question.id)
+                    && !unit
+                        .question
+                        .answer_snapshot
+                        .get("multi_select")
+                        .is_some_and(serde_json::Value::is_object)
+            });
+            if full_day && blocked {
+                tracing::info!(
+                    event = "study_replacements_unneeded",
+                    units = rows.len(),
+                    sources_ms
+                );
+                return Ok(Self {
+                    mastery: true,
+                    available,
+                    replacements: HashMap::new(),
+                });
+            }
+        }
         let refreshed;
         let (access, version) = if compact && stale && cached.is_none() {
             // Only candidate regeneration needs the full documents. Recompute
@@ -269,6 +321,10 @@ pub async fn detail(pool: &PgPool, auth: &AuthUser, id: Uuid) -> Result<Learning
         .ok_or_else(|| AppError::not_found("任务不存在"))
 }
 
+fn mastery_limit(task: &LearningTask) -> usize {
+    task.daily_question_count.unwrap_or(20).min(20) as usize
+}
+
 async fn plan_view(
     tx: &mut Tx<'_>,
     auth: &AuthUser,
@@ -298,7 +354,14 @@ async fn plan_view(
             &rows,
             &m,
             if board {
-                CycleRead::Board(sources.take())
+                CycleRead::Board {
+                    sources: sources.take(),
+                    idle_mastery: progress.as_ref().filter(|_| {
+                        rr.is_none()
+                            && t.task_type == LearningTaskType::Daily
+                            && m.generation_policy == mastery::MODE
+                    }),
+                }
             } else {
                 CycleRead::Full
             },
@@ -401,9 +464,7 @@ async fn plan_view(
                 .as_ref()
                 .map_or(0, |r| i64::from(r.target_count) - r.answered_count)
         } else if open && started && !done {
-            available
-                .min(i64::from(t.daily_question_count.unwrap_or(20)))
-                .min(20)
+            available.min(mastery_limit(&t) as i64)
         } else {
             0
         };

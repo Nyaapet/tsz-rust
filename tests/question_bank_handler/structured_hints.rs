@@ -422,39 +422,94 @@ async fn check_in_preserves_daily_batch_with_a_spelling_replacement(pool: PgPool
     assert_eq!(m["days"][0]["total"], replacement["target_count"], "{m}");
 }
 
-#[sqlx::test]
-async fn check_in_counts_single_choice_replacements(pool: PgPool) {
-    let f = fixture(&pool).await;
-    let list = structured_cricket_list(&pool, &f).await;
+async fn daily_with_withdrawn_option(pool: &PgPool, f: &Fixture, limit: i32) -> Value {
+    let list = structured_cricket_list(pool, f).await;
     let list_id: Uuid = serde_json::from_value(list.clone()).unwrap();
     for (pos, id) in f.entries.iter().enumerate() {
         sqlx::query("INSERT INTO wordlist_items(wordlist_id,entry_id,position) VALUES($1,$2,$3)")
             .bind(list_id)
             .bind(id)
             .bind(pos as i32 + 1)
-            .execute(&pool)
+            .execute(pool)
             .await
             .unwrap();
     }
     let mut body = json!({
         "task_type":"daily", "wordlist_ids":[list], "practice_mode":"mastery_v1",
-        "daily_question_count":5, "schedule":null, "question_type":"multi_select_en_to_zh",
+        "daily_question_count":limit, "schedule":null, "question_type":"multi_select_en_to_zh",
         "choice_policy":"multi_single_v1"
     });
     let path = "/api/v1/me/learning-plans";
-    let preview = structured_request(&f, "POST", &format!("{path}/preview"), body.clone()).await;
+    let preview = structured_request(f, "POST", &format!("{path}/preview"), body.clone()).await;
     body["idempotency_key"] = json!(Uuid::now_v7());
     body["name"] = json!("替代题检查");
     body["accept_partial_choice"] = json!(true);
     body["preview_fingerprint"] = preview["preview_fingerprint"].clone();
-    let plan = structured_request(&f, "POST", path, body).await;
+    let plan = structured_request(f, "POST", path, body).await;
     let polo: Uuid =
         sqlx::query_scalar("SELECT id FROM lexicon_next.entries WHERE headword='polo'")
-            .fetch_one(&pool)
+            .fetch_one(pool)
             .await
             .unwrap();
-    wordlists_support::next::set_archived(&pool, polo, true).await;
+    wordlists_support::next::set_archived(pool, polo, true).await;
 
+    plan
+}
+
+#[sqlx::test]
+async fn study_board_cold_mastery_skips_only_irrelevant_replacements(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let plan = daily_with_withdrawn_option(&pool, &f, 2).await;
+    let cycle: Uuid = serde_json::from_value(plan["current_cycle"]["id"].clone()).unwrap();
+    let board = "/api/v1/me/study-tasks";
+    let clear = || {
+        sqlx::query("DELETE FROM study_replacement_cache WHERE cycle_id=$1")
+            .bind(cycle)
+            .execute(&pool)
+    };
+    clear().await.unwrap();
+    // Enough for today, but replacements alone determine the blocked flag.
+    let before = structured_request(&f, "GET", board, Value::Null).await;
+    assert_eq!(before["items"][0]["blocked"], false, "{before}");
+    assert_eq!(before["items"][0]["total"], 2);
+    assert_eq!(clear().await.unwrap().rows_affected(), 1);
+
+    // One lost membership cannot be repaired by replacing a distractor.
+    sqlx::query("UPDATE wordlist_items SET learning_membership_id=gen_random_uuid()
+                 WHERE wordlist_id=(SELECT source_wordlist_id FROM learning_cycle_units WHERE cycle_id=$1 LIMIT 1)
+                   AND entry_id=$2")
+        .bind(cycle).bind(f.entries[0]).execute(&pool).await.unwrap();
+    let detail = structured_request(
+        &f,
+        "GET",
+        &format!(
+            "/api/v1/me/learning-plans/{}",
+            plan["task"]["id"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(detail["today_available_count"], 2, "{detail}");
+    assert_eq!(detail["current_cycle"]["blocked_count"], 1);
+    let (page, overview) = tokio::join!(
+        structured_request(&f, "GET", board, Value::Null),
+        structured_request(&f, "GET", "/api/v1/me/study-overview", Value::Null)
+    );
+    assert_eq!(overview["featured"], page["items"][0]);
+    assert_eq!(page["items"][0]["blocked"], true);
+    assert_eq!(page["items"][0]["total"], 2);
+    assert_eq!(
+        clear().await.unwrap().rows_affected(),
+        0,
+        "a capped, definitely blocked board should not rebuild the cache"
+    );
+}
+
+#[sqlx::test]
+async fn check_in_counts_single_choice_replacements(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let plan = daily_with_withdrawn_option(&pool, &f, 5).await;
+    let path = "/api/v1/me/learning-plans";
     // Simulate a stale batch predating the calendar migration. No new
     // entry event or visit to a practice page should be required.
     let tid: Uuid = serde_json::from_value(plan["task"]["id"].clone()).unwrap();

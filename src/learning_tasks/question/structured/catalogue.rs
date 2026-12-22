@@ -27,7 +27,7 @@ pub(super) struct Catalogue {
 
 #[derive(Default)]
 pub(super) struct CandidateSemantics {
-    pub evidence: HashMap<Vec<String>, Evidence>,
+    pub evidence: HashMap<Vec<String>, std::sync::Arc<Evidence>>,
     pub contexts: HashMap<String, Option<Context>>,
 }
 
@@ -65,7 +65,11 @@ async fn unindexed_recall_seeds<'a>(
         if let std::collections::hash_map::Entry::Vacant(slot) =
             semantics.evidence.entry(r.accepted_spellings.clone())
         {
-            slot.insert(Evidence::load_for_structure(tx, &r.accepted_spellings).await?);
+            slot.insert(
+                Evidence::load_for_structure(tx, &r.accepted_spellings)
+                    .await?
+                    .into(),
+            );
         }
         let context = semantics.evidence[&r.accepted_spellings].recall_context(&r.part_of_speech);
         let seed = seeds
@@ -675,17 +679,32 @@ impl Catalogue {
         } else {
             &mut self.distractor_semantics
         };
-        for r in rows {
-            if !semantics.evidence.contains_key(&r.accepted_spellings) {
-                let evidence = if positive {
-                    Evidence::load_for_structure(tx, &r.accepted_spellings).await?
-                } else {
-                    Evidence::load_structured_distractor(tx, &r.accepted_spellings).await?
-                };
-                semantics
-                    .evidence
-                    .insert(r.accepted_spellings.clone(), evidence);
+        // Replacement searches may consider hundreds of options. Bound
+        // document and dictionary reads, keeping each alias group intact.
+        let missing: BTreeSet<_> = rows
+            .iter()
+            .map(|r| r.source.entry_id)
+            .filter(|id| !self.synonyms.contains_key(id))
+            .collect();
+        let ids: Vec<_> = missing.into_iter().collect();
+        for chunk in ids.chunks(64) {
+            let docs = crate::lexicon::published::read_learning_in(tx, chunk).await?;
+            for id in chunk {
+                self.synonyms
+                    .insert(*id, source::published_synonyms(docs.get(id))?);
             }
+        }
+        for chunk in rows.chunks(64) {
+            let groups = chunk
+                .iter()
+                .filter(|r| !semantics.evidence.contains_key(&r.accepted_spellings))
+                .map(|r| r.accepted_spellings.clone())
+                .collect();
+            semantics
+                .evidence
+                .extend(Evidence::structured_groups(tx, groups, positive).await?);
+        }
+        for r in rows {
             if !semantics.contexts.contains_key(&r.candidate_ref) {
                 let terms: &[String] = self
                     .equivalents
@@ -693,11 +712,6 @@ impl Catalogue {
                     .map_or(&[], Vec::as_slice);
                 let mapped = semantics.evidence[&r.accepted_spellings].sense_context(r, terms);
                 semantics.contexts.insert(r.candidate_ref.clone(), mapped);
-            }
-            if let std::collections::hash_map::Entry::Vacant(slot) =
-                self.synonyms.entry(r.source.entry_id)
-            {
-                slot.insert(source::synonym_refs(tx, r.source.entry_id).await?);
             }
         }
         Ok(())

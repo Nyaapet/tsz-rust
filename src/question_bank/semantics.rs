@@ -451,11 +451,14 @@ impl Evidence {
         Self::load_evidence(tx, spellings, true, true, false).await
     }
 
-    pub(crate) async fn load_structured_distractor(
+    // Both structured roles need topics, but only positive options may
+    // derive evidence from an unindexed public dictionary record.
+    pub(crate) async fn structured_groups(
         tx: &mut Tx<'_>,
-        spellings: &[String],
-    ) -> Result<Self, AppError> {
-        Self::load_evidence(tx, spellings, false, true, false).await
+        groups: HashSet<Vec<String>>,
+        positive: bool,
+    ) -> Result<HashMap<Vec<String>, Arc<Self>>, AppError> {
+        Self::grouped(tx, groups, positive, true, false).await
     }
 
     pub(super) async fn bank_evidence(
@@ -495,7 +498,7 @@ impl Evidence {
         tx: &mut Tx<'_>,
         groups: HashSet<Vec<String>>,
     ) -> Result<HashMap<Vec<String>, Arc<Self>>, AppError> {
-        Self::grouped(tx, groups, true, false).await
+        Self::structured_groups(tx, groups, true).await
     }
 
     // Unlike structured choices, ordinary bank targets require indexed
@@ -505,13 +508,14 @@ impl Evidence {
         groups: HashSet<Vec<String>>,
         snapshot: bool,
     ) -> Result<HashMap<Vec<String>, Arc<Self>>, AppError> {
-        Self::grouped(tx, groups, false, snapshot).await
+        Self::grouped(tx, groups, false, false, snapshot).await
     }
 
     async fn grouped(
         tx: &mut Tx<'_>,
         groups: HashSet<Vec<String>>,
-        structured: bool,
+        allow_unindexed: bool,
+        include_topics: bool,
         snapshot: bool,
     ) -> Result<HashMap<Vec<String>, Arc<Self>>, AppError> {
         if groups.is_empty() {
@@ -526,8 +530,8 @@ impl Evidence {
             concat!(include_str!("evidence.sql"), " FOR SHARE OF c")
         })
         .bind(&keys)
-        .bind(structured)
-        .bind(structured)
+        .bind(allow_unindexed)
+        .bind(include_topics)
         .fetch_all(&mut **tx)
         .await
         .map_err(AppError::internal)?;

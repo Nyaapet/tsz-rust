@@ -504,7 +504,7 @@ pub async fn synonym_refs(
     published_synonyms(publications.get(&entry))
 }
 
-pub(super) fn published_synonyms(
+pub(crate) fn published_synonyms(
     publication: Option<&published::CurrentPublication>,
 ) -> Result<(HashSet<Uuid>, HashSet<String>), AppError> {
     let mut ids = std::collections::HashSet::new();
