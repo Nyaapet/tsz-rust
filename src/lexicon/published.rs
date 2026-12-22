@@ -123,9 +123,37 @@ pub(crate) async fn read_learning_snapshot(
     tx: &mut Transaction<'_, Postgres>,
     ids: &[Uuid],
 ) -> Result<HashMap<Uuid, CurrentPublication>, AppError> {
-    let rows:Vec<(Uuid,Uuid,i64,serde_json::Value,bool,bool)>=sqlx::query_as(
+    read_documents(tx, ids, false).await
+}
+
+/// Fingerprint misses are bounded batches of distinct entry IDs. Keep the
+/// lookup correlated even when a cold batch contains many distractors.
+pub(crate) async fn fingerprint_documents(
+    tx: &mut Transaction<'_, Postgres>,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, CurrentPublication>, AppError> {
+    read_documents(tx, ids, true).await
+}
+
+async fn read_documents(
+    tx: &mut Transaction<'_, Postgres>,
+    ids: &[Uuid],
+    point_lookup: bool,
+) -> Result<HashMap<Uuid, CurrentPublication>, AppError> {
+    let query = if point_lookup {
+        "SELECT p.entry_id,p.publication_id,p.wordlist_archive_generation,p.snapshot,p.is_next,p.teaching_eligible
+         FROM unnest($1::uuid[]) AS i(id)
+         CROSS JOIN LATERAL (
+             SELECT * FROM private_practice.current_publications WHERE entry_id=i.id OFFSET 0
+         ) p"
+    } else {
         "SELECT entry_id,publication_id,wordlist_archive_generation,snapshot,is_next,teaching_eligible FROM private_practice.current_publications WHERE entry_id=ANY($1)"
-    ).bind(ids).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
+    };
+    let rows: Vec<(Uuid, Uuid, i64, serde_json::Value, bool, bool)> = sqlx::query_as(query)
+        .bind(ids)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
     Ok(rows
         .into_iter()
         .map(

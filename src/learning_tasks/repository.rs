@@ -503,9 +503,23 @@ async fn add_choice_sources(
         multi_ids.sort_unstable();
         multi_ids.dedup();
         published::lock_learning_entries(tx, &multi_ids).await?;
-        let publications: Vec<(Uuid, Uuid)> = sqlx::query_as(
-            "SELECT entry_id,publication_id FROM private_practice.current_publications WHERE is_next AND teaching_eligible AND entry_id=ANY($1)"
-        ).bind(&multi_ids).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
+        // A large ANY list can turn the publication view into a catalogue
+        // scan. Keep each option lookup correlated after locking the batch.
+        let query = if cache.is_some() && access.practice_run.is_none() {
+            "SELECT p.entry_id,p.publication_id FROM unnest($1::uuid[]) i(id)
+             CROSS JOIN LATERAL (
+                 SELECT entry_id,publication_id FROM learning_source.current_publications
+                 WHERE entry_id=i.id AND is_next AND teaching_eligible OFFSET 0
+             ) p"
+        } else {
+            "SELECT entry_id,publication_id FROM private_practice.current_publications
+             WHERE is_next AND teaching_eligible AND entry_id=ANY($1)"
+        };
+        let publications: Vec<(Uuid, Uuid)> = sqlx::query_as(query)
+            .bind(&multi_ids)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(AppError::internal)?;
         access.multi_publications.extend(publications);
     }
     ids.sort();
@@ -939,9 +953,13 @@ impl SourceAccess {
         new_only: bool,
     ) -> Result<(), AppError> {
         let rows: Vec<(Uuid, Uuid, i64, bool)> = sqlx::query_as(
-            "SELECT entry_id,publication_id,wordlist_archive_generation,is_next AND teaching_eligible
-             FROM learning_source.current_publications WHERE entry_id=ANY($1)
-               AND (NOT $2 OR (is_next AND teaching_eligible))",
+            "SELECT p.entry_id,p.publication_id,p.wordlist_archive_generation,p.is_next AND p.teaching_eligible
+             FROM unnest($1::uuid[]) i(id)
+             CROSS JOIN LATERAL (
+                 SELECT entry_id,publication_id,wordlist_archive_generation,is_next,teaching_eligible
+                 FROM learning_source.current_publications
+                 WHERE entry_id=i.id AND (NOT $2 OR (is_next AND teaching_eligible)) OFFSET 0
+             ) p",
         ).bind(ids).bind(new_only).fetch_all(&mut **tx).await.map_err(AppError::internal)?;
         self.board_entries = rows
             .into_iter()

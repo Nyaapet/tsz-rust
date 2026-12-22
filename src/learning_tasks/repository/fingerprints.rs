@@ -105,7 +105,7 @@ impl BoardFingerprints {
         }
         let mut additions = Vec::new();
         for chunk in missing.chunks(64) {
-            let documents = published::read_learning_snapshot(tx, chunk).await?;
+            let documents = published::fingerprint_documents(tx, chunk).await?;
             for &id in chunk {
                 let Some(doc) = documents.get(&id).filter(|p| usage.accepts(p)) else {
                     continue;
