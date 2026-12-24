@@ -192,7 +192,7 @@ fn openapi_declares_closed_drafts_and_distinct_endpoints() {
     for schema in [
         "NextEntry",
         "NextDraft",
-        "NextSense",
+        "NextMeaning",
         "NextDefinition",
         "NextForm",
         "NextEquivalent",

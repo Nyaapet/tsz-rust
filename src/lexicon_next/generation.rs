@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     admin::{AdminAuth, permissions},
-    api::{ApiJson, ApiPath},
+    api::{ApiJson, ApiPath, meaning},
     catalog::{repository::CatalogRepository, service::CatalogService},
     error::{AppError, ErrorCode},
     lexicon::assistant::candidates::AssistantCandidatePos,
@@ -828,8 +828,14 @@ async fn send(
         .post(format!("{}/v2/lexicon/{operation}", config.base_url))
         .bearer_auth(&config.outbound_token)
         .header("Content-Type", "application/json")
-        .body(body.to_owned())
         .timeout(timeout);
+    let request = if operation == "dictionary-reference" {
+        request.body(body.to_owned())
+    } else {
+        request
+            .header(meaning::HEADER, "v1")
+            .body(meaning::agent_request(body).map_err(|_| unavailable())?)
+    };
     let request = if shared_candidates {
         request
             .header(SECTION_CANDIDATES_HEADER, "v1")
@@ -862,6 +868,14 @@ pub(super) async fn decode_body<T: DeserializeOwned>(
             return Err(unavailable());
         }
         bytes.extend_from_slice(&chunk);
+    }
+    if response.status().is_success() && meaning::negotiated(response.headers()) {
+        let path = response.url().path();
+        if path.ends_with("/advance") || path.ends_with("/refresh") || path.ends_with("/candidates")
+        {
+            return meaning::agent_response(&bytes, path.ends_with("/candidates"))
+                .map_err(|_| unavailable());
+        }
     }
     serde_json::from_slice(&bytes).map_err(|_| unavailable())
 }
@@ -1033,7 +1047,8 @@ pub(super) async fn advance_assistant(
             super::example_review_agent::PROFILE_HEADER,
             super::example_review_agent::PROFILE,
         )
-        .body(wire.to_owned())
+        .header(meaning::HEADER, "v1")
+        .body(meaning::agent_request(wire).map_err(|_| unavailable())?)
         .timeout(Duration::from_secs(46))
         .send()
         .await

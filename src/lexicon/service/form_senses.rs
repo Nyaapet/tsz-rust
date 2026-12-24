@@ -40,7 +40,7 @@ pub(super) fn apply_sense_bindings(
     use std::collections::HashSet;
     let invalid = || super::LexiconServiceError::InvalidField {
         field: "sense_bindings",
-        message: "bindings must reference distinct existing senses",
+        message: "bindings must reference distinct existing meanings",
     };
     if bindings.len() > 2000 {
         return Err(invalid());
@@ -60,7 +60,7 @@ pub(super) fn apply_sense_bindings(
         if sense.form_group_ids.is_some() && binding.form_group_ids.is_none() {
             return Err(super::LexiconServiceError::InvalidField {
                 field: "form_group_ids",
-                message: "refresh the editor before saving multi-group sense bindings",
+                message: "refresh the editor before saving multi-group meaning bindings",
             });
         }
         touched.extend(sense.bound_form_group_ids());

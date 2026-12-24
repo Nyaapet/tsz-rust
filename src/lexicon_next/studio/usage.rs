@@ -65,10 +65,11 @@ pub(crate) async fn estimate(
     auth: AdminAuth,
     request: Request,
 ) -> Result<Json<NextStudioEstimate>, AppError> {
+    let meaning_version = crate::api::meaning::negotiated(request.headers());
     let input = NextStudioChatInput::extract(request, &state).await?;
     let history = input.history.len() as u64;
     let body = prepare(input, auth.subject).await?;
-    let response = dispatch(&state, "estimate", body, None).await?;
+    let response = dispatch(&state, "estimate", body, None, meaning_version).await?;
     if response.status() != StatusCode::OK {
         return Err(unavailable());
     }
@@ -111,7 +112,7 @@ pub(crate) async fn receipt(
         &serde_json::json!({"actor_id":auth.subject,"request_id":input.request_id}),
     )
     .map_err(AppError::internal)?;
-    let response = dispatch(&state, "receipt", body, None).await?;
+    let response = dispatch(&state, "receipt", body, None, false).await?;
     match response.status() {
         StatusCode::NOT_FOUND => Err(AppError::not_found("未找到本次工作台请求的回执")),
         StatusCode::OK => {

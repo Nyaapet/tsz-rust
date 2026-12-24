@@ -145,6 +145,18 @@ pub struct LexiconAssistantFieldRef {
     pub label: String,
 }
 
+impl LexiconAssistantResponse {
+    // The completion event on the NDJSON route and the one-shot endpoint
+    // share this shape. Leave model text and opaque history verbatim.
+    fn project_paths(&mut self, headers: &HeaderMap) {
+        if crate::api::meaning::negotiated(headers) {
+            for field in self.field_refs.iter_mut().flatten() {
+                field.path = crate::api::meaning::public_name(&field.path);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LexiconAssistantFeatureSet {
@@ -202,6 +214,7 @@ async fn emit(
 pub async fn ask_stream(
     State(state): State<AppState>,
     auth: AdminAuth,
+    headers: HeaderMap,
     ApiJson(input): ApiJson<LexiconAssistantInput>,
 ) -> Result<Response, AppError> {
     validate(&input)?;
@@ -239,6 +252,7 @@ pub async fn ask_stream(
                 .await?;
                 output.answer.push_str(SAVED_DURING_ANSWER);
             }
+            output.project_paths(&headers);
             emit(
                 Some(&sender),
                 LexiconAssistantEvent::Complete {
@@ -465,6 +479,7 @@ pub async fn capability(
 pub async fn ask(
     State(state): State<AppState>,
     auth: AdminAuth,
+    headers: HeaderMap,
     ApiJson(input): ApiJson<LexiconAssistantInput>,
 ) -> Result<Response, AppError> {
     validate(&input)?;
@@ -493,6 +508,7 @@ pub async fn ask(
     if revision_changed(&state, &input).await? {
         output.answer.push_str(SAVED_DURING_ANSWER);
     }
+    output.project_paths(&headers);
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(output)).into_response())
 }
 

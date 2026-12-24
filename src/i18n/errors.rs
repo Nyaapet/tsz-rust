@@ -382,7 +382,7 @@ pub(crate) fn localize_issue(
         ) => Some(("成分用法仅适用于短语词条", "成分用法僅適用於片語詞條")),
         (
             "phrase_component_limit_exceeded",
-            "a sense may carry at most 100 phrase component usages",
+            "a meaning may carry at most 100 phrase component usages",
         ) => Some((
             "一个词义最多包含 100 个短语成分用法",
             "一個詞義最多包含 100 個片語成分用法",
@@ -413,7 +413,7 @@ pub(crate) fn localize_issue(
         )),
         (
             "phrase_component_target_stale",
-            "resolved component must match the target word or phrase form and sense",
+            "resolved component must match the target word or phrase form and meaning",
         ) => Some((
             "已解析成分必须匹配目标单词或短语的词形和词义",
             "已解析成分必須符合目標單字或片語的詞形和詞義",
@@ -478,7 +478,7 @@ pub(crate) fn localize_issue(
         }
         (
             "relation_target_shape_invalid",
-            "relation target must provide both entry and sense, or neither",
+            "relation target must provide both entry and meaning, or neither",
         ) => Some((
             "关联目标必须同时提供词条和词义，或均不提供",
             "關聯目標必須同時提供詞條和詞義，或均不提供",
@@ -546,7 +546,7 @@ pub(crate) fn localize_issue(
         )),
         (
             "sense_form_group_required",
-            "a sense without a dedicated form group requires a general form group in its part of speech",
+            "a meaning without a dedicated form group requires a general form group in its part of speech",
         ) => Some((
             "没有专用词形组的词义需要其词性下的通用词形组",
             "沒有專用詞形組的詞義需要其詞性下的通用詞形組",
@@ -557,12 +557,12 @@ pub(crate) fn localize_issue(
         )),
         (
             "meanings_storage_unsafe",
-            "sense group rich text must match name_en and contain valid annotations",
+            "meaning group rich text must match name_en and contain valid annotations",
         ) => Some((
             "语义区间富文本必须与 name_en 一致且标注有效",
             "語義區間富文字必須與 name_en 一致且標註有效",
         )),
-        ("content_limit_exceeded", "sense group name exceeds the shared 200-codepoint limit") => {
+        ("content_limit_exceeded", "meaning group name exceeds the shared 200-codepoint limit") => {
             Some((
                 "语义区间名称超过 200 个 Unicode 码点的上限",
                 "語義區間名稱超過 200 個 Unicode 碼點的上限",
@@ -670,7 +670,7 @@ pub(crate) fn localize_issue(
         )),
         (
             "dedicated_form_group_unused",
-            "a dedicated form group must be bound by at least one sense",
+            "a dedicated form group must be bound by at least one meaning",
         ) => Some((
             "专用词形组至少需要绑定一个词义",
             "專用詞形組至少需要綁定一個詞義",
@@ -804,7 +804,7 @@ pub(crate) fn localize_issue(
         ("sentence_context_target_unavailable", "例句 context 必须指向当前草稿中的有效词义") => {
             Some((
                 "例句 context 必須指向目前草稿中的有效詞義",
-                "The sentence context must point to a valid sense in the current draft.",
+                "The sentence context must point to a valid meaning in the current draft.",
             ))
         }
         (
@@ -812,7 +812,7 @@ pub(crate) fn localize_issue(
             "例句 context 必须是目标词条当前发布版本中的有效词义",
         ) => Some((
             "例句 context 必須是目標詞條目前發布版本中的有效詞義",
-            "The sentence context must be a valid sense in the target entry's current publication.",
+            "The sentence context must be a valid meaning in the target entry's current publication.",
         )),
         ("relation_self_target", "关联词不能指向当前词条自身") => Some((
             "關聯詞不能指向目前詞條本身",
@@ -821,7 +821,7 @@ pub(crate) fn localize_issue(
         ("relation_target_unavailable", "关联词目标词义尚未发布，请先发布具体目标词义") => {
             Some((
                 "關聯詞目標詞義尚未發布，請先發布具體目標詞義",
-                "The target sense is not published. Publish the specific target sense first.",
+                "The target meaning is not published. Publish the specific target meaning first.",
             ))
         }
         (
@@ -829,7 +829,7 @@ pub(crate) fn localize_issue(
             "关联词目标必须是未归档词条当前草稿或当前发布中的有效词义",
         ) => Some((
             "關聯詞目標必須是未封存詞條目前草稿或目前發布中的有效詞義",
-            "The related word target must be a valid sense in the current draft or publication of an unarchived entry.",
+            "The related word target must be a valid meaning in the current draft or publication of an unarchived entry.",
         )),
         ("relation_target_stale", "关联词目标的当前发布内容已变化，请重新保存词义步骤") => {
             Some((
@@ -845,7 +845,7 @@ pub(crate) fn localize_issue(
         }
         ("relation_pending_gloss_invalid", "预定义词义不能超过 5000 个字符") => Some((
             "預定義詞義不能超過 5000 個字元",
-            "A predefined sense cannot exceed 5000 characters.",
+            "A predefined meaning cannot exceed 5000 characters.",
         )),
         ("relation_pending_headword_invalid", "关联词文本不能含控制字符，且不超过 200 个字符") => {
             Some((
@@ -872,18 +872,18 @@ pub(crate) fn localize_issue(
         )),
         ("sense_group_required", "至少需要一个语义区间") => Some((
             "至少需要一個語義區間",
-            "At least one sense group is required.",
+            "At least one meaning group is required.",
         )),
         ("sense_group_name_required", "语义区间名称不能为空") => {
-            Some(("語義區間名稱不能為空", "Enter a sense group name."))
+            Some(("語義區間名稱不能為空", "Enter a meaning group name."))
         }
         ("sense_group_name_too_long", "语义区间名称不能超过 200 个字符") => Some((
             "語義區間名稱不能超過 200 個字元",
-            "The sense group name must not exceed 200 characters.",
+            "The meaning group name must not exceed 200 characters.",
         )),
         ("pos_not_found", "词义引用了不存在的基本词性") => Some((
             "詞義引用了不存在的基本詞性",
-            "The sense refers to a part of speech that does not exist.",
+            "The meaning refers to a part of speech that does not exist.",
         )),
         ("duplicate_pos_meanings", "同一基本词性只能有一组词义数据") => Some((
             "同一基本詞性只能有一組詞義資料",
@@ -901,7 +901,7 @@ pub(crate) fn localize_issue(
         }
         ("sense_required", "每个词性至少需要一个词义") => Some((
             "每個詞性至少需要一個詞義",
-            "Each part of speech requires at least one sense.",
+            "Each part of speech requires at least one meaning.",
         )),
         ("level_invalid", "CEFR 等级无效") => Some(("CEFR 等級無效", "Invalid CEFR level.")),
         ("sub_pos_required", "请选择细分词性") => {
@@ -913,14 +913,14 @@ pub(crate) fn localize_issue(
         )),
         ("frequency_invalid", "词义词频必须是 0–100 且最多两位小数") => Some((
             "詞義詞頻必須是 0–100 且最多兩位小數",
-            "Sense frequency must be between 0 and 100 with at most two decimal places.",
+            "Meaning frequency must be between 0 and 100 with at most two decimal places.",
         )),
         ("sense_group_not_found", "请选择有效的语义区间") => {
-            Some(("請選擇有效的語義區間", "Select a valid sense group."))
+            Some(("請選擇有效的語義區間", "Select a valid meaning group."))
         }
         ("definition_required", "每个词义至少需要一条释义") => Some((
             "每個詞義至少需要一條釋義",
-            "Each sense requires at least one definition.",
+            "Each meaning requires at least one definition.",
         )),
         ("definition_level_invalid", "释义 CEFR 等级无效") => {
             Some(("釋義 CEFR 等級無效", "Invalid definition CEFR level."))
@@ -942,12 +942,12 @@ pub(crate) fn localize_issue(
         )),
         ("duplicate_sentence_link", "同一例句不能重复链接同一词义") => Some((
             "同一例句不能重複連結同一詞義",
-            "The same sentence cannot be linked to the same sense twice.",
+            "The same sentence cannot be linked to the same meaning twice.",
         )),
         ("sentence_incomplete", "例句需包含完整中英文和唯一当前词义焦点") => {
             Some((
                 "例句需包含完整中英文和唯一目前詞義焦點",
-                "The sentence requires complete Chinese and English text and one focus on the current sense.",
+                "The sentence requires complete Chinese and English text and one focus on the current meaning.",
             ))
         }
         ("relation_score_invalid", "关联度必须是 0–100 且最多两位小数") => Some((
@@ -962,12 +962,12 @@ pub(crate) fn localize_issue(
             "关联词要么同时给出目标词条与目标词义，要么只留待关联词面",
         ) => Some((
             "關聯詞須同時提供目標詞條與目標詞義，或只保留待關聯詞面",
-            "Provide both the target entry and sense, or only the text to link later.",
+            "Provide both the target entry and meaning, or only the text to link later.",
         )),
         ("relation_target_shape_invalid", "已绑定关联词不能再携带待建词面或预定义词义") => {
             Some((
                 "已綁定關聯詞不能再包含待建詞面或預定義詞義",
-                "A bound related word cannot also include pending text or a predefined sense.",
+                "A bound related word cannot also include pending text or a predefined meaning.",
             ))
         }
         ("pos_meanings_required", "每个基本词性都需要词义数据") => Some((
@@ -1017,7 +1017,7 @@ pub(crate) fn localize_issue(
         ("definition_invalid", "关联的词形或词义已不在当前词条里，请重新选择") => {
             Some((
                 "關聯的詞形或詞義已不在目前詞條中，請重新選擇",
-                "The linked form or sense is no longer in the current entry. Select it again.",
+                "The linked form or meaning is no longer in the current entry. Select it again.",
             ))
         }
         ("definition_invalid", "关联目标已不可用，请重新选择") => Some((
@@ -1027,13 +1027,13 @@ pub(crate) fn localize_issue(
         ("definition_invalid", "同一正文的同一目标词义须使用同一发布版本") => {
             Some((
                 "同一正文的同一目標詞義須使用同一發布版本",
-                "The same target sense in one text must use the same published version.",
+                "The same target meaning in one text must use the same published version.",
             ))
         }
         ("definition_invalid", "关联的词形或词义已不在目标词条里，请重新选择") => {
             Some((
                 "關聯的詞形或詞義已不在目標詞條中，請重新選擇",
-                "The linked form or sense is no longer in the target entry. Select it again.",
+                "The linked form or meaning is no longer in the target entry. Select it again.",
             ))
         }
         ("definition_invalid", "短语成分与关联目标不一致，请重新选择") => Some((
@@ -1067,7 +1067,7 @@ pub(crate) fn localize_issue(
         }
         ("grammar_form_link_invalid", "读法词义不属于当前词性或词形") => Some((
             "讀法詞義不屬於目前詞性或詞形",
-            "The pronunciation sense does not belong to the current part of speech or form.",
+            "The pronunciation meaning does not belong to the current part of speech or form.",
         )),
         ("grammar_form_link_invalid", "关联词形目标已失效，请重新关联") => Some((
             "關聯詞形目標已失效，請重新關聯",
@@ -1510,7 +1510,7 @@ fn english_detail(code: ErrorCode, source: &str, locale: Locale) -> Option<&'sta
         }
         (
             ErrorCode::InvalidRequestBody,
-            "refresh the editor before saving multi-group sense bindings",
+            "refresh the editor before saving multi-group meaning bindings",
         ) => Some((
             "保存多组词义绑定前请刷新编辑器",
             "儲存多組詞義綁定前請重新整理編輯器",
@@ -1537,7 +1537,7 @@ fn english_detail(code: ErrorCode, source: &str, locale: Locale) -> Option<&'sta
         )),
         (
             ErrorCode::InvalidRequestBody,
-            "resolved component must match a published word or phrase form and sense",
+            "resolved component must match a published word or phrase form and meaning",
         ) => Some((
             "已解析成分必须匹配已发布单词或短语的词形和词义",
             "已解析成分必須符合已發布單字或片語的詞形和詞義",
@@ -1603,7 +1603,7 @@ fn english_detail(code: ErrorCode, source: &str, locale: Locale) -> Option<&'sta
             "created_to 必须晚于 created_from",
             "created_to 必須晚於 created_from",
         )),
-        (ErrorCode::InvalidRequestBody, "bindings must reference distinct existing senses") => {
+        (ErrorCode::InvalidRequestBody, "bindings must reference distinct existing meanings") => {
             Some((
                 "绑定必须引用不同且已存在的词义",
                 "綁定必須引用不同且已存在的詞義",
@@ -2109,11 +2109,11 @@ fn extra_detail(code: ErrorCode, source: &str, locale: Locale) -> Option<&'stati
         }
         (ErrorCode::InvalidRequestBody, "来源词条与词义必须同时提供") => Some((
             "來源詞條與詞義必須同時提供",
-            "Provide both the source entry and sense.",
+            "Provide both the source entry and meaning.",
         )),
         (ErrorCode::InvalidRequestBody, "当前词条与词义必须同时提供") => Some((
             "目前詞條與詞義必須同時提供",
-            "Provide both the current entry and sense.",
+            "Provide both the current entry and meaning.",
         )),
         (ErrorCode::InvalidRequestBody, "例句 ID 不可更改") => {
             Some(("例句 ID 不可變更", "The sentence ID cannot be changed."))
@@ -2141,19 +2141,19 @@ fn extra_detail(code: ErrorCode, source: &str, locale: Locale) -> Option<&'stati
         (ErrorCode::InvalidRequestBody, "请先将句中的单词或短语关联到当前词义") => {
             Some((
                 "請先將句中的單字或片語關聯到目前詞義",
-                "First link the word or phrase in the sentence to the current sense.",
+                "First link the word or phrase in the sentence to the current meaning.",
             ))
         }
         (ErrorCode::InvalidRequestBody, "旧关联尚未选择具体词义，请补全或清除") => {
             Some((
                 "舊關聯尚未選擇具體詞義，請補全或清除",
-                "The old link has no specific sense. Complete or remove it.",
+                "The old link has no specific meaning. Complete or remove it.",
             ))
         }
         (ErrorCode::InvalidRequestBody, "关联词义或词形已失效，请按词条、词形、词义重新选择") => {
             Some((
                 "關聯詞義或詞形已失效，請依詞條、詞形、詞義重新選擇",
-                "The linked sense or form is no longer valid. Select the entry, form and sense again.",
+                "The linked meaning or form is no longer valid. Select the entry, form and meaning again.",
             ))
         }
         (ErrorCode::InvalidRequestBody, "词条查询参数无效") => Some((
@@ -2178,7 +2178,7 @@ fn extra_detail(code: ErrorCode, source: &str, locale: Locale) -> Option<&'stati
         )),
         (ErrorCode::InvalidRequestBody, "发布前必须补全旧词义关联") => Some((
             "發布前必須補全舊詞義關聯",
-            "Complete the old sense links before publishing.",
+            "Complete the old meaning links before publishing.",
         )),
         (ErrorCode::InvalidRequestBody, "关联目标尚未发布或已归档，请显式选择依赖一起发布") => {
             Some((
@@ -2189,14 +2189,14 @@ fn extra_detail(code: ErrorCode, source: &str, locale: Locale) -> Option<&'stati
         (ErrorCode::InvalidRequestBody, "已发布目标词义、词形或词面不匹配") => {
             Some((
                 "已發布目標詞義、詞形或詞面不符",
-                "The published target sense, form or text does not match.",
+                "The published target meaning, form or text does not match.",
             ))
         }
         (ErrorCode::InvalidRequestBody, "词面无效") => {
             Some(("詞面無效", "The text is invalid."))
         }
         (ErrorCode::InvalidRequestBody, "关联必须精确到词义") => {
-            Some(("關聯必須精確到詞義", "The link must specify a sense."))
+            Some(("關聯必須精確到詞義", "The link must specify a meaning."))
         }
         (ErrorCode::InvalidRequestBody, "例句尚未发布") => {
             Some(("例句尚未發布", "The sentence has not been published."))
@@ -2210,11 +2210,11 @@ fn extra_detail(code: ErrorCode, source: &str, locale: Locale) -> Option<&'stati
         }
         (ErrorCode::InvalidRequestBody, "词义不属于宿主词条") => Some((
             "詞義不屬於宿主詞條",
-            "The sense does not belong to the host entry.",
+            "The meaning does not belong to the host entry.",
         )),
         (ErrorCode::InvalidRequestBody, "例句未关联该词义") => Some((
             "例句未關聯該詞義",
-            "The sentence is not linked to this sense.",
+            "The sentence is not linked to this meaning.",
         )),
         (ErrorCode::InvalidRequestBody, "认证状态无效") => {
             Some(("認證狀態無效", "The certification status is invalid."))
@@ -2416,7 +2416,7 @@ fn details_for(
                 "当前没有可重新确认的词义，请先恢复来源或补足可靠干扰项",
                 "当前没有可重新确认的词义，请先恢复来源或补足可靠干扰项",
                 "目前沒有可重新確認的詞義，請先恢復來源或補足可靠干擾項",
-                "There are no senses available to reconfirm. Restore the sources or add reliable distractors first.",
+                "There are no meanings available to reconfirm. Restore the sources or add reliable distractors first.",
             ),
             (
                 "单选策略无效",
@@ -4100,7 +4100,7 @@ mod tests {
                 ErrorCode::InvalidRequestBody,
                 "当前没有可重新确认的词义，请先恢复来源或补足可靠干扰项",
                 "目前沒有可重新確認的詞義，請先恢復來源或補足可靠干擾項",
-                "There are no senses available to reconfirm. Restore the sources or add reliable distractors first.",
+                "There are no meanings available to reconfirm. Restore the sources or add reliable distractors first.",
             ),
             (
                 ErrorCode::LearningTaskConflict,
@@ -4209,7 +4209,7 @@ mod tests {
             },
         };
         localize_issue(&mut issue, Locale::EnUs);
-        assert_eq!(issue.message, "At least one sense group is required.");
+        assert_eq!(issue.message, "At least one meaning group is required.");
         assert_eq!(issue.node_id, node_id);
         assert_eq!(issue.field, "sense_groups");
         issue.code = V3ValidationIssueCode::PosRequired;

@@ -28,6 +28,22 @@ async fn related_suggestions_lazy_senses_bind_and_persist_current_publication(po
     assert_eq!(status, StatusCode::OK, "{senses}");
     assert_eq!(senses["senses"][0]["gloss"], "港口");
     let target_sense = &senses["senses"][0]["sense_id"];
+    let canonical = format!("{ROOT}/entries/{target}/relation-meanings?publication_id={pub_id}");
+    let response = tsz_rust::router(state.clone())
+        .oneshot(
+            Request::get(canonical)
+                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+                .header("x-tsz-meaning", "v1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let data: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(data["meanings"][0]["meaning_id"], *target_sense);
+    assert!(data.get("senses").is_none());
     assert_eq!(
         call(
             &state,

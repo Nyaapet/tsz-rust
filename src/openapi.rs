@@ -991,7 +991,16 @@ use utoipa::{
         (name = "admin-speech", description = "管理后台语音目录与试听"),
     )
 )]
+pub(crate) struct InternalApiDoc;
+
 pub struct ApiDoc;
+impl OpenApi for ApiDoc {
+    fn openapi() -> utoipa::openapi::OpenApi {
+        let mut document = InternalApiDoc::openapi();
+        crate::api::meaning::PublicContract.modify(&mut document);
+        document
+    }
+}
 
 // A strict LearningRun in allOf would reject the optional sibling field.
 struct StartResponseSchemaAddon;
@@ -1449,6 +1458,62 @@ mod tests {
             .unwrap_or_else(|| panic!("missing strict graph root {root}"));
         visited_refs.insert(root.to_owned());
         walk(schema, schemas, root, &mut visited_refs);
+    }
+
+    #[test]
+    fn meaning_contract_is_consistent_across_readers_and_editors() {
+        let spec = serde_json::to_value(ApiDoc::openapi()).unwrap();
+        let version = |path: &str, method: &str| {
+            spec["paths"][path][method]["parameters"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|p| p["name"] == "X-TSZ-Meaning")
+        };
+        for (path, method) in [
+            ("/api/v1/admin/lexicon-next/entries/{id}", "put"),
+            ("/api/v1/admin/lexicon-next/studio/chat", "post"),
+            (
+                "/api/v1/admin/lexicon/entries/{id}/relation-meanings",
+                "get",
+            ),
+            ("/api/v1/dictionary/feedback", "post"),
+        ] {
+            let header = version(path, method).expect("meaning negotiation parameter");
+            assert_eq!(header["in"], "header");
+            assert_eq!(header["required"], true);
+            assert_eq!(
+                header["schema"],
+                serde_json::json!({"type":"string","default":"v1","enum":["v1"]})
+            );
+        }
+        assert!(version("/api/v1/auth/login", "post").is_none());
+        let schemas = &spec["components"]["schemas"];
+        assert_eq!(
+            schemas["NextDraft"]["properties"]["meanings"]["items"]["$ref"],
+            "#/components/schemas/NextMeaning"
+        );
+        assert!(
+            schemas["NextDraft"]["required"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("meanings"))
+        );
+        assert!(schemas["NextDraft"]["properties"].get("senses").is_none());
+        assert!(schemas["NextMeaning"]["properties"]["meaning_group_id"].is_object());
+        assert!(schemas["LookupCandidate"]["properties"]["meanings"].is_object());
+        assert!(schemas["QuestionSource"]["properties"]["meaning_id"].is_object());
+        assert!(schemas["DictationCandidate"]["properties"]["meaning_id"].is_object());
+        assert!(
+            schemas["NextAgentSection"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("meanings"))
+        );
+        assert!(
+            spec["paths"]["/api/v1/admin/lexicon/entries/{id}/relation-meanings"]["get"]
+                .is_object()
+        );
     }
 
     #[test]
@@ -2666,8 +2731,8 @@ mod tests {
             "英美配置已下沉到变化组，词性上不再有 dialect_rules"
         );
         assert!(
-            schemas["WordSenseV3"]["properties"]["form_group_id"].is_object()
-                && schemas["WordSenseWritableV3"]["properties"]["form_group_id"].is_object()
+            schemas["WordMeaningV3"]["properties"]["form_group_id"].is_object()
+                && schemas["WordMeaningWritableV3"]["properties"]["form_group_id"].is_object()
         );
         assert_eq!(
             schemas["PronunciationNormalizationVersionV3"]["enum"],
@@ -2723,8 +2788,8 @@ mod tests {
             "GrammarStructureV3",
             "WordSentenceLinkV3",
             "WordSentenceV3",
-            "WordSenseV3",
-            "SenseGroupV3",
+            "WordMeaningV3",
+            "MeaningGroupV3",
             "WordPosMeaningsV3",
             "DraftMeaningsStepContentV3",
             "AdminWordListItemV3",
@@ -2811,15 +2876,15 @@ mod tests {
                 "{schema} must not require component_usages any more"
             );
         }
-        // 释义级成分用词：请求与响应两侧同形、可选、单 sense 上限 100。
+        // 释义级成分用词：请求与响应两侧同形、可选、单 meaning 上限 100。
         for schema in [
-            "WordSenseV3",
-            "WordSenseWritableV3",
-            "SentenceTargetSenseV3",
+            "WordMeaningV3",
+            "WordMeaningWritableV3",
+            "SentenceTargetMeaningV3",
         ] {
             assert_eq!(
                 schemas[schema]["properties"]["component_usages"]["maxItems"], 100,
-                "{schema}.component_usages must declare the per-sense limit"
+                "{schema}.component_usages must declare the per-meaning limit"
             );
             assert!(
                 schemas[schema]["required"]
@@ -2831,7 +2896,8 @@ mod tests {
             );
         }
         assert!(
-            schemas["AdminWordV3Capabilities"]["properties"]["sense_component_usages"].is_object(),
+            schemas["AdminWordV3Capabilities"]["properties"]["meaning_component_usages"]
+                .is_object(),
             "释义级成分用词能力位必须出现在 capabilities schema 里"
         );
         assert!(
@@ -2839,7 +2905,7 @@ mod tests {
                 .as_array()
                 .is_none_or(|required| required
                     .iter()
-                    .all(|field| field != "sense_component_usages")),
+                    .all(|field| field != "meaning_component_usages")),
             "能力位关闭时该键缺席，因此不能是 required"
         );
         let response_relations = schemas["WordRelationV3"]["oneOf"]
@@ -3017,8 +3083,8 @@ mod tests {
             "legacy headword 兼容字段已随 V2 下线"
         );
         assert_eq!(
-            schemas["RelatedWordResultV3"]["properties"]["senses"]["items"]["$ref"],
-            "#/components/schemas/RelatedWordSenseV3"
+            schemas["RelatedWordResultV3"]["properties"]["meanings"]["items"]["$ref"],
+            "#/components/schemas/RelatedWordMeaningV3"
         );
         for schema in [
             "AdminWordListPage",

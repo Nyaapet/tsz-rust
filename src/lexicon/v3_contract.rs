@@ -624,7 +624,7 @@ pub(crate) fn validate_form_group_bindings<'a>(
                 V3ValidationIssueCode::SenseFormGroupRequired,
                 "form_group_id",
                 sense_id,
-                "a sense without a dedicated form group requires a general form group in its part of speech",
+                "a meaning without a dedicated form group requires a general form group in its part of speech",
             ));
         }
     }
@@ -636,7 +636,7 @@ pub(crate) fn validate_form_group_bindings<'a>(
                         V3ValidationIssueCode::DedicatedFormGroupUnused,
                         "scope",
                         group.id,
-                        "a dedicated form group must be bound by at least one sense",
+                        "a dedicated form group must be bound by at least one meaning",
                         location_for(
                             group.id,
                             Some(pos.pos_id),
@@ -686,7 +686,7 @@ pub(crate) fn validate_meanings(
                     V3ValidationIssueCode::MeaningsStorageUnsafe,
                     "name_en",
                     group.id,
-                    "sense group rich text must match name_en and contain valid annotations",
+                    "meaning group rich text must match name_en and contain valid annotations",
                 ));
             }
         }
@@ -697,7 +697,7 @@ pub(crate) fn validate_meanings(
                 issues.push(meanings_limit_issue(
                     group.id,
                     field,
-                    "sense group name exceeds the shared 200-codepoint limit",
+                    "meaning group name exceeds the shared 200-codepoint limit",
                 ));
             }
         }
@@ -724,7 +724,7 @@ pub(crate) fn validate_meanings(
                             "target_word_id"
                         },
                         relation.id,
-                        "relation target must provide both entry and sense, or neither",
+                        "relation target must provide both entry and meaning, or neither",
                     ));
                 }
             }

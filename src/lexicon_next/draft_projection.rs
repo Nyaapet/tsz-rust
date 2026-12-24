@@ -48,7 +48,7 @@ async fn claim(conn: &mut PgConnection, entry: Uuid, nodes: &[Node]) -> Result<(
         return Err(AppError::conflict(
             ErrorCode::StableNodeIdChanged,
             None,
-            "node identity belongs to another entry, kind or sense",
+            "node identity belongs to another entry, kind or meaning",
         ));
     }
     Ok(())

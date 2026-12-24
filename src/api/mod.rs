@@ -1,4 +1,5 @@
 mod extract;
+pub(crate) mod meaning;
 mod pagination;
 
 pub use extract::{ApiJson, ApiPath, ApiQuery};

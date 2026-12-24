@@ -123,6 +123,10 @@ pub fn router() -> Router<AppState> {
             get(super::related_suggestions::suggest),
         )
         .route(
+            "/entries/{id}/relation-meanings",
+            get(super::related_suggestions::senses),
+        )
+        .route(
             "/entries/{id}/relation-senses",
             get(super::related_suggestions::senses),
         )

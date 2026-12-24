@@ -737,7 +737,11 @@ pub async fn save(
     {
         return Err(AppError::unprocessable(
             crate::error::ErrorCode::CapabilityUnavailable,
-            "sense metadata requires x-tsz-next-sense-metadata: v1",
+            if crate::api::meaning::negotiated(&headers) {
+                "meaning metadata requires x-tsz-next-meaning-metadata: v1"
+            } else {
+                "sense metadata requires x-tsz-next-sense-metadata: v1"
+            },
         ));
     }
     if input.draft.grammar_structures.is_some() && !supports_grammar(&headers) {
