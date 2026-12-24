@@ -3100,7 +3100,7 @@ impl LexiconService {
             {
                 return Err(LexiconServiceError::InvalidField {
                     field: "form_group_ids",
-                    message: "refresh the editor before saving multi-group sense bindings",
+                    message: "refresh the editor before saving multi-group meaning bindings",
                 });
             }
         }
@@ -4227,7 +4227,7 @@ pub(super) async fn validate_sense_phrase_components_in(
                     V3ValidationIssueCode::PhraseComponentLimitExceeded,
                     sense.id,
                     "component_usages",
-                    "a sense may carry at most 100 phrase component usages",
+                    "a meaning may carry at most 100 phrase component usages",
                     crate::lexicon::node_identity::SENSE_ROLE,
                     pos.pos_id,
                     vec![pos.pos_id],
@@ -4285,7 +4285,7 @@ pub(super) async fn validate_sense_phrase_components_in(
                     issues.push(component_issue(
                         V3ValidationIssueCode::PhraseComponentTargetStale,
                         "target",
-                        "resolved component must match the target word or phrase form and sense",
+                        "resolved component must match the target word or phrase form and meaning",
                     ));
                 }
             }
@@ -4961,7 +4961,7 @@ pub(super) async fn replace_v3_sense_component_usages(
 fn invalid_phrase_component() -> LexiconServiceError {
     LexiconServiceError::InvalidField {
         field: "component_usages",
-        message: "resolved component must match a published word or phrase form and sense",
+        message: "resolved component must match a published word or phrase form and meaning",
     }
 }
 

@@ -8114,3 +8114,89 @@ async fn pre_a1_legacy_save_cannot_erase_hidden_levels(pool: PgPool) {
         "Pre-A1"
     );
 }
+
+#[sqlx::test]
+async fn negotiated_meaning_roundtrip_keeps_one_revision_and_preserves_old_readers(pool: PgPool) {
+    let actor = admin(&pool, EDIT).await;
+    let reader = admin(&pool, &["words.access"]).await;
+    let state = AppState::for_test(pool.clone());
+    let entry = create(&state, actor).await;
+    let path = format!("/entries/{}", entry["id"].as_str().unwrap());
+    let headers = [
+        ("x-tsz-meaning", "v1"),
+        ("x-tsz-next-meaning-groups", "v1"),
+        ("x-tsz-next-forms", "v1"),
+    ];
+    // Serde also accepts positional structs. Reject them before decoding a
+    // draft without field names, and verify that the stored revision is intact.
+    let positional = json!([[], [], 1, draft()]);
+    assert_eq!(
+        request(&state, actor, "PUT", &path, &positional, &headers)
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let (_, unchanged) = request(&state, actor, "GET", &path, &Value::Null, &headers).await;
+    assert_eq!(unchanged["revision"], 1);
+    let group = Uuid::now_v7();
+    let mut old = draft();
+    old["sense_groups"] = json!([{"id":group,"name_en":"A sense of place","name_zh":"位置"}]);
+    old["senses"][0]["sense_group_id"] = json!(group);
+    let mut current = old.clone();
+    let obj = current.as_object_mut().unwrap();
+    let mut rows = obj.remove("senses").unwrap();
+    rows[0].as_object_mut().unwrap().remove("sense_group_id");
+    rows[0]["meaning_group_id"] = json!(group);
+    obj.insert("meanings".into(), rows);
+    let groups = obj.remove("sense_groups").unwrap();
+    obj.insert("meaning_groups".into(), groups);
+    let save = json!({"expected_revision":1,"draft":current});
+    let (status, saved) = request(&state, actor, "PUT", &path, &save, &headers).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["draft"], current);
+    let reopened = AppState::for_test(pool);
+    let (status, read) =
+        call_with_groups(&reopened, Some(actor), "GET", &path, Value::Null, true).await;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    assert_eq!(read["draft"], old);
+    let mut invalid = save.clone();
+    invalid["expected_revision"] = json!(2);
+    invalid["draft"]["senses"] = json!([]);
+    assert_eq!(
+        request(&reopened, actor, "PUT", &path, &invalid, &headers)
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        request(&reopened, reader, "PUT", &path, &save, &headers)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let (_, current_read) = request(&reopened, actor, "GET", &path, &Value::Null, &headers).await;
+    assert_eq!(current_read["revision"], 2);
+    assert_eq!(current_read["draft"], current);
+}
+
+#[sqlx::test]
+async fn meaning_version_rejection_on_web_precedes_auth_extraction(pool: PgPool) {
+    let router = tsz_rust::router(AppState::for_test(pool));
+    for (value, status) in [
+        ("v1", StatusCode::UNAUTHORIZED),
+        ("v2", StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/dictionary?q=apple")
+                    .header("x-tsz-meaning", value)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+    }
+}

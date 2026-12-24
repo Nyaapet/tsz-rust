@@ -16,6 +16,14 @@ Rust API 前缀为 `/api/v1`，`PORT` 默认 `8383`。Web 与 Admin 的本地代
 
 导出和同步时，以配套 Rust checkout 的 `docs/openapi.json` 为输入。在维护共享包的 `tsz` checkout 执行快照生成和受影响消费者的发布契约生成，审查差异后验证实际调用。 [Rust 导出与兼容验证](../.agents/skills/contract-sync/SKILL.md) · [前端生成命令](https://github.com/LonelyFellas/tsz/blob/main/.agents/skills/contract-sync/SKILL.md)
 
+## 词义接口版本
+
+[OpenAPI](openapi.json) 展示携带 `X-TSZ-Meaning: v1` 的请求与响应。Web、Admin 和 Rust 调用 Agent 时按版本约定使用 `meaning`、`meanings`、`meaning_id` 与组合字段。无协商头时沿用旧客户端版本。不要混用字段、新旧能力头或重复传递版本。查询参数版本冲突返回 400，正文或版本头冲突返回 422，Admin 路由先执行外层权限检查。Web 路由先校验版本头，再提取路由所需的用户身份。例如未登录访问查词接口，未知版本返回 422，有效版本返回 401。
+
+- 智能词库草稿的 `meanings` 是词义列表，`meaning_groups` 是语义区间列表。原本就有的词义步骤容器 `meanings` 保留。能力头包括 `x-tsz-next-meaning-metadata`、`x-tsz-next-meaning-groups`、`x-tsz-next-meaning-group-subtitles`，值均为 `v1`。
+- 获取拓展词候选的发布词义使用 `GET /api/v1/admin/lexicon/entries/{id}/relation-meanings`。旧路径作为别名，权限一致。共享例句查询使用 `meaning_id`，查词反馈与后台反馈筛选使用 `missing_meaning`。
+- 保留草稿、已发布快照、引用身份和幂等键。重复读取按本次协商版本呈现，用户填写的原文、词典证据和工作台文档正文不参与替换。先升级 Agent，再升级 Rust，最后升级共享包和前端。回退顺序相反。不要通过切换协议重试写操作。详见[配套方案](features/platform-meaning/plan.md)。
+
 ## AI 模型探测与选择
 
 超级管理员通过 `GET /api/v1/admin/ai-models/probes` 读取 Agent 的探测报告，通过同路径 `POST` 启动探测并获取首份报告（202）。用 `GET /api/v1/admin/ai-models/model` 读取当前出题模型，`PUT` 提交 `source`、`provider_id` 与 `model_id`，保存后返回当前选择。来源仅限 `direct` 和 `chatgpt`。每次请求都核对当前超级管理员身份，成功响应带 `Cache-Control: no-store`。
@@ -476,7 +484,7 @@ Web 先读取 `/me/learning-capabilities`，旧后端返回 404 时保留拼写�
 
 - 当前 Web 学习请求声明 `X-TSZ-Learning-Capabilities: choice-v1,mastery-v1,wordlist-spelling-v1`。`mastery-v1` 仍只控制新掌握模式；新客户端可继续读取既有覆盖/历史任务。未声明拼写回退能力的旧客户端访问混合单选任务或创建相关新轮次时明确返回 409，提示更新。
 - `LearningQuestion.options` 仍为原有可省略字段，客户端按每题是否有选项决定控件、提交校验与历史答案展示，不按批次题型强制整批单选。端点及 JSON DTO 形状相对当前主线保持不变。
-- 自定义题在内部以词表范围内的真实 item_id 和 membership 标识，不冒充平台 entry/POS/sense。保存的词面及释义快照用于来源变更校验；有效空白先规范化，不能形成答案的项计入 `no_base_form`，不使其它来源整体失败。自定义项支持计划内掌握状态、有界重练和来源重新确认，不写平台词义记忆。
+- 自定义题在内部以词表范围内的真实 item_id 和 membership 标识，不冒充平台 entry/POS/meaning。保存的词面及释义快照用于来源变更校验；有效空白先规范化，不能形成答案的项计入 `no_base_form`，不使其它来源整体失败。自定义项支持计划内掌握状态、有界重练和来源重新确认，不写平台词义记忆。
 - 重新确认来源仅更新当前目标的来源与必要掌握状态，历史 questions/answers 不改写。旧生成版本的轮次采用新投影后，版本同时更新，保证后续混合题仍受能力协商保护。
 - 迁移 `20261030070000` 增加内部自定义题身份并放宽平台专属列的非空约束，以互斥约束保证来源正确。存在自定义题或 `wordlist_all_v1` / `wordlist_mixed_v1` 轮次/批次时 down 拒绝回退；不能直接运行不支持这些判分快照的旧二进制。历史平台数据的往返迁移和继续判分已有回归。
 
@@ -545,9 +553,9 @@ TASK#190 与后续 #402 的耦合：录音 `is_default` 保留 absent／true／f
 
 ## 新词库词义总体数据
 
-主记录与验收位于前端 `tsz/docs/features/lexicon-sense-metadata/README.md`。`NextSense` 和语言视图增加可选、非 null 的 `level`、`frequency`（十进制字符串）、`depends_on_context`，通过现有草稿 JSONB 保存，无迁移；等级及 0–100 / 最多两位小数的词频规则复用 V1 校验。
+主记录与验收位于前端 `tsz/docs/features/lexicon-sense-metadata/README.md`。`NextMeaning` 和语言视图增加可选、非 null 的 `level`、`frequency`（十进制字符串）、`depends_on_context`，通过现有草稿 JSONB 保存，无迁移；等级及 0–100 / 最多两位小数的词频规则复用 V1 校验。
 
-协商 `x-tsz-next-sense-metadata: v1` 后能力目录返回 `sense_metadata: true`。旧客户端响应省略扩展，旧写入按稳定词义 ID 保留已保存总体数据；新客户端可清空词频。等级筛选使用当前保存版本。先发后端再发前端；出现新字段草稿后不可直接回退到不认识这些字段的旧后端二进制。AI 生成和审核不在本轮范围。
+协商 `x-tsz-next-meaning-metadata: v1` 后能力目录返回 `meaning_metadata: true`。旧客户端响应省略扩展，旧写入按稳定词义 ID 保留已保存总体数据；新客户端可清空词频。等级筛选使用当前保存版本。先发后端再发前端；出现新字段草稿后不可直接回退到不认识这些字段的旧后端二进制。AI 生成和审核不在本轮范围。
 
 ### 新版词库：媒介语译词元数据
 
@@ -555,7 +563,7 @@ TASK#190 与后续 #402 的耦合：录音 `is_default` 保留 absent／true／f
 
 - `x-tsz-next-equivalents: v1` 协商后，capabilities 返回 `equivalent_metadata: true`；译词可带 `metadata: { register_ids, domain_ids, commonness }`。未协商读取省略扩展，保存按稳定译词 ID 保留隐藏元数据；已有译词不能改媒介语。
 - 独立评分为 `{ domain_id?, score, assessed_at? }`，省略 `domain_id` 表示通用维度。通用和领域 `score` 均为 0.1–100、最多一位小数的十进制字符串。`"100"` 和 `"100.0"` 均返回 `"100.0"`。服务端维护 `assessed_at`，分值不变时保留原评估时间，继承分不存储。AI 建议的 `commonness` 使用同范围和精度的 JSON 数值。先升级 Rust 及共享客户端与后台，再允许 Agent 输出满分。写入满分后，旧版保存校验会拒绝这些草稿。
-- `NextSense.no_equivalents` 为明确无译词的媒介语列表；同语言不可同时有译词。语言 view 返回当前媒介语的布尔值，并据此区分缺项。
+- `NextMeaning.no_equivalents` 为明确无译词的媒介语列表；同语言不可同时有译词。语言 view 返回当前媒介语的布尔值，并据此区分缺项。
 - `GET /api/v1/admin/lexicon-next/equivalent-catalog` 需要 words.access，一次返回完整 registers/domains 两类选项，无配置管理权限的词库用户可读取，目录管理权限不变。
 - 新迁移 `20261115100000` 增加当前元数据投影和按保留 revision 的真实目录引用。被当前/历史引用的目录删除返回 409 taxonomy_conflict；永久删除词条后引用随 revision 清理。保存与目录删除由行锁及外键保护。
 - 先发布后端再发布前端；已产生扩展快照后 down 明确拒绝，需要兼容的数据回退方案，不能直接运行拒绝未知字段的旧二进制。
@@ -572,7 +580,7 @@ TASK#190 与后续 #402 的耦合：录音 `is_default` 保留 absent／true／f
 
 ### 新版词库：词义方言配对（#177）
 
-协商 `x-tsz-next-dialect-pairs: v1`：能力目录返回 `dialect_pairs`，读取和保存草稿、语言视图以及当前已发布状态可返回 `dialect_senses`。完整草稿 PUT 的可选 `dialect_changes` 与词条一起提交；修改涉及的每个对方均须具备编辑权限并匹配版本。已配词义的旧目标版本使用 `previous_target_revision`，新目标使用 `target.revision`。两端发布顺序不限，发布状态的 `paired: true, target: null` 表示本侧已记录配对但当前无可用的双向发布链接，不得用草稿补全。兼容顺序、回退限制与验收见前端主记录 `docs/features/lexicon-next-dialect-pairs/README.md`。
+协商 `x-tsz-next-dialect-pairs: v1`：能力目录返回 `dialect_pairs`，读取和保存草稿、语言视图以及当前已发布状态可返回 `dialect_meanings`。完整草稿 PUT 的可选 `dialect_changes` 与词条一起提交；修改涉及的每个对方均须具备编辑权限并匹配版本。已配词义的旧目标版本使用 `previous_target_revision`，新目标使用 `target.revision`。两端发布顺序不限，发布状态的 `paired: true, target: null` 表示本侧已记录配对但当前无可用的双向发布链接，不得用草稿补全。兼容顺序、回退限制与验收见前端主记录 `docs/features/lexicon-next-dialect-pairs/README.md`。
 
 ## TASK#232 词形出题资格与双题源
 
@@ -631,4 +639,4 @@ Rust 重建当前上下文后调用 Agent 的 `POST /v2/lexicon/example-assistan
 
 题面 prompt.definition 以四个下划线表示唯一空位。GET /api/v1/me/learning-runs/{id}/questions/{question_id}/audio 使用冻结口音 uk 或 us，返回 dictation_v1 与正式录音短期签名。错口音或失效材料不返回音频，未来未答题不可提前播放。浏览器在播放启动后解锁作答。后端确认已签发取音授权，未取音提交返回 409。重播不计拼写提示。原有文本答题接口只提交空位答案，补练使用原题 ID 请求录音，提交仍使用 remedy_id。首答和补练分开记录。
 
-本地验收及主记录见 tsz 的 docs/features/practice-by-skill/plan.md 第 7.1 阶段。新环境先应用 20261220090000、20261220090100、20261220090200 三项迁移并更新 API。受控清单通过 psql -X -v ON_ERROR_STOP=1 -f ops/import-dictation.sql < approved.csv 在目标库事务导入。无表头 CSV 按 publication_id、sense_id、sentence_id、accent、min_level、sentence、answer、asset_id 排列。只导入已核验的当前发布和正式录音，拒绝过期引用，重复导入不重开已停用材料。换版需要重新核验。确认 LEARNING_SKILLS_ENABLED 和正式音频存储配置后再开放 Web。停用材料会阻止相关题目继续使用。存在听写任务、播放证据或材料时相应降级迁移会拒绝执行。已有听写数据时保留具备新协议的后端。
+本地验收及主记录见 tsz 的 docs/features/practice-by-skill/plan.md 第 7.1 阶段。新环境先应用 20261220090000、20261220090100、20261220090200 三项迁移并更新 API。受控清单通过 psql -X -v ON_ERROR_STOP=1 -f ops/import-dictation.sql < approved.csv 在目标库事务导入。无表头 CSV 按 publication_id、meaning_id（沿用原数据库列）、sentence_id、accent、min_level、sentence、answer、asset_id 排列。只导入已核验的当前发布和正式录音，拒绝过期引用，重复导入不重开已停用材料。换版需要重新核验。确认 LEARNING_SKILLS_ENABLED 和正式音频存储配置后再开放 Web。停用材料会阻止相关题目继续使用。存在听写任务、播放证据或材料时相应降级迁移会拒绝执行。已有听写数据时保留具备新协议的后端。

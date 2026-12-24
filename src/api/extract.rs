@@ -1,10 +1,9 @@
 use axum::{
-    Json,
     extract::{
         FromRequest, FromRequestParts, Path, Query, Request, path::ErrorKind as PathErrorKind,
         rejection::PathRejection,
     },
-    http::{StatusCode, request::Parts},
+    http::request::Parts,
 };
 use serde::de::DeserializeOwned;
 
@@ -21,22 +20,7 @@ where
     type Rejection = AppError;
 
     async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
-        let Json(value) = Json::<T>::from_request(request, state)
-            .await
-            .map_err(|rejection| {
-                let status = rejection.status();
-                // 超出 body limit 的 413 必须自成一档：请求体结构合法、只是太大，
-                // 混进 invalid_request_body 会让前端把「录太多」误报成「格式错」。
-                let (code, message) = if status == StatusCode::BAD_REQUEST {
-                    (ErrorCode::InvalidJson, "invalid JSON")
-                } else if status == StatusCode::PAYLOAD_TOO_LARGE {
-                    (ErrorCode::PayloadTooLarge, "request body is too large")
-                } else {
-                    (ErrorCode::InvalidRequestBody, "invalid request body")
-                };
-                AppError::request_error(code, message)
-            })?;
-        Ok(Self(value))
+        super::meaning::extract(request, state).await.map(Self)
     }
 }
 
@@ -110,7 +94,7 @@ fn known_path_field(field: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{Router, body::Body, routing::post};
+    use axum::{Json, Router, body::Body, http::StatusCode, routing::post};
     use http_body_util::BodyExt;
     use serde::Deserialize;
     use serde_json::Value;
@@ -186,5 +170,50 @@ mod tests {
         assert_eq!(body["code"], "payload_too_large");
         assert_eq!(body["status"], 413);
         assert_eq!(body["type"], "urn:tsz:problem:payload_too_large");
+    }
+    #[tokio::test]
+    async fn negotiated_draft_keeps_internal_names_and_excludes_mixed_or_duplicate_keys() {
+        async fn roundtrip(version: Option<&str>, body: &str) -> (StatusCode, Value) {
+            let mut request = axum::http::Request::builder()
+                .method("PUT")
+                .uri("/api/v1/admin/lexicon-next/entries/id")
+                .header("content-type", "application/json");
+            if let Some(header) = version {
+                request = request.header("x-tsz-meaning", header);
+            }
+            let response = Router::new()
+                .route(
+                    "/api/v1/admin/lexicon-next/entries/{id}",
+                    axum::routing::put(|ApiJson(value): ApiJson<Value>| async move {
+                        assert!(value["draft"]["senses"].is_array());
+                        Json(value)
+                    }),
+                )
+                .oneshot(request.body(Body::from(body.to_owned())).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            (status, serde_json::from_slice(&body).unwrap())
+        }
+        let old = r#"{"draft":{"headword":"senses","senses":[{"sense_group_id":"same"}]}}"#;
+        let new = r#"{"draft":{"headword":"senses","meanings":[{"meaning_group_id":"same"}]}}"#;
+        let original = roundtrip(None, old).await;
+        assert_eq!(original.0, StatusCode::OK);
+        assert_eq!(roundtrip(Some("v1"), new).await, original);
+        for invalid in [
+            old,
+            r#"{"draft":{"meanings":[],"senses":[]}}"#,
+            r#"{"draft":{"meanings":[],"meanings":[]}}"#,
+        ] {
+            assert_eq!(
+                roundtrip(Some("v1"), invalid).await.0,
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+        }
+        assert_eq!(
+            roundtrip(None, new).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
     }
 }

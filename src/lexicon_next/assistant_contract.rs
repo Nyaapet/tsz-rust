@@ -2,6 +2,7 @@
 
 use super::{model::NextCapabilities, publication_model::NextPublicationPreview};
 use crate::{
+    api::meaning::PublicContract,
     error::ProblemDetails,
     openapi::{ProblemDetailsAddon, SecurityAddon},
 };
@@ -157,7 +158,7 @@ pub struct EntryAssistantCapabilityFields {
     info(title = "Entry assistant candidate contract", description = "Entry assistant task and review contract; publication readiness is added in B5."),
     paths(super::assistant_tasks::start, super::assistant_tasks::latest, super::assistant_tasks::retry, super::review_items::confirm),
     components(schemas(NextCapabilities, NextPublicationPreview, EntryAssistantCapabilityFields, ProblemDetails)),
-    modifiers(&SecurityAddon, &ProblemDetailsAddon, &AssistantResponseSchemas)
+    modifiers(&SecurityAddon, &ProblemDetailsAddon, &AssistantResponseSchemas, &PublicContract)
 )]
 pub struct EntryAssistantContract;
 

@@ -188,6 +188,7 @@ pub fn router(state: AppState) -> Router {
     // Axum 的 layer 后添加者先执行：Request ID 必须先写入 Extensions，
     // TraceLayer 的 make_span_with 才能读取并关联后续日志。
     let router = router
+        .route_layer(middleware::from_fn(api::meaning::negotiate))
         .route_layer(middleware::from_fn_with_state(state.clone(),question_bank::learning::capability_guard))
         .route_layer(middleware::from_fn_with_state(state.clone(), learning_tasks::plans::admission::admit))
         .route_layer(middleware::from_fn_with_state(

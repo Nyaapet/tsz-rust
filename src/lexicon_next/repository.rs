@@ -251,7 +251,7 @@ pub(super) async fn node(
         return Err(AppError::conflict(
             ErrorCode::StableNodeIdChanged,
             None,
-            "node identity belongs to another entry, kind or sense",
+            "node identity belongs to another entry, kind or meaning",
         ));
     }
     Ok(())
@@ -507,7 +507,7 @@ pub(super) async fn save_in_tx(
     if previous.draft.sense_groups.is_some() && draft.sense_groups.is_none() {
         return Err(AppError::unprocessable(
             ErrorCode::InvalidRequestBody,
-            "sense groups require an updated client; reopen the entry before saving",
+            "meaning groups require an updated client; reopen the entry before saving",
         ));
     }
     if previous.draft.form_editor.is_some() && draft.form_editor.is_none() {

@@ -177,7 +177,7 @@ impl Reviewer {
             "target_word": example.target_word,
             "target_forms": example.target_forms,
             "part_of_speech": example.part_of_speech,
-            "sense_definition": example.sense_definition,
+            "meaning_definition": example.sense_definition,
             "student_answer": answer,
             "feedback_language": current_locale().unwrap_or(InterfaceLocaleV1::ZhHans).as_str()
         });

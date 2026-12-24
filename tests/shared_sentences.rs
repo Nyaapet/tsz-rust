@@ -2695,7 +2695,7 @@ fn sentence_list_openapi_parameters_are_optional_queries() {
         "pending_entry_id",
         "sort",
         "entry_id",
-        "sense_id",
+        "meaning_id",
         "page",
         "page_size",
     ] {

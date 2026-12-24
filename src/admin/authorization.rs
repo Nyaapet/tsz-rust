@@ -60,7 +60,7 @@ pub(crate) async fn require_super_admin(
     Ok(admin)
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoutePolicy {
     SessionFlow,
     ActiveSession,
@@ -462,6 +462,11 @@ pub const ROUTE_POLICIES: &[(&str, &str, RoutePolicy)] = &[
     (
         "GET",
         "/lexicon/entries/related-suggestions",
+        RoutePolicy::All(&["words.access"]),
+    ),
+    (
+        "GET",
+        "/lexicon/entries/{id}/relation-meanings",
         RoutePolicy::All(&["words.access"]),
     ),
     (
@@ -1387,7 +1392,22 @@ mod tests {
             .map(|(method, path, _)| (method.to_string(), path.to_string()))
             .collect();
         assert_eq!(expected.len(), ROUTE_POLICIES.len(), "duplicate policies");
-        assert_eq!(actual, expected);
+        // The previous URL is intentionally still routable, but only the
+        // canonical path appears in the negotiated OpenAPI document.
+        assert!(actual.contains(&(
+            "GET".into(),
+            "/lexicon/entries/{id}/relation-meanings".into()
+        )));
+        assert_eq!(
+            route_policy(
+                "GET",
+                "/api/v1/admin/lexicon/entries/{id}/relation-meanings"
+            ),
+            route_policy("GET", "/api/v1/admin/lexicon/entries/{id}/relation-senses")
+        );
+        let mut documented = expected;
+        assert!(documented.remove(&("GET".into(), "/lexicon/entries/{id}/relation-senses".into())));
+        assert_eq!(actual, documented);
         for (_, _, policy) in ROUTE_POLICIES {
             if let RoutePolicy::All(keys) | RoutePolicy::Any(keys) = policy {
                 for key in *keys {

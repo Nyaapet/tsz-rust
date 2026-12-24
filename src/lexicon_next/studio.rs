@@ -429,6 +429,7 @@ async fn dispatch(
     operation: &str,
     body: Vec<u8>,
     deadline: Option<Instant>,
+    meaning_version: bool,
 ) -> Result<reqwest::Response, AppError> {
     let config = state.vocabulary_agent.as_deref().ok_or_else(unavailable)?;
     let mut request = config
@@ -437,6 +438,9 @@ async fn dispatch(
         .bearer_auth(&config.outbound_token)
         .header(header::CONTENT_TYPE, "application/json")
         .body(body);
+    if meaning_version {
+        request = request.header(crate::api::meaning::HEADER, "v1");
+    }
     if let Some(deadline) = deadline {
         request = request.timeout(
             deadline
@@ -486,10 +490,11 @@ pub(crate) async fn chat(
     auth: AdminAuth,
     request: Request,
 ) -> Result<Response, AppError> {
+    let meaning_version = crate::api::meaning::negotiated(request.headers());
     let input = NextStudioChatInput::extract(request, &state).await?;
     let allow_context = input.context_report.unwrap_or_default();
     let body = prepare(input, auth.subject).await?;
-    let response = dispatch(&state, "chat", body, Some(deadline.0)).await?;
+    let response = dispatch(&state, "chat", body, Some(deadline.0), meaning_version).await?;
     match response.status() {
         StatusCode::OK
             if response

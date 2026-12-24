@@ -177,6 +177,7 @@ async fn fake_agent(
         let observed=observed.clone();
         async move {
             assert_eq!(headers["x-tsz-entry-assistant-profile"], "deepseek-api-v1");
+            assert_eq!(headers["x-tsz-meaning"], "v1");
             let scope=&body["scope"];
             assert_eq!(scope["target"],"en-GB");
             let mut seen=observed.lock().unwrap();
@@ -214,23 +215,23 @@ async fn fake_agent(
             let done=failure || previous>0 || !example_error.is_empty();
             let steps:Vec<_>=scope["sections"].as_array().unwrap().iter().map(|section|json!({"section":section,
                 "state":if (failure || !example_error.is_empty()) && section=="examples" {"failed"} else if done||section=="forms" {"completed"}else{"pending"},"error":if section=="examples" {example_error} else {""}})).collect();
-            let next_sense=scope["senses"].as_array().unwrap().len();
+            let next_sense=scope["meanings"].as_array().unwrap().len();
             let next_example=scope["examples"].as_array().unwrap().len();
             let mut translations=vec![json!({"example":next_example,"text":"活动中心提供晚课。"})];
             if next_example>0 {translations.insert(0,json!({"example":0,"text":"把杯子放在中间。"}));}
             let mut proposals=json!({
               "forms":[{"pos":"noun","forms":[{"form_type":"base","is_regular":true,"uk":{"spelling":"centre","dict_phonetic":"sentə"},"us":{"spelling":"center","dict_phonetic":"sentər"}}]}],
-              "senses":[{"pos":"noun","gloss":"公共活动中心","level":"A2"}],"groups":[{"sense":next_sense,"name_en":"Facilities","name_zh":"设施"}],
+              "meanings":[{"pos":"noun","gloss":"公共活动中心","level":"A2"}],"groups":[{"meaning":next_sense,"name_en":"Facilities","name_zh":"设施"}],
               "grammar":[{"pos":"noun","sub_pos":"N-COUNT","pattern":"a centre for + noun","other_pattern":"a center for + noun"}],
-              "definitions":[{"sense":next_sense,"english":"a place for an activity","other_english":"a place for an activity","explanation":"开展活动的中心","grammar":0}],
-              "equivalents":[{"sense":next_sense,"word":"活动中心"}],"relations":[],"dialect":[],
-              "examples":[{"sense":next_sense,"text":"The centre offers evening classes.","level":"A2"}],
+              "definitions":[{"meaning":next_sense,"english":"a place for an activity","other_english":"a place for an activity","explanation":"开展活动的中心","grammar":0}],
+              "equivalents":[{"meaning":next_sense,"word":"活动中心"}],"relations":[],"dialect":[],
+              "examples":[{"meaning":next_sense,"text":"The centre offers evening classes.","level":"A2"}],
               "translations":translations
             });
             if outcome == FakeOutcome::Regional {
                 proposals["definitions"] = json!([
-                    {"sense":0,"english":"the middle of a place","other_english":"the middle part of a place","explanation":"中心位置","grammar":0},
-                    {"sense":next_sense,"english":"a place for an activity","explanation":"开展活动的中心","grammar":1}
+                    {"meaning":0,"english":"the middle of a place","other_english":"the middle part of a place","explanation":"中心位置","grammar":0},
+                    {"meaning":next_sense,"english":"a place for an activity","explanation":"开展活动的中心","grammar":1}
                 ]);
                 proposals["grammar"] = json!([
                     {"pos":"noun","sub_pos":"N-COUNT","pattern":"at the centre"},
@@ -241,7 +242,7 @@ async fn fake_agent(
             if fields_only { for name in ["examples","translations"] {proposals[name]=json!([]);} }
             let profile = if outcome == FakeOutcome::WrongProfile { "other" } else { "deepseek-api-v1" };
             let run = if outcome == FakeOutcome::WrongRun {json!(Uuid::nil())} else {scope["run_id"].clone()};
-            ([("x-tsz-entry-assistant-profile", profile)], axum::Json(json!({"run_id":run,"base_revision":scope["base_revision"],"snapshot_id":scope["snapshot_id"],
+            ([("x-tsz-entry-assistant-profile", profile), ("x-tsz-meaning", "v1")], axum::Json(json!({"run_id":run,"base_revision":scope["base_revision"],"snapshot_id":scope["snapshot_id"],
               "done":done,"requires_human_review":true,"steps":steps,"proposals":proposals,"sources":[]}))).into_response()
         }
     })).route("/v2/lexicon/entry-assistant/direct/review-examples-v2",axum::routing::post(|headers: axum::http::HeaderMap, axum::Json(body):axum::Json<Value>| async move {
@@ -418,8 +419,8 @@ async fn assistant_tasks_resume_and_save_examples_once_without_browser_polling(p
             json!(["Put the cup in the centre."])
         );
         assert_eq!(
-            calls[0]["scope"]["example_sense_hints"],
-            json!([{"example":0,"senses":[0]}])
+            calls[0]["scope"]["example_meaning_hints"],
+            json!([{"example":0,"meanings":[0]}])
         );
         assert_eq!(calls[0], calls[1]);
     }

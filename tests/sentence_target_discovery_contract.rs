@@ -73,7 +73,7 @@ fn voice_editor_target_search_keeps_full_node_identity() {
         "matched_form_id",
         "matched_variant_id",
         "forms",
-        "senses",
+        "meanings",
     ] {
         assert!(
             candidate["required"]
@@ -113,10 +113,10 @@ fn voice_editor_target_search_keeps_full_node_identity() {
     assert_eq!(form["additionalProperties"], false);
     assert_eq!(candidate["properties"]["forms"]["maxItems"], 2000);
     assert_eq!(form["properties"]["base_form_ids"]["maxItems"], 2000);
-    let sense = schema(&spec, &candidate["properties"]["senses"]["items"]);
-    for field in ["sense_id", "pos_id", "base_form_id", "level", "gloss"] {
+    let meaning = schema(&spec, &candidate["properties"]["meanings"]["items"]);
+    for field in ["meaning_id", "pos_id", "base_form_id", "level", "gloss"] {
         assert!(
-            sense["required"]
+            meaning["required"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -125,7 +125,7 @@ fn voice_editor_target_search_keeps_full_node_identity() {
         );
     }
     assert!(
-        !sense["required"]
+        !meaning["required"]
             .as_array()
             .unwrap()
             .iter()
