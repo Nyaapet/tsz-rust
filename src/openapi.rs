@@ -1488,6 +1488,24 @@ mod tests {
             );
         }
         assert!(version("/api/v1/auth/login", "post").is_none());
+        for (path, method) in [
+            ("/api/v1/admin/lexicon-next/capabilities", "get"),
+            ("/api/v1/admin/lexicon-next/entries/{id}", "get"),
+            ("/api/v1/admin/lexicon-next/entries/{id}", "put"),
+            ("/api/v1/admin/lexicon-next/entries/{id}/view", "get"),
+        ] {
+            let params = spec["paths"][path][method]["parameters"]
+                .as_array()
+                .unwrap();
+            for name in ["x-tsz-next-meaning-groups", "x-tsz-next-meaning-metadata"] {
+                assert!(
+                    params
+                        .iter()
+                        .any(|p| p["name"] == name && p["in"] == "header" && p["required"] != true),
+                    "{method} {path} missing {name}"
+                );
+            }
+        }
         let schemas = &spec["components"]["schemas"];
         assert_eq!(
             schemas["NextDraft"]["properties"]["meanings"]["items"]["$ref"],

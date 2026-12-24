@@ -8127,6 +8127,17 @@ async fn negotiated_meaning_roundtrip_keeps_one_revision_and_preserves_old_reade
         ("x-tsz-next-meaning-groups", "v1"),
         ("x-tsz-next-forms", "v1"),
     ];
+    // Serde also accepts positional structs. Reject them before decoding a
+    // draft without field names, and verify that the stored revision is intact.
+    let positional = json!([[], [], 1, draft()]);
+    assert_eq!(
+        request(&state, actor, "PUT", &path, &positional, &headers)
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let (_, unchanged) = request(&state, actor, "GET", &path, &Value::Null, &headers).await;
+    assert_eq!(unchanged["revision"], 1);
     let group = Uuid::now_v7();
     let mut old = draft();
     old["sense_groups"] = json!([{"id":group,"name_en":"A sense of place","name_zh":"位置"}]);
@@ -8166,4 +8177,26 @@ async fn negotiated_meaning_roundtrip_keeps_one_revision_and_preserves_old_reade
     let (_, current_read) = request(&reopened, actor, "GET", &path, &Value::Null, &headers).await;
     assert_eq!(current_read["revision"], 2);
     assert_eq!(current_read["draft"], current);
+}
+
+#[sqlx::test]
+async fn meaning_version_rejection_on_web_precedes_auth_extraction(pool: PgPool) {
+    let router = tsz_rust::router(AppState::for_test(pool));
+    for (value, status) in [
+        ("v1", StatusCode::UNAUTHORIZED),
+        ("v2", StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/dictionary?q=apple")
+                    .header("x-tsz-meaning", value)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+    }
 }

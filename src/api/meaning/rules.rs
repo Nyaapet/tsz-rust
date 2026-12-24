@@ -9,6 +9,7 @@ use utoipa::OpenApi;
 
 #[derive(Default, Debug)]
 pub(super) struct Shape {
+    items: Option<Box<Shape>>,
     fields: BTreeMap<String, Shape>,
     aliases: BTreeMap<String, String>,
     variants: BTreeMap<String, String>,
@@ -27,7 +28,8 @@ pub(super) enum Direction {
 
 impl Shape {
     fn empty(&self) -> bool {
-        self.fields.is_empty()
+        self.items.is_none()
+            && self.fields.is_empty()
             && self.aliases.is_empty()
             && self.variants.is_empty()
             && !self.diagnostic
@@ -47,7 +49,11 @@ impl Shape {
             return;
         }
         if let Some(items) = node.get("items") {
-            self.collect(items, schemas, stack);
+            let element = self.items.get_or_insert_with(Box::default);
+            element.collect(items, schemas, stack);
+            if element.empty() {
+                self.items = None;
+            }
         }
         for kind in ["oneOf", "allOf", "anyOf"] {
             for branch in node[kind].as_array().into_iter().flatten() {
@@ -95,7 +101,17 @@ impl Shape {
     }
 
     pub(super) fn project(&self, value: &mut Value, direction: Direction) -> Result<(), ()> {
+        // Serde can read positional structs and object-encoded unit enums.
+        // Neither representation carries the named contract we negotiated.
         match value {
+            Value::Object(_)
+                if !self.variants.is_empty()
+                    || (self.items.is_some()
+                        && self.fields.is_empty()
+                        && self.aliases.is_empty()) =>
+            {
+                return Err(());
+            }
             Value::Object(map) => {
                 for (old, new) in &self.aliases {
                     let (from, to) = if direction == Direction::Decode {
@@ -124,8 +140,9 @@ impl Shape {
                 }
             }
             Value::Array(rows) => {
+                let element = self.items.as_deref().ok_or(())?;
                 for row in rows {
-                    self.project(row, direction)?;
+                    element.project(row, direction)?;
                 }
             }
             Value::String(text) => {

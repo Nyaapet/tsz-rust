@@ -18,7 +18,7 @@ Rust API 前缀为 `/api/v1`，`PORT` 默认 `8383`。Web 与 Admin 的本地代
 
 ## 词义接口版本
 
-[OpenAPI](openapi.json) 展示携带 `X-TSZ-Meaning: v1` 的请求与响应。Web、Admin 和 Rust 调用 Agent 时按版本约定使用 `meaning`、`meanings`、`meaning_id` 与组合字段。无协商头时沿用旧客户端版本。不要混用字段、新旧能力头或重复传递版本。查询参数版本冲突返回 400，正文或版本头冲突返回 422，具体路由仍先执行适用的访问控制。
+[OpenAPI](openapi.json) 展示携带 `X-TSZ-Meaning: v1` 的请求与响应。Web、Admin 和 Rust 调用 Agent 时按版本约定使用 `meaning`、`meanings`、`meaning_id` 与组合字段。无协商头时沿用旧客户端版本。不要混用字段、新旧能力头或重复传递版本。查询参数版本冲突返回 400，正文或版本头冲突返回 422，Admin 路由先执行外层权限检查。Web 路由先校验版本头，再提取路由所需的用户身份。例如未登录访问查词接口，未知版本返回 422，有效版本返回 401。
 
 - 智能词库草稿的 `meanings` 是词义列表，`meaning_groups` 是语义区间列表。原本就有的词义步骤容器 `meanings` 保留。能力头包括 `x-tsz-next-meaning-metadata`、`x-tsz-next-meaning-groups`、`x-tsz-next-meaning-group-subtitles`，值均为 `v1`。
 - 获取拓展词候选的发布词义使用 `GET /api/v1/admin/lexicon/entries/{id}/relation-meanings`。旧路径作为别名，权限一致。共享例句查询使用 `meaning_id`，查词反馈与后台反馈筛选使用 `missing_meaning`。

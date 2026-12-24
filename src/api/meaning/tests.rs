@@ -224,3 +224,44 @@ fn diagnosis_converts_only_structured_fields_and_leaves_messages_unchanged() {
         })
     );
 }
+
+#[test]
+fn negotiated_fields_require_the_declared_object_and_enum_shapes() {
+    use super::rules::{CONTRACT, Direction};
+    use http::Method;
+    let save = CONTRACT
+        .operation("/api/v1/admin/lexicon-next/entries/{id}", &Method::PUT)
+        .unwrap()
+        .request
+        .as_ref()
+        .unwrap();
+    let generation = CONTRACT
+        .operation(
+            "/api/v1/admin/lexicon-next/entries/{id}/generation",
+            &Method::POST,
+        )
+        .unwrap()
+        .request
+        .as_ref()
+        .unwrap();
+    for mut invalid in [
+        json!([[], [], 1, {"senses":[]}]),
+        json!({"draft":[{"meanings":[]}]}),
+        json!({"draft":{"meanings":[[{"meaning_group_id":"x"}]]}}),
+    ] {
+        assert!(save.project(&mut invalid, Direction::Decode).is_err());
+    }
+    for (mode, mut input) in [
+        (
+            Direction::Decode,
+            json!({"meanings":[],"sections":[{"senses":null}]}),
+        ),
+        (
+            Direction::Legacy,
+            json!({"senses":[],"sections":[{"meanings":null}]}),
+        ),
+        (Direction::Decode, json!({"sections":[["meanings"]]})),
+    ] {
+        assert!(generation.project(&mut input, mode).is_err());
+    }
+}
