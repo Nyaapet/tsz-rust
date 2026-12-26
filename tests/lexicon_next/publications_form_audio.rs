@@ -196,6 +196,56 @@ async fn read_demo_readiness(state: &AppState, actor: Uuid, path: &str, saved: &
 }
 
 #[sqlx::test]
+async fn prepared_audio_is_scoped_to_the_checked_revision_and_explicit_clients(pool: PgPool) {
+    let (state, speech, actor, path, saved) = configured_draft(&pool, true).await;
+    let url = format!("{path}/publication-preview");
+    let read = |revision| {
+        let state = state.clone();
+        let url = url.clone();
+        async move {
+            request(
+                &state,
+                actor,
+                "POST",
+                &url,
+                &json!({"base_revision":revision,"base_lifecycle_revision":1,"poll_only":true}),
+                &[("x-tsz-next-form-audio-preview", "v1")],
+            )
+            .await
+        }
+    };
+    let (code, pending) = read(saved["revision"].clone()).await;
+    assert_eq!(code, StatusCode::OK, "{pending}");
+    assert!(pending.get("prepared_form_audio").is_none());
+    let (code, legacy) = completed_check(&state, actor, &path, &saved).await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(legacy.get("prepared_form_audio").is_none());
+    let (code, checked) = read(saved["revision"].clone()).await;
+    assert_eq!(code, StatusCode::OK, "{checked}");
+    let clips = checked["prepared_form_audio"]
+        .as_array()
+        .expect("missing prepared clips");
+    assert_eq!(clips.len(), 2);
+    for (locale, asset) in ready_assets(&pool, actor).await {
+        let side = if locale == "en-GB" { "uk" } else { "us" };
+        let binding =
+            &saved["draft"]["form_editor"]["pos"][0]["forms"][0]["regional_bindings"][side];
+        let clip = clips.iter().find(|clip| clip["locale"] == locale).unwrap();
+        assert_eq!(clip["asset_id"], json!(asset));
+        assert!(
+            clip["target_id"] == binding["id"]
+                || clip["target_id"] == binding["pronunciations"][0]["id"]
+        );
+    }
+    assert_eq!(legacy["preview_token"], checked["preview_token"]);
+    let changed = change_uk_rate(&state, actor, &path, &saved, -12).await;
+    let (code, latest) = read(changed["revision"].clone()).await;
+    assert_eq!(code, StatusCode::OK, "{latest}");
+    assert!(latest.get("prepared_form_audio").is_none());
+    assert_eq!(speech.calls.load(Ordering::SeqCst), 2);
+}
+
+#[sqlx::test]
 async fn publication_readiness_distinguishes_preview_configuration_from_frozen_demo(pool: PgPool) {
     let (state, _, actor, path, saved) = configured_draft(&pool, true).await;
     let pending = read_demo_readiness(&state, actor, &path, &saved).await;
@@ -473,6 +523,24 @@ async fn another_publisher_retries_only_the_failed_region_and_stale_confirmation
         .execute(&pool)
         .await
         .unwrap();
+    let sign = |reader, asset| {
+        let state = state.clone();
+        async move {
+            full_call(
+                &state,
+                reader,
+                "GET",
+                &format!("/api/v1/admin/lexicon/audio-assets/{asset}/url"),
+                Value::Null,
+            )
+            .await
+            .0
+        }
+    };
+    assert_eq!(
+        sign(retrying_admin, partial[0].1).await,
+        StatusCode::NOT_FOUND
+    );
     speech.fail_after_first.store(false, Ordering::SeqCst);
     let (status, recovered) = completed_check(&state, retrying_admin, &path, &saved).await;
     assert_eq!(status, StatusCode::OK, "{recovered}");
@@ -487,7 +555,16 @@ async fn another_publisher_retries_only_the_failed_region_and_stale_confirmation
     expected.sort();
     assert_eq!(prepared, expected);
     assert_eq!(speech.calls.load(Ordering::SeqCst), calls_before_retry + 1);
+    let unrelated = admin(&pool, PUBLISH).await;
+    assert_eq!(sign(unrelated, partial[0].1).await, StatusCode::NOT_FOUND);
+    assert_eq!(sign(retrying_admin, partial[0].1).await, StatusCode::OK);
+    assert_eq!(sign(actor, new_assets[0].1).await, StatusCode::OK);
     change_uk_rate(&state, actor, &path, &saved, 10).await;
+    assert_eq!(sign(actor, new_assets[0].1).await, StatusCode::NOT_FOUND);
+    assert_eq!(
+        sign(retrying_admin, partial[0].1).await,
+        StatusCode::NOT_FOUND
+    );
     let calls = speech.calls.load(Ordering::SeqCst);
     let (status, problem) = full_call(
         &state,
@@ -1213,4 +1290,96 @@ async fn registered_test_entry_reuses_its_own_current_published_audio(pool: PgPo
     expected_ids.sort();
     assert_eq!(ids, expected_ids);
     assert_eq!(speech.calls.load(Ordering::SeqCst), 2);
+}
+
+#[sqlx::test]
+async fn prepared_audio_excludes_a_sentence_with_the_same_id_as_a_reading(pool: PgPool) {
+    let (state, _, actor, path, saved) = configured_draft(&pool, true).await;
+    sqlx::query("UPDATE admins SET role='super_admin' WHERE id=$1")
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut draft = saved["draft"].clone();
+    let collision =
+        draft["form_editor"]["pos"][0]["forms"][0]["regional_bindings"]["uk"]["pronunciations"][0]
+            ["id"]
+            .clone();
+    let mut variant = sentence_variant("en-GB", "zh-Hans", "The centre of the square.");
+    let recording = sentence_requirements::recording(&state, &pool, actor, "en-GB").await;
+    variant["audio_assets"] = json!([recording]);
+    draft["senses"][0]["sentence_ids"] = json!([collision]);
+    let (status,updated)=full_call(&state,actor,"PUT",&path,json!({"expected_revision":saved["revision"],"draft":draft,"sentence_changes":[{"id":collision,"target_locale":"en-GB","medium_locale":"zh-Hans","variant":variant}]})).await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    let (status, ready) = completed_check(&state, actor, &path, &updated).await;
+    assert_eq!(status, StatusCode::OK, "{ready}");
+    assert_eq!(ready["can_publish"], true, "{ready}");
+    let (status, preview) = request(
+        &state,
+        actor,
+        "POST",
+        &format!("{path}/publication-preview"),
+        &json!({"base_revision":updated["revision"],"base_lifecycle_revision":1,"poll_only":true}),
+        &[("x-tsz-next-form-audio-preview", "v1")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let clips = preview["prepared_form_audio"].as_array().unwrap();
+    let expected: BTreeMap<_, _> = ready_assets(&pool, actor).await.into_iter().collect();
+    let uk: Vec<_> = clips
+        .iter()
+        .filter(|c| c["locale"] == "en-GB")
+        .map(|c| &c["asset_id"])
+        .collect();
+    assert_eq!(uk, vec![&json!(expected["en-GB"])], "{clips:?}");
+}
+
+#[sqlx::test]
+async fn prepared_audio_does_not_grant_cross_account_access_to_test_batches(pool: PgPool) {
+    let (state, _, owner, path, saved) = configured_draft(&pool, true).await;
+    let (status, check) = completed_check(&state, owner, &path, &saved).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(check["can_publish"], true, "{check}");
+    let reader = admin(&pool, &[]).await;
+    sqlx::query("UPDATE admins SET role='super_admin' WHERE id=$1")
+        .bind(reader)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let assets = ready_assets(&pool, owner).await;
+    let asset = assets[0].1;
+    let url = format!("/api/v1/admin/lexicon/audio-assets/{asset}/url");
+    assert_eq!(
+        full_call(&state, reader, "GET", &url, Value::Null).await.0,
+        StatusCode::OK
+    );
+    // Reuse the synthetic SQLx fixture as a batch-owned preparation. Even an
+    // unrelated super admin must not acquire access via the receipt.
+    let run = "isolated-prepared-audio";
+    let entry: Uuid = serde_json::from_value(saved["id"].clone()).unwrap();
+    sqlx::query("INSERT INTO lexicon_next.test_resource_runs(run_id,actor_id) VALUES($1,$2)")
+        .bind(run)
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    tsz_rust::test_resources::register_entry(&mut pool.acquire().await.unwrap(), run, owner, entry)
+        .await
+        .unwrap();
+    for (_, id) in assets {
+        sqlx::query("UPDATE lexicon.audio_generations SET test_run_id=$2 WHERE asset_id=$1")
+            .bind(id)
+            .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        full_call(&state, reader, "GET", &url, Value::Null).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        full_call(&state, owner, "GET", &url, Value::Null).await.0,
+        StatusCode::OK
+    );
 }

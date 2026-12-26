@@ -84,6 +84,19 @@ pub struct NextPublicationPreview {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub follow_along_readiness: Option<Vec<NextFollowAlongReadiness>>,
+    /// Negotiated, revision-scoped references. Audio delivery still checks the caller's access.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub prepared_form_audio: Option<Vec<NextPreparedFormAudio>>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NextPreparedFormAudio {
+    /// Concrete reading ID, or variant ID for a shared spelling track.
+    pub target_id: Uuid,
+    pub locale: crate::follow_along::dto::FollowAlongLocale,
+    pub asset_id: Uuid,
 }
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]

@@ -180,7 +180,7 @@ async fn historical_snapshot_survives_while_missing_sense_example_blocks_republi
     assert_eq!(history["current"], published);
 }
 
-async fn recording(state: &AppState, pool: &PgPool, actor: Uuid, locale: &str) -> Value {
+pub(super) async fn recording(state: &AppState, pool: &PgPool, actor: Uuid, locale: &str) -> Value {
     let id = Uuid::now_v7();
     let key = format!("audio/{id}.mp3");
     let storage = state
