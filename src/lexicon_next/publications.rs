@@ -299,11 +299,56 @@ async fn locked_sentences(
     Ok(sentence_resources)
 }
 
-async fn follow_along_readiness(
+// Use the dictionary's frozen playback choices. Never expose unrelated sentence
+// or definition tracks, or synthesize or write anything for an inspection.
+fn form_clips(entry: &crate::dictionary::dto::DictionaryEntry) -> Vec<NextPreparedFormAudio> {
+    let mut targets = BTreeSet::new();
+    for form in entry
+        .content
+        .pos
+        .iter()
+        .flat_map(|pos| pos.forms.iter().flatten())
+    {
+        for variant in &form.variants {
+            targets.insert(variant.id);
+            targets.extend(variant.pronunciations.iter().map(|p| p.id));
+        }
+    }
+    let mut seen = BTreeSet::new();
+    entry
+        .audio
+        .iter()
+        .filter_map(|track| {
+            if !targets.contains(&track.target_id) {
+                return None;
+            }
+            let locale = match track.accent_group {
+                AccentGroup::Uk => FollowAlongLocale::EnGb,
+                AccentGroup::Us => FollowAlongLocale::EnUs,
+                AccentGroup::Other => return None,
+            };
+            seen.insert((track.target_id, locale.as_str()))
+                .then_some(NextPreparedFormAudio {
+                    target_id: track.target_id,
+                    locale,
+                    asset_id: track.asset_id,
+                })
+        })
+        .collect()
+}
+
+async fn preview_playback(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     publication: DictionaryPublication,
     audio: &Status,
-) -> Result<Vec<NextFollowAlongReadiness>, AppError> {
+    include_clips: bool,
+) -> Result<
+    (
+        Vec<NextFollowAlongReadiness>,
+        Option<Vec<NextPreparedFormAudio>>,
+    ),
+    AppError,
+> {
     let editor = publication
         .snapshot
         .draft
@@ -381,7 +426,10 @@ async fn follow_along_readiness(
         }
     })
     .collect();
-    Ok(rows)
+    let clips = include_clips
+        .then(|| form_clips(&entry))
+        .filter(|tracks| !tracks.is_empty());
+    Ok((rows, clips))
 }
 
 async fn prepare(
@@ -763,14 +811,20 @@ async fn prepare(
         .iter()
         .map(|v| format!("{v:02x}"))
         .collect();
-    let follow_along_readiness = if preview
-        && headers
-            .get("x-tsz-follow-along-readiness")
-            .is_some_and(|v| v == "v1")
+    let readiness = headers
+        .get("x-tsz-follow-along-readiness")
+        .is_some_and(|v| v == "v1");
+    let include_clips = headers
+        .get("x-tsz-next-form-audio-preview")
+        .is_some_and(|v| v == "v1")
+        && issues.is_empty()
+        && matches!(audio, Status::Ready | Status::Reused { .. });
+    let (follow_along_readiness, prepared_form_audio) = if preview
+        && (readiness || include_clips)
         && entry.target_language == "en"
         && snapshot.draft.form_editor.is_some()
     {
-        let result = follow_along_readiness(
+        let result = preview_playback(
             tx,
             DictionaryPublication {
                 id,
@@ -784,16 +838,19 @@ async fn prepare(
                 assets: assets.keys().copied().collect(),
             },
             &audio,
+            include_clips,
         )
         .await;
         match result {
-            Ok(rows) => Some(rows),
+            Ok((rows, clips)) => (readiness.then_some(rows), clips),
             // An incomplete draft may have no valid dictionary projection yet.
-            Err(error) if !issues.is_empty() && error.status_code().is_client_error() => None,
+            Err(error) if !issues.is_empty() && error.status_code().is_client_error() => {
+                (None, None)
+            }
             Err(error) => return Err(error),
         }
     } else {
-        None
+        (None, None)
     };
     Ok(Prepared {
         audio,
@@ -804,6 +861,7 @@ async fn prepare(
             preview_token: token,
             can_publish: issues.is_empty(),
             follow_along_readiness,
+            prepared_form_audio,
             issues,
             warnings,
         },
@@ -1147,7 +1205,7 @@ fn completeness(id: Uuid, draft: &NextDraft, medium: &str) -> Vec<NextPublicatio
     issues
 }
 
-#[utoipa::path(post, path="/api/v1/admin/lexicon-next/entries/{id}/publication-preview", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-pre-a1"=Option<String>,Header,description="v1 enables Pre-A1 levels. Unnegotiated readers receive a restricted view or capability_unavailable. Saving a draft containing hidden levels requires v1."),("x-tsz-next-grammar"=Option<String>,Header,description="v1 enables grammar structures and definition bindings."),("x-tsz-next-grammar-multi-sub-pos"=Option<String>,Header,description="v1 with x-tsz-next-grammar: v1 enables sub_pos_codes arrays. Unnegotiated clients cannot read or overwrite multiple tags."),("x-tsz-next-sentence-review-items"=Option<String>,Header,description="v1 exposes precise example review locations without changing the publication gate"),("x-tsz-follow-along-readiness"=Option<String>, Header, description="v1 exposes follow-along readiness by accent"),("id"=Uuid, Path),("X-TSZ-Test-Run"=Option<String>, Header, description="正式配音使用词条所属的隔离批次")), request_body=NextPublicationBase, responses((status=200, body=NextPublicationPreview), (status=401), (status=403), (status=404), (status=409), (status=422), (status=503)))]
+#[utoipa::path(post, path="/api/v1/admin/lexicon-next/entries/{id}/publication-preview", tag="admin-lexicon-next", security(("bearer_auth"=[])), params(("x-tsz-next-pre-a1"=Option<String>,Header,description="v1 enables Pre-A1 levels. Unnegotiated readers receive a restricted view or capability_unavailable. Saving a draft containing hidden levels requires v1."),("x-tsz-next-grammar"=Option<String>,Header,description="v1 enables grammar structures and definition bindings."),("x-tsz-next-grammar-multi-sub-pos"=Option<String>,Header,description="v1 with x-tsz-next-grammar: v1 enables sub_pos_codes arrays. Unnegotiated clients cannot read or overwrite multiple tags."),("x-tsz-next-sentence-review-items"=Option<String>,Header,description="v1 exposes precise example review locations without changing the publication gate"),("x-tsz-follow-along-readiness"=Option<String>, Header, description="v1 exposes follow-along readiness by accent"),("x-tsz-next-form-audio-preview"=Option<String>, Header, description="v1 includes prepared_form_audio only for a successful check of this revision"),("id"=Uuid, Path),("X-TSZ-Test-Run"=Option<String>, Header, description="正式配音使用词条所属的隔离批次")), request_body=NextPublicationBase, responses((status=200, body=NextPublicationPreview), (status=401), (status=403), (status=404), (status=409), (status=422), (status=503)))]
 pub(crate) async fn preview(
     axum::Extension(deadline): axum::Extension<crate::reliability::PublicationPreviewDeadline>,
     State(state): State<AppState>,
@@ -1156,9 +1214,12 @@ pub(crate) async fn preview(
     headers: axum::http::HeaderMap,
     ApiJson(base): ApiJson<NextPublicationBase>,
 ) -> Result<Json<NextPublicationPreview>, AppError> {
-    preview_entry(state, auth, id, headers, base, Some(deadline.0))
-        .await
-        .map(Json)
+    let mut result = preview_entry(state, auth, id, headers, base, Some(deadline.0)).await?;
+    // A later review or recording check can still block an otherwise ready draft.
+    if !result.can_publish {
+        result.prepared_form_audio = None;
+    }
+    Ok(Json(result))
 }
 
 fn preview_timeout() -> AppError {

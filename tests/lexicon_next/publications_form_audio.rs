@@ -196,6 +196,56 @@ async fn read_demo_readiness(state: &AppState, actor: Uuid, path: &str, saved: &
 }
 
 #[sqlx::test]
+async fn prepared_audio_is_scoped_to_the_checked_revision_and_explicit_clients(pool: PgPool) {
+    let (state, speech, actor, path, saved) = configured_draft(&pool, true).await;
+    let url = format!("{path}/publication-preview");
+    let read = |revision| {
+        let state = state.clone();
+        let url = url.clone();
+        async move {
+            request(
+                &state,
+                actor,
+                "POST",
+                &url,
+                &json!({"base_revision":revision,"base_lifecycle_revision":1,"poll_only":true}),
+                &[("x-tsz-next-form-audio-preview", "v1")],
+            )
+            .await
+        }
+    };
+    let (code, pending) = read(saved["revision"].clone()).await;
+    assert_eq!(code, StatusCode::OK, "{pending}");
+    assert!(pending.get("prepared_form_audio").is_none());
+    let (code, legacy) = completed_check(&state, actor, &path, &saved).await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(legacy.get("prepared_form_audio").is_none());
+    let (code, checked) = read(saved["revision"].clone()).await;
+    assert_eq!(code, StatusCode::OK, "{checked}");
+    let clips = checked["prepared_form_audio"]
+        .as_array()
+        .expect("missing prepared clips");
+    assert_eq!(clips.len(), 2);
+    for (locale, asset) in ready_assets(&pool, actor).await {
+        let side = if locale == "en-GB" { "uk" } else { "us" };
+        let binding =
+            &saved["draft"]["form_editor"]["pos"][0]["forms"][0]["regional_bindings"][side];
+        let clip = clips.iter().find(|clip| clip["locale"] == locale).unwrap();
+        assert_eq!(clip["asset_id"], json!(asset));
+        assert!(
+            clip["target_id"] == binding["id"]
+                || clip["target_id"] == binding["pronunciations"][0]["id"]
+        );
+    }
+    assert_eq!(legacy["preview_token"], checked["preview_token"]);
+    let changed = change_uk_rate(&state, actor, &path, &saved, -12).await;
+    let (code, latest) = read(changed["revision"].clone()).await;
+    assert_eq!(code, StatusCode::OK, "{latest}");
+    assert!(latest.get("prepared_form_audio").is_none());
+    assert_eq!(speech.calls.load(Ordering::SeqCst), 2);
+}
+
+#[sqlx::test]
 async fn publication_readiness_distinguishes_preview_configuration_from_frozen_demo(pool: PgPool) {
     let (state, _, actor, path, saved) = configured_draft(&pool, true).await;
     let pending = read_demo_readiness(&state, actor, &path, &saved).await;

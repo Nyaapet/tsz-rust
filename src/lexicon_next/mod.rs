@@ -91,7 +91,7 @@ pub fn router() -> Router<AppState> {
             headers.append(
                 axum::http::header::VARY,
                 axum::http::HeaderValue::from_static(
-                    "Authorization, X-TSZ-Next-Published-Sentence-Texts, X-TSZ-Next-Sentence-Review-Items",
+                    "Authorization, X-TSZ-Next-Published-Sentence-Texts, X-TSZ-Next-Sentence-Review-Items, X-TSZ-Follow-Along-Readiness, X-TSZ-Next-Form-Audio-Preview",
                 ),
             );
             response
