@@ -156,6 +156,50 @@ pub(super) async fn load(
     }
 }
 
+/// One publisher may resume another publisher's partial preparation. The
+/// receipt is a temporary reference for the current publisher only; never
+/// grant general word readers access to working or outdated recordings.
+pub(crate) async fn can_read_prepared_form_audio(
+    pool: &sqlx::PgPool,
+    access: &permissions::AdminAuthorization,
+    asset: Uuid,
+) -> Result<bool, AppError> {
+    if !access.has("words.access") || !access.has("words.publish") {
+        return Ok(false);
+    }
+    let mut conn = pool.acquire().await.map_err(AppError::internal)?;
+    let receipt: Option<(Uuid, String, Vec<Uuid>)> = sqlx::query_as(
+        "SELECT e.owner_id,p.catalog_key,
+             ARRAY(SELECT DISTINCT s.owner_id FROM lexicon_next.sentence_references sr
+                   JOIN lexicon_next.sentences s ON s.id=sr.sentence_id WHERE sr.entry_id=e.id)
+         FROM lexicon_next.form_audio_preparation_assets r
+         JOIN lexicon_next.form_audio_preparations p ON p.entry_id=r.entry_id AND p.state='ready'
+         JOIN lexicon_next.entries e ON e.id=p.entry_id AND e.status<>'archived'
+           AND e.revision=p.revision AND e.lifecycle_revision=p.lifecycle_revision
+         JOIN lexicon.audio_generations g ON g.asset_id=r.asset_id AND g.state='ready'
+         LEFT JOIN lexicon_next.test_resource_entries t ON t.entry_id=e.id
+         WHERE r.asset_id=$1 AND g.test_run_id IS NOT DISTINCT FROM t.run_id",
+    )
+    .bind(asset)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(AppError::internal)?;
+    let Some((owner, key, sentence_owners)) = receipt else {
+        return Ok(false);
+    };
+    if access.require_owned_action("words.publish", owner).is_err()
+        || sentence_owners.iter().any(|owner| {
+            !access.has("sentences.access")
+                || access
+                    .require_owned_action("sentences.publish", *owner)
+                    .is_err()
+        })
+    {
+        return Ok(false);
+    }
+    Ok(key == catalog_key(&mut conn).await?)
+}
+
 /// Pin each successful output before attempting the next voice. A different
 /// authorized publisher can resume a partially failed check without paying twice.
 pub(crate) async fn retain_prepared_form_audio(

@@ -831,7 +831,11 @@ pub async fn entries(
     let mut result = Vec::with_capacity(publications.len());
     let mut catalog = None;
     for publication in publications {
-        result.push(publication.project(tx, &labels, &mut catalog).await?);
+        result.push(
+            publication
+                .project(tx, &labels, &mut catalog, false)
+                .await?,
+        );
     }
     Ok(result)
 }
@@ -851,9 +855,16 @@ impl DictionaryPublication {
         tx: &mut Transaction<'_, Postgres>,
         labels: &crate::wordlists::projection::ReadingLabels,
         catalog: &mut Option<Vec<sqlx::postgres::PgRow>>,
+        forms_only: bool,
     ) -> Result<DictionaryEntry, AppError> {
         let referenced = referenced_examples(&self.snapshot);
-        let candidates = snapshot_audio(&self.snapshot, &referenced);
+        // Separate sources before joining by target ID. A sentence and a reading
+        // can have the same UUID and must not compete for the same playback slot.
+        let candidates = if forms_only {
+            Vec::new()
+        } else {
+            snapshot_audio(&self.snapshot, &referenced)
+        };
         let examples = frozen_examples(referenced, &self.medium);
         let doc =
             assessment_document::project(self.id, self.kind, &self.medium, self.snapshot, &[])?;
@@ -879,7 +890,7 @@ impl DictionaryPublication {
         tx: &mut Transaction<'_, Postgres>,
     ) -> Result<DictionaryEntry, AppError> {
         let labels = reading::reading_labels(tx).await?;
-        self.project(tx, &labels, &mut None).await
+        self.project(tx, &labels, &mut None, true).await
     }
 }
 

@@ -523,6 +523,24 @@ async fn another_publisher_retries_only_the_failed_region_and_stale_confirmation
         .execute(&pool)
         .await
         .unwrap();
+    let sign = |reader, asset| {
+        let state = state.clone();
+        async move {
+            full_call(
+                &state,
+                reader,
+                "GET",
+                &format!("/api/v1/admin/lexicon/audio-assets/{asset}/url"),
+                Value::Null,
+            )
+            .await
+            .0
+        }
+    };
+    assert_eq!(
+        sign(retrying_admin, partial[0].1).await,
+        StatusCode::NOT_FOUND
+    );
     speech.fail_after_first.store(false, Ordering::SeqCst);
     let (status, recovered) = completed_check(&state, retrying_admin, &path, &saved).await;
     assert_eq!(status, StatusCode::OK, "{recovered}");
@@ -537,7 +555,16 @@ async fn another_publisher_retries_only_the_failed_region_and_stale_confirmation
     expected.sort();
     assert_eq!(prepared, expected);
     assert_eq!(speech.calls.load(Ordering::SeqCst), calls_before_retry + 1);
+    let unrelated = admin(&pool, PUBLISH).await;
+    assert_eq!(sign(unrelated, partial[0].1).await, StatusCode::NOT_FOUND);
+    assert_eq!(sign(retrying_admin, partial[0].1).await, StatusCode::OK);
+    assert_eq!(sign(actor, new_assets[0].1).await, StatusCode::OK);
     change_uk_rate(&state, actor, &path, &saved, 10).await;
+    assert_eq!(sign(actor, new_assets[0].1).await, StatusCode::NOT_FOUND);
+    assert_eq!(
+        sign(retrying_admin, partial[0].1).await,
+        StatusCode::NOT_FOUND
+    );
     let calls = speech.calls.load(Ordering::SeqCst);
     let (status, problem) = full_call(
         &state,
@@ -1263,4 +1290,46 @@ async fn registered_test_entry_reuses_its_own_current_published_audio(pool: PgPo
     expected_ids.sort();
     assert_eq!(ids, expected_ids);
     assert_eq!(speech.calls.load(Ordering::SeqCst), 2);
+}
+
+#[sqlx::test]
+async fn prepared_audio_excludes_a_sentence_with_the_same_id_as_a_reading(pool: PgPool) {
+    let (state, _, actor, path, saved) = configured_draft(&pool, true).await;
+    sqlx::query("UPDATE admins SET role='super_admin' WHERE id=$1")
+        .bind(actor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut draft = saved["draft"].clone();
+    let collision =
+        draft["form_editor"]["pos"][0]["forms"][0]["regional_bindings"]["uk"]["pronunciations"][0]
+            ["id"]
+            .clone();
+    let mut variant = sentence_variant("en-GB", "zh-Hans", "The centre of the square.");
+    let recording = sentence_requirements::recording(&state, &pool, actor, "en-GB").await;
+    variant["audio_assets"] = json!([recording]);
+    draft["senses"][0]["sentence_ids"] = json!([collision]);
+    let (status,updated)=full_call(&state,actor,"PUT",&path,json!({"expected_revision":saved["revision"],"draft":draft,"sentence_changes":[{"id":collision,"target_locale":"en-GB","medium_locale":"zh-Hans","variant":variant}]})).await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    let (status, ready) = completed_check(&state, actor, &path, &updated).await;
+    assert_eq!(status, StatusCode::OK, "{ready}");
+    assert_eq!(ready["can_publish"], true, "{ready}");
+    let (status, preview) = request(
+        &state,
+        actor,
+        "POST",
+        &format!("{path}/publication-preview"),
+        &json!({"base_revision":updated["revision"],"base_lifecycle_revision":1,"poll_only":true}),
+        &[("x-tsz-next-form-audio-preview", "v1")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let clips = preview["prepared_form_audio"].as_array().unwrap();
+    let expected: BTreeMap<_, _> = ready_assets(&pool, actor).await.into_iter().collect();
+    let uk: Vec<_> = clips
+        .iter()
+        .filter(|c| c["locale"] == "en-GB")
+        .map(|c| &c["asset_id"])
+        .collect();
+    assert_eq!(uk, vec![&json!(expected["en-GB"])], "{clips:?}");
 }

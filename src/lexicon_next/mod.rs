@@ -18,7 +18,7 @@ pub mod entry_states;
 mod equivalents;
 mod example_review_agent;
 mod form_audio_preparation;
-pub(crate) use form_audio_preparation::retain_prepared_form_audio;
+pub(crate) use form_audio_preparation::{can_read_prepared_form_audio, retain_prepared_form_audio};
 mod forms;
 pub mod generation;
 mod grammar;

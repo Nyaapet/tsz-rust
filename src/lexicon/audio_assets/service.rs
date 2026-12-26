@@ -391,7 +391,13 @@ impl AudioAssetService {
                     authorization.has("sentences.access"),
                     authorization.has("sentences.read_published"),
                 )
-                .await?)
+                .await?
+            || crate::lexicon_next::can_read_prepared_form_audio(
+                self.repository.pool(),
+                authorization,
+                asset_id,
+            )
+            .await?)
         {
             return Err(AudioAssetServiceError::NotFound);
         }
