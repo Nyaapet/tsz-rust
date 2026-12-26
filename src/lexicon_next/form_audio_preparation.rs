@@ -159,6 +159,7 @@ pub(super) async fn load(
 /// One publisher may resume another publisher's partial preparation. The
 /// receipt is a temporary reference for the current publisher only; never
 /// grant general word readers access to working or outdated recordings.
+/// Isolated test batches must keep the existing actor-only access path.
 pub(crate) async fn can_read_prepared_form_audio(
     pool: &sqlx::PgPool,
     access: &permissions::AdminAuthorization,
@@ -178,7 +179,7 @@ pub(crate) async fn can_read_prepared_form_audio(
            AND e.revision=p.revision AND e.lifecycle_revision=p.lifecycle_revision
          JOIN lexicon.audio_generations g ON g.asset_id=r.asset_id AND g.state='ready'
          LEFT JOIN lexicon_next.test_resource_entries t ON t.entry_id=e.id
-         WHERE r.asset_id=$1 AND g.test_run_id IS NOT DISTINCT FROM t.run_id",
+         WHERE r.asset_id=$1 AND g.test_run_id IS NULL AND t.run_id IS NULL",
     )
     .bind(asset)
     .fetch_optional(&mut *conn)

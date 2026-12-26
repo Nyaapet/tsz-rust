@@ -1333,3 +1333,53 @@ async fn prepared_audio_excludes_a_sentence_with_the_same_id_as_a_reading(pool: 
         .collect();
     assert_eq!(uk, vec![&json!(expected["en-GB"])], "{clips:?}");
 }
+
+#[sqlx::test]
+async fn prepared_audio_does_not_grant_cross_account_access_to_test_batches(pool: PgPool) {
+    let (state, _, owner, path, saved) = configured_draft(&pool, true).await;
+    let (status, check) = completed_check(&state, owner, &path, &saved).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(check["can_publish"], true, "{check}");
+    let reader = admin(&pool, &[]).await;
+    sqlx::query("UPDATE admins SET role='super_admin' WHERE id=$1")
+        .bind(reader)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let assets = ready_assets(&pool, owner).await;
+    let asset = assets[0].1;
+    let url = format!("/api/v1/admin/lexicon/audio-assets/{asset}/url");
+    assert_eq!(
+        full_call(&state, reader, "GET", &url, Value::Null).await.0,
+        StatusCode::OK
+    );
+    // Reuse the synthetic SQLx fixture as a batch-owned preparation. Even an
+    // unrelated super admin must not acquire access via the receipt.
+    let run = "isolated-prepared-audio";
+    let entry: Uuid = serde_json::from_value(saved["id"].clone()).unwrap();
+    sqlx::query("INSERT INTO lexicon_next.test_resource_runs(run_id,actor_id) VALUES($1,$2)")
+        .bind(run)
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    tsz_rust::test_resources::register_entry(&mut pool.acquire().await.unwrap(), run, owner, entry)
+        .await
+        .unwrap();
+    for (_, id) in assets {
+        sqlx::query("UPDATE lexicon.audio_generations SET test_run_id=$2 WHERE asset_id=$1")
+            .bind(id)
+            .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        full_call(&state, reader, "GET", &url, Value::Null).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        full_call(&state, owner, "GET", &url, Value::Null).await.0,
+        StatusCode::OK
+    );
+}
