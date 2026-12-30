@@ -1,0 +1,57 @@
+# Slots select existing word senses. The Chinese fields match labels, never supply them.
+urban_places	noun	We walked past the {word} after lunch.	bank=银行 school=学校 cinema=电影院 hospital=医院 cafe=咖啡馆 supermarket=超市 temple=寺庙 factory=工厂 museum=博物馆 stadium=体育场 gallery=美术馆 restaurant=餐馆
+visit	noun	We visited the {word} on Monday.	school=学校 museum=博物馆 farm=农场 hospital=医院 factory=工厂 gallery=美术馆 cinema=电影院 castle=城堡 palace=宫殿 temple=寺庙 campus=校园 playground=游乐场
+meeting_place	noun	We can meet outside the {word} at two.	bank=银行 school=学校 cinema=电影院 hospital=医院 cafe=咖啡馆 supermarket=超市 museum=博物馆 station=车站 stadium=体育场
+workplace	noun	My friend works at the {word}.	bank=银行 school=学校 cinema=电影院 hospital=医院 cafe=咖啡馆 supermarket=超市 factory=工厂 museum=博物馆 stadium=体育场
+jobs	noun	The {word} answered our questions.	waiter=服务员 waitress=女服务员 doctor=医生 teacher=老师/教师 scientist=科学家 reporter=记者 engineer=工程师 farmer=农民 musician=音乐家 lawyer=律师 clerk=店员/职员 painter=画家 athlete=运动员 singer=歌手
+jobs_guest	noun	We invited the {word} to our school.	waiter=服务员 doctor=医生 teacher=老师/教师 scientist=科学家 reporter=记者 engineer=工程师 farmer=农民 musician=音乐家 lawyer=律师 painter=画家 athlete=运动员 singer=歌手 sailor=水手
+family	noun	This is a photo of my {word}.	mom=妈妈 dad=爸爸 son=儿子 daughter=女儿 uncle=叔叔/舅舅 aunt=阿姨 grandfather=祖父/爷爷 friend=朋友 neighbor=邻居 grandson=孙子 granddaughter=孙女
+people	noun	My {word} lives near the park.	mom=妈妈 dad=爸爸 uncle=叔叔/舅舅 grandfather=祖父/爷爷 neighbor=邻居 friend=朋友 daughter=女儿 son=儿子 teacher=老师/教师
+events	noun	We enjoyed the {word} on Saturday.	concert=音乐会 picnic=野餐 celebration=庆祝会 festival=节日/节庆 match=比赛 opera=歌剧 show=节目/演出 party=聚会
+sport	noun	We watched them play {word} at school.	baseball=棒球 volleyball=排球 tennis=网球 basketball=篮球 soccer=足球 football=足球 chess=国际象棋
+pets	noun	There was a {word} near the tree.	dog=狗 rat=老鼠 cow=奶牛/牛 pig=猪 lion=狮子 mouse=老鼠 sheep=绵羊/羊 rabbit=兔子 cat=猫
+animals	noun	We saw the {word} by the river.	dog=狗 cow=奶牛/牛 pig=猪 lion=狮子 mouse=老鼠 sheep=绵羊/羊 rabbit=兔子 bird=鸟 elephant=大象 horse=马
+body	noun	The boy hurt his {word} yesterday.	hand=手 ear=耳朵/耳 knee=膝盖/膝 head=头/头部 tooth=牙齿 face=脸 finger=手指 back=背部/背 lip=嘴唇
+clothes	noun	She wore her new {word} to school.	shirt=衬衫 skirt=裙子/短裙 trousers=裤子 cap=帽子/鸭舌帽 jacket=夹克/外套 coat=大衣/外套 sweater=毛衣 belt=腰带/皮带 dress=连衣裙
+cloth_items	noun	She put the clean {word} in her bag.	shirt=衬衫 skirt=裙子/短裙 towel=毛巾 cap=帽子/鸭舌帽 jacket=夹克 cloth=布 coat=大衣 sweater=毛衣
+travel_bag	noun	I packed my {word} for the trip.	umbrella=雨伞 towel=毛巾 shirt=衬衫 cap=帽子/鸭舌帽 jacket=夹克 coat=大衣 sweater=毛衣 toothbrush=牙刷
+tableware	noun	He put the {word} on the table.	fork=叉子/餐叉 knife=刀/小刀 plate=盘子/碟子 dish=盘子 spoon=勺子 cup=杯子 pot=锅 bowl=碗
+kitchen_items	noun	Please wash the {word} after lunch.	fork=叉子/餐叉 knife=刀/小刀 plate=盘子/碟子 dish=盘子 spoon=勺子 cup=杯子 pot=锅 bowl=碗
+transport	noun	I saw a {word} near the bridge.	bike=自行车 truck=卡车/货车 train=火车/列车 taxi=出租车 ship=船 car=汽车 bus=公共汽车
+vehicles	noun	He took a picture of the {word}.	bike=自行车 truck=卡车/货车 train=火车/列车 taxi=出租车 ship=船 car=汽车 bus=公共汽车 airplane=飞机
+food	noun	We had {word} for lunch.	soup=汤 pizza=比萨饼/披萨 salad=沙拉/色拉 yogurt=酸奶 cake=蛋糕 pasta=意大利面 curry=咖喱 ham=火腿 steak=牛排 cereal=麦片
+food_portions	noun	I would like some {word}, please.	soup=汤 pizza=比萨饼/披萨 salad=沙拉/色拉 yogurt=酸奶 cake=蛋糕 chocolate=巧克力 cream=奶油 pasta=意大利面 curry=咖喱 ham=火腿 cereal=麦片
+meal	noun	We met for {word} at the hotel.	breakfast=早餐/早饭 dinner=晚餐/晚饭 lunch=午餐/午饭 tea=茶 coffee=咖啡
+soup	noun	We made {word} soup for lunch.	pea=豌豆 mushroom=蘑菇 garlic=大蒜 chicken=鸡肉 seafood=海鲜 bean=豆子 tomato=西红柿
+messages	noun	She sent me a {word} yesterday.	card=卡片 letter=信 photo=照片 note=便条 picture=图片 poem=诗 video=视频 story=故事
+writing	noun	We read her {word} in class.	poem=诗 letter=信 story=故事 essay=短文 email=电子邮件 book=书 note=便条 report=报告 paragraph=段落
+handouts	noun	Please put the {word} on my desk.	letter=信 card=卡片 book=书 note=便条 photo=照片 form=表格 paper=纸 dictionary=词典/字典
+classwork	noun	We talked about the {word} in class.	lesson=课/一节课 topic=话题 story=故事 poem=诗 picture=图片 book=书 paragraph=段落 problem=问题
+class_items	noun	I left my {word} at school.	homework=家庭作业 book=书 bag=包 dictionary=字典/词典 textbook=课本 photo=照片 card=卡片
+data	noun	Please write your {word} on the form.	number=电话号码 address=地址 age=年龄 name=名字 nationality=国籍 email=电子邮件 gender=性别
+household	noun	We moved the {word} to another room.	table=桌子 desk=书桌 sofa=沙发 clock=钟/时钟 piano=钢琴 television=电视机 mirror=镜子 refrigerator=冰箱
+devices	noun	The {word} stopped working last week.	clock=钟/时钟 watch=手表 telephone=电话 printer=打印机 refrigerator=冰箱 television=电视机 fan=风扇 alarm=闹钟 light=灯
+landscape	noun	We could see the {word} from here.	river=河/河流 beach=海滩/沙滩 sky=天空 forest=森林 lake=湖/湖泊 valley=山谷 mountain=山/山脉 field=田野 desert=沙漠
+weather	noun	We waited for the {word} to clear.	cloud=云 fog=雾 rain=雨 snow=雪 smoke=烟
+directions	noun	The wind came from the {word}.	north=北/北方 east=东/东方 south=南/南方 west=西/西方
+rules	verb	Please {word} the new word on the board.	read=读/阅读 spell=拼写 say=说 check=检查 find=找到/发现 pronounce=发音
+object_actions	verb	Can you {word} this box for me?	open=打开 close=关闭/合上 carry=拿/搬 move=移动 hold=拿着/握住 keep=保留 find=找到 buy=买/购买
+photograph	verb	Please {word} the picture before class.	check=检查 find=找到 bring=带来 draw=画/绘制 show=展示 print=打印
+clothes_action	verb	Please {word} your shirt before lunch.	change=更换 wash=洗/洗涤 find=找到 bring=带来 check=检查
+learn_actions	verb	The children can {word} in the garden.	read=读/阅读 play=玩/玩耍 run=跑/奔跑 stand=站立 study=学习 sing=唱歌 work=工作
+school_action	verb	We often {word} together after school.	work=工作 study=学习 play=玩耍 read=读/阅读 run=跑/奔跑 sing=唱歌
+visits	verb	I will {word} my friend tomorrow.	thank=感谢 call=给…打电话/打电话 ask=问/询问 greet=问候 support=支持 see=看见/见到 visit=拜访
+person	adjective	She is a {word} student.	strict=严格的 smart=聪明的 quiet=安静的 lazy=懒惰的 happy=高兴的/快乐的 successful=成功的 funny=滑稽的
+feelings	adjective	He felt {word} after the game.	happy=快乐的/高兴的 sad=悲伤的 lonely=孤独的 nervous=紧张的 anxious=焦虑的 proud=自豪的 upset=心烦的 unhappy=不高兴的 confident=自信的
+quality	adjective	We found the story {word}.	interesting=有趣的 funny=好笑的/滑稽的 difficult=困难的 long=长的 simple=简单的 unusual=不寻常的
+opinion	adjective	The class was {word} today.	difficult=困难的 interesting=有趣的 quiet=安静的 long=长的 noisy=吵闹的 short=短的
+size	adjective	He showed me a {word} box.	small=小的 big=大的 light=轻的 heavy=重的 dirty=脏的 soft=柔软的 pink=粉色的
+frequency	adverb	They {word} walk to school.	always=总是 often=经常 usually=通常 sometimes=有时 never=从不
+future	adverb	They will meet us {word}.	here=在这里 there=在那里 tomorrow=明天 tonight=今晚 again=再次/再一次
+past	adverb	She called me {word}.	yesterday=昨天 today=今天 again=再次/再一次 once=一次 twice=两次
+numbers	numeral	We need {word} pencils for this game.	three=三 five=五 eight=八 nine=九 thirteen=十三 fourteen=十四 fifteen=十五 sixteen=十六 seventeen=十七 eighteen=十八 nineteen=十九 fifty=五十 sixty=六十 seventy=七十 eighty=八十 ninety=九十
+quantity	determiner	We have {word} books at home.	many=许多 no=没有/一个也没有 more=更多的 enough=足够的 few=很少的 several=几个
+possessive	determiner	Can I borrow {word} book?	that=那个 your=你的 his=他的 their=他们的 another=另一个
+indefinite	pronoun	{word} knocked on the door.	somebody=某人 someone=某人 everyone=每个人 nobody=没有人 he=他 she=她
+amount	pronoun	{word} of the children went home.	all=全部/所有人 most=大多数 both=两者 each=每个 several=几个 many=许多人
+movement	preposition	The dog ran {word} the house.	into=进入……里面 from=从 to=到 through=穿过 past=经过 toward=向 around=围绕

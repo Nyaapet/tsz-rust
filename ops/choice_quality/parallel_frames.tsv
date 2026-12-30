@@ -1,0 +1,88 @@
+# Curated substitutions. Each token selects an existing English spelling AND a matching gloss.
+职业	noun	My cousin works as a {word}.	teacher=老师/教师 barber=理发师 waiter=服务员 sailor=水手 farmer=农民 reporter=记者 photographer=摄影师 scientist=科学家 lawyer=律师 dancer=舞者/舞蹈演员 clerk=职员/店员 painter=油漆工 singer=歌手
+职业	noun	We invited the {word} to our class.	actor=演员 dancer=舞者/舞蹈演员 singer=歌手 musician=音乐家 painter=画家 photographer=摄影师 composer=作曲家 clown=小丑
+职业	noun	The {word} told us about the job.	engineer=工程师 scientist=科学家 lawyer=律师 psychologist=心理学家 reporter=记者 photographer=摄影师 astronaut=宇航员 teacher=教师/老师
+人物身份	noun	The {word} welcomed the new students.	principal=校长 teacher=教师/老师 coach=教练 pupil=小学生 student=学生 chairman=主席
+人物身份	noun	The {word} asked for a map.	passenger=乘客 visitor=访客 traveler=旅行者 tourist=游客 customer=顾客 stranger=陌生人
+人物身份	noun	The {word} was waiting outside.	adult=成年人 teenager=青少年 child=儿童 woman=成年女性/成年女子 stranger=陌生人 neighbor=邻居 visitor=访客
+亲属关系	noun	My {word} lives in this town.	grandson=孙子 granddaughter=孙女 grandfather=祖父/爷爷 aunt=阿姨/姑妈 uncle=叔伯舅/叔叔 dad=爸爸 mom=妈妈 daughter=女儿
+服务场所	noun	The bus stops near the {word}.	cafe=咖啡馆 cinema=电影院 bank=银行 school=学校 hospital=医院 supermarket=超市 museum=博物馆 stadium=体育场 factory=工厂 garage=修车厂
+服务场所	noun	We visited the {word} yesterday.	museum=博物馆 castle=城堡 palace=宫殿 temple=寺庙 tower=塔楼/塔 mosque=清真寺 gallery=美术馆
+服务场所	noun	We walked past the {word} on our way home.	playground=游乐场/操场 shop=商店 factory=工厂 cafe=咖啡馆 school=学校 cinema=电影院 stadium=体育场 supermarket=超市
+身体部位	noun	She hurt her {word} during the game.	hand=手 knee=膝/膝盖 back=背部/后背 lip=嘴唇 ear=耳朵 tooth=牙齿 head=头部/头
+身体部位	noun	He touched his {word} with one finger.	ear=耳朵 lip=嘴唇 tooth=牙齿 nose=鼻子 cheek=脸颊 face=脸/面部 knee=膝盖 belly=腹部 temple=太阳穴
+衣着饰品	noun	Please put your {word} in the bag.	cap=鸭舌帽/帽子 shirt=衬衫 jacket=夹克/外套 skirt=裙子 sweater=毛衣 belt=腰带/皮带 coat=外套/大衣
+衣着饰品	noun	She chose a blue {word} for the trip.	coat=外套/大衣 jacket=夹克 shirt=衬衫 cap=鸭舌帽/帽子 sweater=毛衣 belt=腰带/皮带 skirt=裙子 bathrobe=浴袍
+居家物品	noun	We put the {word} next to the window.	table=桌子 desk=书桌 sofa=沙发 couch=沙发 television=电视机 fan=风扇 mirror=镜子
+居家物品	noun	Please leave the {word} by the sink.	dish=盘子 plate=盘子 knife=刀/餐刀 pot=锅 towel=毛巾 brush=刷子
+居家物品	noun	She keeps a {word} in her bag.	comb=梳子 brush=刷子 mirror=镜子 watch=手表 towel=毛巾 ribbon=丝带
+设备工具	noun	The {word} is broken.	printer=打印机 fan=风扇 speaker=扬声器 refrigerator=冰箱 television=电视机 clock=时钟 light=灯
+交通方式	noun	I saw the {word} from the bridge.	train=火车 ship=船 bike=自行车 truck=卡车 taxi=出租车 coach=长途客车 airplane=飞机
+交通方式	noun	We went there by {word}.	taxi=出租车 train=火车 bike=自行车 coach=长途客车 ship=船 airplane=飞机
+动物	noun	The children saw a {word} on the farm.	dog=狗 pig=猪 sheep=绵羊/羊 rabbit=兔子 cow=母牛/奶牛 rat=老鼠 mouse=老鼠
+动物	noun	We saw the {word} at the zoo.	lion=狮子 elephant=大象 rabbit=兔子 sheep=绵羊 pig=猪
+自然地理	noun	We could see the {word} from the hill.	desert=沙漠 field=田地 forest=森林 valley=山谷 river=河流 lake=湖/湖泊 beach=海滩 bay=海湾
+自然地理	noun	The road runs beside the {word}.	river=河流 lake=湖/湖泊 forest=森林 beach=海滩 field=田地 farm=农场
+自然地理	noun	They came from the {word}.	east=东/东方 west=西/西方 south=南/南方 north=北/北方
+食品饮料	noun	She ordered {word} for lunch.	salad=沙拉 pizza=披萨/比萨饼 steak=牛排 seafood=海鲜 pasta=意大利面 ham=火腿 curry=咖喱菜肴
+食品饮料	noun	We had some {word} after dinner.	cream=奶油 cake=蛋糕 chocolate=巧克力 yogurt=酸奶 dessert=餐后甜点
+食品饮料	noun	Please add some {word} to the sauce.	water=水 cream=奶油 garlic=大蒜 chili=辣椒粉 chocolate=巧克力
+物质材料	noun	The cover is made of {word}.	paper=纸 plastic=塑料 cloth=布/布料 oak=橡木
+文化艺术	noun	The children play {word} after school.	baseball=棒球运动 soccer=足球 tennis=网球 volleyball=排球运动 chess=国际象棋
+文化艺术	noun	We saw the {word} in the art room.	portrait=肖像 landscape=风景画 photo=照片 photograph=照片 statue=雕像 cartoon=漫画/讽刺画 picture=图片
+书面信息	noun	We read the {word} in class.	story=故事 poem=诗 essay=短文/文章 summary=摘要 paragraph=段落 letter=信/信函 note=便条 email=电子邮件
+书面信息	noun	I found a {word} in her bag.	card=贺卡/卡片 letter=信函/信 note=便条 list=清单 comic=漫画书 form=表格
+书面信息	noun	Please check your {word} on the form.	name=名字/姓名 number=电话号码/号码 age=年龄 gender=性别 nationality=国籍 email=电子邮件地址/邮箱
+学科领域	noun	We talked about {word} in class.	grammar=语法 history=历史 architecture=建筑学 music=音乐 pollution=污染 friendship=友谊
+情绪态度	noun	The story is about {word}.	friendship=友谊 kindness=善良 happiness=快乐 harmony=和睦 romance=浪漫 ambition=抱负
+事件	noun	We enjoyed the {word} last weekend.	concert=音乐会 festival=节日/节庆 opera=歌剧 match=比赛 picnic=野餐 show=节目
+事件	noun	Our {word} starts on Monday.	semester=学期 term=学期 class=课 course=课程 lesson=课 holiday=假日
+时间顺序	noun	The {word} was very long.	day=一天 night=夜晚 winter=冬天 weekend=周末 semester=学期 term=学期 holiday=假日
+人际交流	verb	Please {word} the new student.	greet=问候 hug=拥抱 encourage=鼓励 thank=感谢 call=打电话/打电话给 support=支持
+人际交流	verb	I will {word} my friend after school.	call=打电话给/打电话 greet=问候 meet=会见 see=会见 hug=拥抱 thank=感谢
+物体操作	verb	Can you {word} this box for me?	open=打开 close=关闭/关上 lock=锁上 move=移动 repair=修理 carry=搬运/携带
+物体操作	verb	Please {word} the picture before class.	draw=画 show=展示 print=打印 check=检查/检查核实 bring=带来 find=找到
+物体操作	verb	Can you {word} the door now?	open=打开 lock=锁上 close=关闭/关上 repair=修理 wash=洗
+身体动作	verb	We often {word} together on Sundays.	hike=远足 ski=滑雪 bike=骑车 run=跑 surf=冲浪 play=玩耍 travel=旅行
+身体动作	verb	They can {word} in the park.	play=玩耍 run=跑 bike=骑车 hike=远足 stand=站立
+行为过程	verb	Please {word} the new word.	spell=拼写 pronounce=发音 read=阅读 write=写 check=检查/检查核实
+状态变化	verb	The news may {word} the children.	upset=使难过 frighten=使害怕 encourage=鼓励 impress=使钦佩 surprise=使惊讶
+位置移动	verb	We can {word} after lunch.	leave=离开 return=返回 go=去 come=来 start=开始
+情绪态度	verb	They {word} their new teacher.	like=喜欢 dislike=不喜欢 hate=讨厌 know=认识
+指代	pronoun	{word} can join the game.	he=他 she=她 you=你/你们 they=他们 everyone=每个人 everybody=大家 nobody=没有人
+指代	pronoun	{word} was waiting outside.	everyone=每个人 everybody=大家 someone=某人 somebody=某人 nobody=没有人 he=他 she=她
+数量限定	determiner	We need {word} chairs.	more=更多的 enough=足够的/足够 many=许多 several=几个 few=很少的 no=没有
+数量单位	numeral	The class needs {word} new books.	two=二/两 three=三 five=五 seven=七 eight=八 nine=九 ten=十
+数量单位	numeral	There are {word} people in the room.	thirteen=十三 fourteen=十四 fifteen=十五 sixteen=十六 seventeen=十七 eighteen=十八 nineteen=十九
+数量单位	numeral	The bus can carry {word} people.	fifty=五十 sixty=六十 seventy=七十 eighty=八十 ninety=九十
+时间顺序	adverb	You can call me {word}.	now=现在 today=今天 tomorrow=明天 tonight=今晚 later=稍后
+位置移动	adverb	The group drove {word} for several hours.	east=向东 west=向西 south=向南 north=向北
+频率	adverb	She {word} walks to school.	always=总是 sometimes=有时 usually=通常 often=经常 never=从不
+情绪态度	adjective	He felt {word} before the exam.	nervous=紧张的 confident=自信的 anxious=焦虑的 unhappy=不高兴的 lucky=幸运的 upset=心烦的
+性格	adjective	Our new teacher is {word}.	kind=友善的 smart=聪明的 intelligent=聪明的 polite=有礼貌的 strict=严格的 gentle=温和的 funny=好笑的/滑稽的 quiet=安静的 impatient=不耐烦的
+性格	adjective	She is a {word} student.	brave=勇敢的 playful=爱玩的 lazy=懒惰的 curious=好奇的 quiet=安静的 confident=自信的 helpful=乐于助人的
+判断评价	adjective	The trip was {word}.	excellent=极好的 fantastic=极好的 awful=糟糕的 great=极好的 interesting=有趣的 long=时间长的 difficult=困难的
+判断评价	adjective	I found the book {word}.	interesting=有趣的 funny=好笑的 difficult=困难的 mysterious=神秘的 unusual=不寻常的 helpful=有帮助的
+特性	adjective	The room was {word}.	small=小的 large=大的 big=大的 quiet=安静的 noisy=喧闹的/吵闹的 dirty=脏的
+自然地理	adjective	We visited the {word} side of the island.	east=东部的 west=西部的 north=北部的 south=南部的
+# Compact sibling sets. The gloss only selects a published reading.
+身体部位	noun	The doctor examined my {word} carefully.	ear=耳朵 knee=膝/膝盖 hand=手 face=脸 head=头 tooth=牙齿 lip=嘴唇 belly=腹部
+居家物品	noun	Please move the {word} closer to the window.	couch=沙发 desk=书桌 table=餐桌/桌子 sofa=沙发 piano=钢琴 mirror=镜子
+职业	noun	My sister spoke to the {word} after the show.	musician=音乐家 actor=演员 singer=歌手 dancer=舞者/舞蹈演员 composer=作曲家 photographer=摄影师
+职业	noun	We asked the {word} about a day at work.	sailor=水手 waiter=服务员/侍者 teacher=老师/教师 engineer=工程师 coach=教练 farmer=农民 barber=理发师 clerk=职员 psychologist=心理学家 policeman=男警察 lawyer=律师
+职业	noun	The {word} spoke at the meeting.	boss=老板 principal=校长 chairman=主席 clerk=职员 businessman=商人 lawyer=律师
+亲属关系	noun	My {word} came to visit last week.	aunt=阿姨/姑 uncle=伯父/叔叔 grandfather=祖父/爷爷 daughter=女儿 grandson=孙子 granddaughter=孙女 mom=妈妈 dad=爸爸
+交通方式	noun	We took a photo of the {word} near the road.	truck=货车/卡车 taxi=出租车 bike=自行车 train=火车 coach=客车/长途客车
+交通方式	noun	We followed the {word} on the map.	road=道路/公路 railway=铁路/铁路线 lane=小路 highway=公路 river=河流
+事件	noun	They watched the {word} together.	match=比赛 concert=音乐会 opera=歌剧 show=节目/演出 championship=锦标赛
+书面信息	noun	We discussed the {word} in class.	book=书 story=故事 poem=诗 letter=信 paragraph=段落 textbook=课本 essay=文章 comic=漫画书
+学科领域	noun	The lesson was about {word}.	architecture=建筑学 history=历史 grammar=语法 vocabulary=词汇
+动物	noun	The children saw the {word} near the water.	elephant=大象 lion=狮子 rabbit=兔子 cow=母牛 dog=狗 sheep=绵羊 pig=猪
+物质材料	noun	The artist used some {word} for the model.	paper=纸 cloth=布 oak=橡木 plastic=塑料
+学科领域	noun	We learned about the {word} in class.	plural=复数/复数形式 singular=单数 comparative=比较级 noun=名词 verb=动词
+物体操作	verb	Can you {word} the box for me?	move=移动/挪动 open=打开 close=关闭/合上 carry=搬运/携带 hold=拿着/握住 support=托住 find=找到 pack=打包
+身体动作	verb	They will {word} together tomorrow.	ski=滑雪 hike=远足 run=奔跑/跑 surf=冲浪
+人际交流	verb	Please {word} the new teacher.	greet=问候 thank=感谢 hug=拥抱 call=打电话给 ask=询问
+位置移动	adverb	Please move {word} a little.	back=回来/向后 forward=向前 up=向上 down=向下 further=更远
+时间顺序	adverb	We can meet {word}.	today=今天 tomorrow=明天 tonight=今晚 now=现在 later=稍后
+大小程度	adjective	The new room looks {word}.	big=大的 small=小的 large=大的 enormous=巨大的 high=高的 long=长的

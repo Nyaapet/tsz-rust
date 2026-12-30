@@ -81,6 +81,7 @@ EXPECTED_TARGETS = {
     },
     "lexicon": {
         "dictionary_schema",
+        "recognition",
         "learning_tasks_schema",
         "learning_tasks_handler",
         "learning_runs_handler",
