@@ -2387,6 +2387,10 @@ async fn publication_migration_round_trip_preserves_existing_drafts(pool: PgPool
     .unwrap();
     receipt_rollback.commit().await.unwrap();
     sqlx::raw_sql(concat!(
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/recognition_support/down.rs"
+        )),
         include_str!("../../migrations/20261214060000_private_recommendations.down.sql"),
         "\n",
         include_str!("../../migrations/20261214050000_private_multiselect_reviews.down.sql"),

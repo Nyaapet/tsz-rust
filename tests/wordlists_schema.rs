@@ -25,6 +25,10 @@ async fn empty_roundtrip_and_content_prevents_destructive_down(pool: PgPool) {
         "\n",
         include_str!("../migrations/20261214070000_wordlist_meaning_selection.down.sql"),
         "\n",
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/recognition_support/down.rs"
+        )),
         include_str!("../migrations/20261214060000_private_recommendations.down.sql"),
         "\n",
         include_str!("../migrations/20261214050000_private_multiselect_reviews.down.sql"),

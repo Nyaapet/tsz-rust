@@ -83,10 +83,10 @@ async fn receipt(
 
 const MISSING:&str=" FROM learning_source.current_publications c
  JOIN lexicon_next.publications p ON p.id=c.publication_id
- JOIN lexicon_next.entries e ON e.id=c.entry_id AND p.entry_id=e.id AND p.lifecycle_revision=e.lifecycle_revision
+ JOIN lexicon_next.entries e ON e.id=c.entry_id AND p.entry_id=e.id
  WHERE c.is_next AND c.teaching_eligible AND e.kind='word' AND e.target_language='en'
  AND e.medium_locale='zh-Hans' AND NOT EXISTS(SELECT FROM private_practice.copies WHERE entry_id=c.entry_id)
- AND NOT EXISTS(SELECT FROM recognition.indexed WHERE publication_id=c.publication_id)";
+ AND NOT EXISTS(SELECT FROM recognition.indexed WHERE publication_id=c.publication_id AND lifecycle_revision=e.lifecycle_revision)";
 async fn remaining(conn: &mut sqlx::PgConnection) -> Result<i64, AppError> {
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {MISSING}")))
         .fetch_one(conn)
@@ -101,15 +101,19 @@ pub(crate) async fn index(
     headers: HeaderMap,
 ) -> Result<Json<RecognitionIndex>, AppError> {
     let (mut tx, _) = writer(&state, &auth, &headers, "words.edit").await?;
-    let sources:Vec<(Uuid,Uuid,Value,Value)>=sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT c.entry_id,c.publication_id,c.snapshot,p.snapshot {MISSING} ORDER BY c.entry_id LIMIT 250")))
+    crate::lexicon_next::lock_list_writers(&mut tx).await?;
+    let sources:Vec<(Uuid,Uuid,Value,Value,i64)>=sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT c.entry_id,c.publication_id,c.snapshot,p.snapshot,e.lifecycle_revision {MISSING} ORDER BY c.entry_id LIMIT 250")))
         .fetch_all(&mut *tx).await.map_err(AppError::internal)?;
     let mut indexed = 0;
     let mut material = vec![];
-    for (entry, publication, student, snapshot) in sources {
+    for (entry, publication, student, snapshot, lifecycle) in sources {
         let inserted = sqlx::query(
-            "INSERT INTO recognition.indexed(publication_id) VALUES($1) ON CONFLICT DO NOTHING",
+            "INSERT INTO recognition.indexed(publication_id,lifecycle_revision) VALUES($1,$2)
+             ON CONFLICT (publication_id) DO UPDATE SET lifecycle_revision=$2,indexed_at=now()
+             WHERE recognition.indexed.lifecycle_revision<>$2",
         )
         .bind(publication)
+        .bind(lifecycle)
         .execute(&mut *tx)
         .await
         .map_err(AppError::internal)?;
@@ -119,10 +123,10 @@ pub(crate) async fn index(
         }
     }
     if !material.is_empty() {
-        sqlx::query("INSERT INTO recognition.sources(id,entry_id,publication_id,meaning_id,level,entry_level,pos,word,definition,context_only,material)
+        sqlx::query("INSERT INTO recognition.sources(id,entry_id,publication_id,meaning_id,level,entry_level,pos,word,definition,context_only,material,lifecycle_revision)
          SELECT (x->>'id')::uuid,(x->>'entry_id')::uuid,(x->>'publication_id')::uuid,(x->>'meaning_id')::uuid,
-         x->>'level',x->>'entry_level',x->>'pos',x->>'word',x->>'default_label',(x->>'context_only')::boolean,x
-         FROM jsonb_array_elements($1) x").bind(DbJson(&material)).execute(&mut *tx).await.map_err(AppError::internal)?;
+         x->>'level',x->>'entry_level',x->>'pos',x->>'word',x->>'default_label',(x->>'context_only')::boolean,x,idx.lifecycle_revision
+         FROM jsonb_array_elements($1) x JOIN recognition.indexed idx ON idx.publication_id=(x->>'publication_id')::uuid").bind(DbJson(&material)).execute(&mut *tx).await.map_err(AppError::internal)?;
     }
     let remaining = remaining(&mut tx).await?;
     tx.commit().await.map_err(AppError::internal)?;
@@ -620,6 +624,7 @@ struct Pending {
     draft: Option<DbJson<Proposal>>,
     source: DbJson<Term>,
     unchanged: Option<bool>,
+    veto: Option<DbJson<(Proposal, Vec<String>)>>,
     issues: Vec<String>,
 }
 
@@ -643,7 +648,7 @@ async fn decide(
     action: RecognitionAction,
     note: &str,
 ) -> Result<(), AppError> {
-    let row:Pending=sqlx::query_as("SELECT i.batch_id,e.owner_id,i.revision,i.status,i.draft,i.issues,s.material AS source,c.unchanged FROM recognition.items i JOIN recognition.sources s ON s.id=i.source_id
+    let row:Pending=sqlx::query_as("SELECT i.batch_id,e.owner_id,i.revision,i.status,i.draft,i.issues,i.assembly->'original_veto' AS veto,s.material AS source,c.unchanged FROM recognition.items i JOIN recognition.sources s ON s.id=i.source_id
         JOIN lexicon_next.entries e ON e.id=s.entry_id LEFT JOIN recognition.current_sources c ON c.id=s.id
         WHERE i.id=$1 FOR UPDATE OF i").bind(cmd.item_id).fetch_optional(&mut **tx).await.map_err(AppError::internal)?.ok_or_else(||AppError::not_found("审核项不存在"))?;
     if row.revision != cmd.revision {
@@ -660,6 +665,19 @@ async fn decide(
     }
     let target = &row.source.0;
     let previous = row.draft.map(|r| r.0);
+    // Keep the rejected content on its first edit. All later saves compare
+    // to that proposal, not to the last (possibly incomplete) manual edit.
+    let veto = row.veto.or_else(|| {
+        let warnings: Vec<_> = row
+            .issues
+            .into_iter()
+            .filter(|v| v.starts_with("AI · "))
+            .collect();
+        previous
+            .as_ref()
+            .filter(|_| !warnings.is_empty())
+            .map(|p| DbJson((p.clone(), warnings)))
+    });
     let mut draft = previous.clone();
     let mut issues = vec![];
     let status = match action {
@@ -710,11 +728,10 @@ async fn decide(
                 issues.push("相同题干已用于其他义项，请更换语境".into());
             }
             // An AI veto stays attached until an editor changes the actual question.
-            if previous
-                .as_ref()
-                .is_some_and(|before| same_content(before, &d))
+            if let Some(DbJson((original, warnings))) = &veto
+                && same_content(original, &d)
             {
-                issues.extend(row.issues.into_iter().filter(|v| v.starts_with("AI · ")));
+                issues.extend(warnings.iter().cloned());
             }
             draft = Some(d);
             if action == RecognitionAction::Approve {
@@ -750,8 +767,23 @@ async fn decide(
         .iter()
         .flat_map(|d| d.distractors.iter().map(|p| p.id))
         .collect::<Vec<_>>();
-    sqlx::query("UPDATE recognition.items SET status=$2,draft=$3,peers=$4,issues=$5,note=$6,reviewer=$7,revision=revision+1,updated_at=clock_timestamp() WHERE id=$1")
-        .bind(cmd.item_id).bind(status).bind(draft.map(DbJson)).bind(peers).bind(issues).bind(note).bind(access.admin_id).execute(&mut **tx).await.map_err(AppError::internal)?;
+    sqlx::query(
+        "UPDATE recognition.items SET status=$2,draft=$3,peers=$4,issues=$5,note=$6,reviewer=$7,
+        assembly=CASE WHEN $8::jsonb IS NULL OR assembly ? 'original_veto' THEN assembly
+            ELSE jsonb_set(coalesce(assembly,'{}'::jsonb),'{original_veto}',$8) END,
+        revision=revision+1,updated_at=clock_timestamp() WHERE id=$1",
+    )
+    .bind(cmd.item_id)
+    .bind(status)
+    .bind(draft.map(DbJson))
+    .bind(peers)
+    .bind(issues)
+    .bind(note)
+    .bind(access.admin_id)
+    .bind(veto)
+    .execute(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
     if status == "approved" {
         relations::record(tx, cmd.item_id, Some(&cmd.credible)).await?;
     }

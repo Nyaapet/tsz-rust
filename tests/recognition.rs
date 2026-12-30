@@ -919,6 +919,27 @@ async fn cross_grade_distractors_require_explicit_review_and_never_reveal_the_en
         422
     );
     cmd["credible"] = json!([0, 1, 2]);
+    for (label, sentence) in [
+        ("教练", "She wants to be a teacher."),
+        ("老师", "A lawyer asked another lawyer about the teacher."),
+        ("老师", "The teacher found the lawyer's hat."),
+        ("老师", "A teacher spoke to a lawyer-turned-writer."),
+        ("老师", "The teacher read the teacher's notes."),
+    ] {
+        let mut altered = cmd.clone();
+        altered["draft"]["short_definition"] = json!(label);
+        altered["draft"]["us_sentence"] = json!(sentence);
+        altered["draft"]["gb_sentence"] = json!(sentence);
+        let (code, err) = admin_call(
+            &state,
+            editor,
+            "POST",
+            &format!("{ROOT}/review"),
+            review(altered),
+        )
+        .await;
+        assert_eq!(code, 422, "{label} {sentence} {err}");
+    }
     let (code, result) = admin_call(
         &state,
         editor,
@@ -945,5 +966,135 @@ async fn cross_grade_distractors_require_explicit_review_and_never_reveal_the_en
             .await
             .0,
         422
+    );
+}
+
+#[sqlx::test]
+async fn saving_an_intermediate_draft_cannot_erase_a_generation_veto(pool: PgPool) {
+    let (state, _, _) = learning_tasks_support::setup(&pool).await;
+    let editor = admin(&pool).await;
+    let page = prepare(&pool, &state, editor).await;
+    let row = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| {
+            r["issues"] == json!([])
+                && r["draft"]["distractors"]
+                    .as_array()
+                    .is_some_and(|v| v.len() == 3)
+        })
+        .unwrap();
+    let mut original = approval(row);
+    sqlx::query("UPDATE recognition.items SET issues=ARRAY['AI · 存在多解'] WHERE id=$1")
+        .bind(Uuid::parse_str(row["id"].as_str().unwrap()).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let path = format!("{ROOT}/review");
+    let review = |action: &str, item: Value| {
+        admin_call(
+            &state,
+            editor,
+            "POST",
+            &path,
+            json!({"request_id":Uuid::now_v7(),"action":action,"items":[item]}),
+        )
+    };
+    let mut intermediate = original.clone();
+    intermediate["draft"]["distractors"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    assert_eq!(review("save", intermediate).await.0, 200);
+    original["revision"] = json!(row["revision"].as_i64().unwrap() + 1);
+    original["draft"]["distractors"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    assert_eq!(review("approve", original.clone()).await.0, 422);
+    assert_eq!(review("save", original.clone()).await.0, 200);
+    original["revision"] = json!(row["revision"].as_i64().unwrap() + 2);
+    assert_eq!(review("approve", original).await.0, 422);
+}
+
+#[sqlx::test]
+async fn restore_reindexes_the_same_publication_without_reviving_prior_approvals(pool: PgPool) {
+    let (state, student, _) = learning_tasks_support::setup(&pool).await;
+    let editor = admin(&pool).await;
+    let page = prepare(&pool, &state, editor).await;
+    let row = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["source"]["word"] == "museum")
+        .unwrap();
+    let cmd = json!({"request_id":Uuid::now_v7(),"action":"approve","items":[approval(row)]});
+    assert_eq!(
+        admin_call(&state, editor, "POST", &format!("{ROOT}/review"), cmd)
+            .await
+            .0,
+        200
+    );
+    assert!(call(&state, &student, "POST", HOME, json!({})).await.1["question"].is_object());
+    let id = serde_json::from_value(row["source"]["entry_id"].clone()).unwrap();
+    wordlists_support::next::set_archived(&pool, id, true).await;
+    wordlists_support::next::set_archived(&pool, id, false).await;
+    let result = admin_call(&state, editor, "POST", &format!("{ROOT}/index"), json!({})).await;
+    assert_eq!(result.1["indexed"], 1);
+    let current: Uuid =
+        sqlx::query_scalar("SELECT id FROM recognition.current_sources WHERE entry_id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_ne!(json!(current), row["source"]["id"]);
+    assert!(call(&state, &student, "POST", HOME, json!({})).await.1["question"].is_null());
+}
+#[sqlx::test]
+async fn undo_never_discards_approved_or_answered_rule_material(pool: PgPool) {
+    let (state, student, _) = learning_tasks_support::setup(&pool).await;
+    let editor = admin(&pool).await;
+    let page = prepare(&pool, &state, editor).await;
+    let row = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["source"]["word"] == "museum")
+        .unwrap();
+    let cmd = json!({"request_id":Uuid::now_v7(),"action":"approve","items":[approval(row)]});
+    assert_eq!(
+        admin_call(&state, editor, "POST", &format!("{ROOT}/review"), cmd)
+            .await
+            .0,
+        200
+    );
+    let opened = call(&state, &student, "POST", HOME, json!({})).await.1;
+    let q = &opened["question"];
+    let result = call(
+        &state,
+        &student,
+        "POST",
+        &format!("{HOME}/answer"),
+        json!({"question_id":q["id"],"option_id":q["options"][0]["id"]}),
+    )
+    .await;
+    assert_eq!(result.0, 200);
+    // Model a pre-group rule-only installation. No later model or provisional
+    // relation records remain to protect the original student tables.
+    sqlx::query("DELETE FROM recognition.distractor_relations WHERE kind<>'confirmed'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let err = tsz_rust::deployment_migrations::undo(&pool, 20261221161003, 20261230210000)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{err:#}").contains("retained recognition activity"),
+        "{err:#}"
+    );
+    assert_eq!(
+        call(&state, &student, "POST", HOME, json!({})).await.1,
+        result.1
     );
 }

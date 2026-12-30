@@ -462,6 +462,28 @@ pub(super) fn contextual_label(t: &Term) -> Option<String> {
         .cloned()
 }
 
+// Broader than the exact token used for insertion. Count possessives and
+// hyphenated derivatives too, even when a spelling occurs repeatedly.
+fn mentions(text: &str, word: &str) -> usize {
+    if word.is_empty() {
+        return 0;
+    }
+    let lower = text.to_ascii_lowercase();
+    let form = word.to_ascii_lowercase();
+    lower
+        .match_indices(&form)
+        .filter(|(i, _)| {
+            !text[..*i]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphabetic)
+                && !text[*i + form.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_alphabetic)
+        })
+        .count()
+}
 pub(super) fn locate(text: &str, word: &str) -> bool {
     if word.is_empty()
         || text.trim() != text
@@ -540,7 +562,12 @@ pub(super) fn diagnose(t: &Term, d: &Proposal, peers: &[Term]) -> Vec<String> {
         problems.insert("共用例句需保证英美拼写、文字一致");
     }
     for (s, w) in [(&d.us_sentence, &t.word), (&d.gb_sentence, &t.british_word)] {
-        if !locate(s, w) {
+        if !locate(s, w)
+            || mentions(s, w) != 1
+            || [&t.word, &t.british_word]
+                .into_iter()
+                .any(|alternate| !alternate.eq_ignore_ascii_case(w) && mentions(s, alternate) > 0)
+        {
             problems.insert("英美例句须包含且仅包含一次对应的目标词形");
         }
         let lowercase = s.to_lowercase();
@@ -558,14 +585,17 @@ pub(super) fn diagnose(t: &Term, d: &Proposal, peers: &[Term]) -> Vec<String> {
         problems.insert("请选满三个不同的干扰项");
     }
     let mut labels = vec![d.short_definition.as_str()];
+    let mut target = t.clone();
+    target.default_label.clone_from(&d.short_definition);
     for (i, p) in peers.iter().enumerate() {
-        if !t.options_allowed(p)
-            || p.excludes(t, &d.short_definition)
-            || peers[..i].iter().any(|q| !q.distinct(p))
+        if !target.options_allowed(p) || !t.distinct(p) || peers[..i].iter().any(|q| !q.distinct(p))
         {
             problems.insert("选项来源、词性、等级或词义存在冲突");
         }
-        if locate(&d.us_sentence, &p.word) || locate(&d.gb_sentence, &p.british_word) {
+        if [&p.word, &p.british_word]
+            .into_iter()
+            .any(|word| mentions(&d.us_sentence, word) > 0 || mentions(&d.gb_sentence, word) > 0)
+        {
             problems.insert("例句包含干扰项词形");
         }
         labels.push(&p.default_label);

@@ -2,6 +2,7 @@
 CREATE SCHEMA recognition;
 CREATE TABLE recognition.indexed (
     publication_id uuid PRIMARY KEY REFERENCES lexicon_next.publications(id) ON DELETE CASCADE,
+    lifecycle_revision bigint NOT NULL,
     indexed_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE recognition.sources (
@@ -9,6 +10,7 @@ CREATE TABLE recognition.sources (
     entry_id uuid NOT NULL REFERENCES lexicon_next.entries(id) ON DELETE CASCADE,
     publication_id uuid NOT NULL REFERENCES recognition.indexed(publication_id) ON DELETE CASCADE,
     meaning_id uuid NOT NULL,
+    lifecycle_revision bigint NOT NULL,
     level text NOT NULL,
     entry_level text NOT NULL,
     pos text NOT NULL,
@@ -16,7 +18,7 @@ CREATE TABLE recognition.sources (
     definition text NOT NULL,
     context_only boolean NOT NULL,
     material jsonb NOT NULL,
-    UNIQUE(publication_id,meaning_id)
+    UNIQUE(publication_id,meaning_id,lifecycle_revision)
 );
 CREATE INDEX recognition_pool ON recognition.sources(pos,level,word);
 CREATE INDEX recognition_entries ON recognition.sources(entry_id,publication_id);
@@ -27,7 +29,7 @@ CREATE VIEW recognition.current_sources AS
  JOIN lexicon_next.publications p ON p.id=s.publication_id AND p.entry_id=e.id
  JOIN learning_source.reviewed_publications r ON r.id=p.id AND r.entry_id=e.id
  WHERE e.status='published' AND e.target_language='en' AND e.kind='word'
-   AND e.lifecycle_revision=p.lifecycle_revision
+   AND e.lifecycle_revision=s.lifecycle_revision
    AND NOT EXISTS(SELECT FROM lexicon_next.test_resource_entries tr WHERE tr.entry_id=e.id)
    AND NOT EXISTS(SELECT FROM private_practice.copies c WHERE c.entry_id=e.id);
 
