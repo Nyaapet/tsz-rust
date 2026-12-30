@@ -106,6 +106,7 @@ pub fn router() -> Router<AppState> {
             response
         });
     Router::new()
+        .nest("/recognition", crate::recognition::admin_routes())
         .route(
             "/lookup-issues",
             get(crate::dictionary::issues::list).layer(private_headers.clone()),

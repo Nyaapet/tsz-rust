@@ -30,6 +30,7 @@ MODULE_RULES: dict[str, tuple[str, ...]] = {
     ),
     "lexicon": (
         "dictionary_schema",
+        "recognition",
         "wordlists_*",
         "learning_tasks_*",
         "learning_runs_*",

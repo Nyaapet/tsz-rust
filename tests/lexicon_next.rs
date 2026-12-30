@@ -2466,6 +2466,10 @@ async fn workspace_migration_round_trip_preserves_language_content(pool: PgPool)
         "\n",
         include_str!("../migrations/20261216110000_choice_preview_catalogue_version.down.sql"),
         "\n",
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/recognition_support/down.rs"
+        )),
         include_str!("../migrations/20261214060000_private_recommendations.down.sql"),
         "\n",
         include_str!("../migrations/20261214050000_private_multiselect_reviews.down.sql"),
@@ -4214,6 +4218,10 @@ async fn medium_ownership_keeps_empty_drafts_isolated_across_workspace_and_match
 #[sqlx::test]
 async fn medium_ownership_migration_preserves_legacy_text_and_round_trips(pool: PgPool) {
     sqlx::raw_sql(concat!(
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/recognition_support/down.rs"
+        )),
         include_str!("../migrations/20261214060000_private_recommendations.down.sql"),
         "\n",
         include_str!("../migrations/20261214050000_private_multiselect_reviews.down.sql"),

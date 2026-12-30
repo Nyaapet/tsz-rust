@@ -27,6 +27,7 @@ pub mod otp;
 pub mod platform;
 mod private_practice;
 pub mod question_bank;
+mod recognition;
 pub mod reliability;
 pub mod request_id;
 pub mod safe_log;
@@ -113,6 +114,7 @@ pub fn router(state: AppState) -> Router {
         )
         .merge(dictionary::handler::router())
         .merge(follow_along::router())
+        .merge(recognition::student_routes())
         .merge(wordlists::handler::router())
         .merge(check_ins::router())
         .merge(learning_tasks::handler::router())

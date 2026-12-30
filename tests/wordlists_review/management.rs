@@ -414,6 +414,10 @@ async fn management_permissions_and_migration_rollback_guard(pool: PgPool) {
         "\n",
         include_str!("../../migrations/20261218100000_student_check_ins.down.sql"),
         "\n",
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/recognition_support/down.rs"
+        )),
         include_str!("../../migrations/20261214060000_private_recommendations.down.sql"),
         "\n",
         include_str!("../../migrations/20261214050000_private_multiselect_reviews.down.sql"),

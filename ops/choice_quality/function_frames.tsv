@@ -1,0 +1,51 @@
+# pos, role category, slot, sense selectors. Labels only match published text or equivalents.
+conjunction	连词	I can still work {word} I feel tired.	if=如果 when=当……时 until=直到 though=虽然 although=虽然
+conjunction	连词	The children will keep playing {word} it starts to rain.	if=如果 when=当……时 until=直到 though=虽然 although=虽然
+conjunction	连词	I keep running {word} my legs hurt.	if=如果 when=当……时 until=直到 though=虽然 although=虽然
+preposition	空间介词	The dog ran {word} the house.	from=从 to=到 through=穿过 into=进入 toward=向
+preposition	空间介词	We walked {word} the museum after lunch.	from=从 to=到 through=穿过 into=进入 toward=向
+preposition	空间介词	They ran {word} the park after school.	from=从 to=到 through=穿过 into=进入 toward=向
+preposition	空间介词	She left the ball {word} the boxes.	among=在……中间 beside=在……旁边 by=在……旁边 on=在……上 against=紧靠 in=在……里
+preposition	空间介词	We found the toy {word} the bags.	among=在……中间 beside=在……旁边 by=在……旁边 on=在……上 against=紧靠 in=在……里
+preposition	空间介词	The cat slept {word} the cushions.	among=在……中间 beside=在……旁边 by=在……旁边 on=在……上 against=紧靠 in=在……里
+pronoun	指代	{word} could hear the music.	someone=某人 everyone=每个人 nobody=没有人 anybody=任何人
+pronoun	指代	{word} can open this door.	someone=某人 everyone=每个人 nobody=没有人 anybody=任何人
+pronoun	指代	{word} could see the stage.	someone=某人 everyone=每个人 nobody=没有人 anybody=任何人
+determiner	指代	Please bring {word} coat tomorrow.	her=她的 his=他的 your=你的 my=我的 their=他们的
+determiner	指代	I found {word} wallet in the car.	her=她的 his=他的 your=你的 my=我的 their=他们的
+determiner	指代	I put {word} phone on the desk.	her=她的 his=他的 your=你的 my=我的 their=他们的
+preposition	空间介词	We walked {word} the station after lunch.	from=从 to=到 through=穿过 into=进入 toward=向
+preposition	空间介词	A small dog ran {word} the open gate.	from=从 to=到 through=穿过 toward=向 beyond=越过
+preposition	空间介词	We watched the children run {word} the park.	from=从 to=到 into=进入 through=穿过 toward=向
+preposition	空间介词	I left my bag {word} the two seats.	on=在……上 between=之间 beside=在……旁边 by=在……旁边 in=在……里 against=紧靠
+preposition	时间介词	The library was open {word} the school holidays.	during=在……期间 in=在……期间 until=直到 through=贯穿 within=在……之内
+pronoun	指代	{word} of the players will travel by bus.	each=每个 most=大多数 both=两者 all=所有人 several=几个 many=许多人 few=少数
+pronoun	指代	{word} of the students can join the trip.	all=所有人 each=每个 most=大多数 both=两者 several=几个 many=许多人 few=少数
+pronoun	指代	{word} will come to the party tonight.	someone=某人 everybody=大家 nobody=没有人 everyone=每个人 he=他 she=她 they=他们 you=你
+pronoun	指代	{word} can answer this question.	anybody=任何人 anyone=任何人 everybody=大家 nobody=没有人 someone=某人 she=她 he=他
+pronoun	指代	{word} will meet us at the station.	he=他 she=她 you=你 they=他们
+pronoun	指代	{word} can sit next to me.	he=他 she=她 you=你 they=他们
+determiner	指代	Please put {word} bag on the chair.	my=我的 your=你的 his=他的 her=她的 their=他们的
+determiner	指代	I found {word} keys by the door.	my=我的 your=你的 his=他的 her=她的 their=他们的
+determiner	数量限定	We have {word} seats on the bus.	many=许多 several=几个 enough=足够的 few=很少的 no=没有 more=更多
+determiner	数量限定	They brought {word} books for the children.	many=许多 several=几个 enough=足够的 few=很少的 no=没有 more=更多
+determiner	数量限定	We need {word} time for this job.	more=更多 less=较少的 enough=足够的 no=没有
+interjection	感叹词	“{word}!” she said when she saw me.	hi=嗨 dear=哎呀 sorry=对不起 what=什么
+preposition	空间介词	The children hid {word} the two large boxes.	in=在……里 on=在……上 beside=在……旁边 by=在……旁边 between=之间
+preposition	空间介词	We found the keys {word} the two bags.	in=在……里 on=在……上 beside=在……旁边 by=在……旁边 between=之间
+preposition	空间介词	She walked {word} the park.	from=从 to=到 into=进入 through=穿过 toward=朝 towards=向 beyond=越过
+preposition	空间介词	The children ran {word} the garden.	from=从 to=到 into=进入 through=穿过 toward=朝 towards=向
+preposition	时间介词	The shop was open {word} the holidays.	during=在……期间 through=整个 until=直到 in=在……期间
+conjunction	连词	We will keep playing {word} it rains.	if=如果 though=虽然 although=虽然 when=当……时 until=直到
+conjunction	连词	We stayed outside {word} it was dark.	though=虽然 although=虽然 when=当……时 until=直到 if=如果
+conjunction	连词	I will stay here {word} you need me.	if=如果 though=虽然 although=虽然 when=当……时 until=直到
+pronoun	指代	{word} can help us with the game.	he=他 she=她 you=你 they=他们 someone=某人 anyone=任何人 everyone=每个人 nobody=没有人
+pronoun	指代	{word} will be at the meeting.	he=他 she=她 you=你 they=他们 someone=某人 everyone=每个人 nobody=没有人
+pronoun	指代	{word} can take part in the game.	anyone=任何人 someone=某人 everyone=每个人 nobody=没有人 everybody=大家 anybody=任何人
+pronoun	指代	{word} of the children can swim.	all=所有人 both=两者 most=大多数 several=几个 many=许多人 few=几个
+determiner	指代	Please bring {word} notebook.	my=我的 your=你的 his=他的 her=她的 their=他们的 this=这个 that=那个
+determiner	指代	May I borrow {word} pen?	my=我的 your=你的 his=他的 her=她的 their=他们的 this=这个 that=那个
+determiner	数量限定	We need {word} books for the class.	many=许多 more=更多 several=几个 enough=足够的 few=很少的 no=没有 other=其他
+determiner	数量限定	There are {word} chairs in this room.	many=许多 several=几个 enough=足够的 few=很少的 no=没有 more=更多
+determiner	数量限定	Please check {word} ticket before the trip.	every=每个 each=每个 this=这个 that=那个 another=另一个 your=你的 my=我的
+interjection	感叹词	“{word}!” the girl said to her friend.	hi=嗨 sorry=对不起 pardon=请再说一遍 okay=好 yeah=是 alright=好

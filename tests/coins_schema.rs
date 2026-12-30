@@ -15,6 +15,10 @@ async fn empty_roundtrip_and_constraints(pool: PgPool) {
         "\n",
         include_str!("../migrations/20261216110000_choice_preview_catalogue_version.down.sql"),
         "\n",
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/recognition_support/down.rs"
+        )),
         include_str!("../migrations/20261214060000_private_recommendations.down.sql"),
         "\n",
         include_str!("../migrations/20261214050000_private_multiselect_reviews.down.sql"),

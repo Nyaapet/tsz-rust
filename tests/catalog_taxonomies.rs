@@ -413,6 +413,10 @@ async fn migration_can_be_reversed_and_reapplied_without_changing_parts(pool: Pg
     receipt_rollback.commit().await.unwrap();
     // Reverse newer consumers before reversing the catalog they reference.
     sqlx::raw_sql(concat!(
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/recognition_support/down.rs"
+        )),
         include_str!("../migrations/20261214060000_private_recommendations.down.sql"),
         "\n",
         include_str!("../migrations/20261214050000_private_multiselect_reviews.down.sql"),
