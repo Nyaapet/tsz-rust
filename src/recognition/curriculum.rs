@@ -148,6 +148,10 @@ pub(super) fn simple_peer(target: &Term, peer: &Term) -> bool {
         && crate::cefr::rank(&peer.level).is_some()
         && target.pos == peer.pos
         && !peer.context_only
+        // A reviewer may edit the displayed short label. Joining an axis via
+        // that edit must not authorize a different target sense across grades.
+        && target.equivalents.iter().chain(&target.definitions)
+            .any(|s| s.trim()==target.default_label || parts(s).any(|v|v==target.default_label.trim_end_matches('的')))
         && SIMPLE
             .get(peer.pos.as_str())
             .is_some_and(|words| words.contains(label))
