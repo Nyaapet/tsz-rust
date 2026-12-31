@@ -708,7 +708,7 @@ async fn decide(
             if row.unchanged != Some(true) && !(bypass_quality && published_snapshot_import) {
                 return Err(conflict("词条已更新或有未发布编辑，请基于最新版本处理"));
             }
-            let d = cmd.draft.clone().ok_or_else(|| invalid("请提交练习资料"))?;
+            let mut d = cmd.draft.clone().ok_or_else(|| invalid("请提交练习资料"))?;
             if Some(&d) != previous.as_ref() {
                 access.require_owned_action("words.edit", row.owner_id)?;
             }
@@ -721,7 +721,7 @@ async fn decide(
                 return Err(invalid("练习资料超出长度限制"));
             }
             let mut peers = vec![];
-            for r in &d.distractors {
+            for r in &mut d.distractors {
                 let DbJson(p): DbJson<Term> =
                     sqlx::query_scalar("SELECT material FROM recognition.pool_sources WHERE id=$1 AND batch_id=$2 AND definition=$3
                          UNION ALL SELECT material FROM recognition.peer_sources WHERE id=$1 AND definition=$3 LIMIT 1")
@@ -731,7 +731,11 @@ async fn decide(
                         .map_err(AppError::internal)?
                         .ok_or_else(|| conflict("干扰项来源变化，请重新选择"))?;
                 if *r != p.peer() {
-                    return Err(conflict("干扰项与发布资料不符"));
+                    if bypass_quality && published_snapshot_import {
+                        *r = p.peer();
+                    } else {
+                        return Err(conflict("干扰项与发布资料不符"));
+                    }
                 }
                 peers.push(p);
             }
