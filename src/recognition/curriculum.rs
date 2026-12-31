@@ -73,10 +73,12 @@ fn literal_ball(peer: &Term) -> bool {
         .any(|d| d.ends_with("球（球）") || d.ends_with("球(球)"))
 }
 pub(super) fn wrong_role(target: &Term, peer: &Term) -> bool {
-    literal_ball(peer)
-        && !literal_ball(target)
-        && axes(&target.pos, &target.default_label)
-            .any(|a| matches!(a.name, "运动项目" | "比赛球类"))
+    let activity = |term: &Term| {
+        !literal_ball(term)
+            && axes(&term.pos, &term.default_label)
+                .any(|a| matches!(a.name, "运动项目" | "比赛球类"))
+    };
+    (literal_ball(peer) && activity(target)) || (literal_ball(target) && activity(peer))
 }
 
 pub(super) fn affinity(target: &Term, peer: &Term) -> bool {
@@ -148,6 +150,7 @@ pub(super) fn simple_peer(target: &Term, peer: &Term) -> bool {
         && crate::cefr::rank(&peer.level).is_some()
         && target.pos == peer.pos
         && !peer.context_only
+        && !wrong_role(target,peer)
         // A reviewer may edit the displayed short label. Joining an axis via
         // that edit must not authorize a different target sense across grades.
         && target.equivalents.iter().chain(&target.definitions)

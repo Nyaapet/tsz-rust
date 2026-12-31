@@ -200,10 +200,7 @@ fn select_peers(t: &Term, mut rows: Vec<Term>, specialist: bool, trusted: &[Uuid
     let mut used = HashSet::new();
     let mut result: Vec<Term> = vec![];
     for v in rows {
-        if !curriculum::wrong_role(t, &v)
-            && t.options_allowed(&v)
-            && result.iter().all(|p| p.distinct(&v))
-            && used.insert(v.entry_id)
+        if t.options_allowed(&v) && result.iter().all(|p| p.distinct(&v)) && used.insert(v.entry_id)
         {
             result.push(v);
             if result.len() == 36 {
@@ -358,6 +355,50 @@ mod tests {
         );
         let peers = &group["groups"][0]["peers"];
         assert_eq!(peers, &json!([2, 3]));
+    }
+    #[test]
+    fn ball_and_activity_must_not_be_the_only_hierarchy_exclusion() {
+        let mut ball = term("volleyball", "排球");
+        ball.definitions = vec!["排球（球）".into()];
+        ball.equivalents = vec!["排球".into()];
+        let mut sport = term("baseball", "棒球运动");
+        sport.definitions = vec!["棒球运动".into()];
+        let tennis = term("tennis", "网球");
+        assert!(!ball.options_allowed(&sport));
+        assert!(!sport.options_allowed(&ball));
+        assert!(
+            curriculum::project(&ball, &[sport.clone(), tennis.clone()])["groups"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(select_peers(&ball, vec![sport.clone(), tennis], false, &[]).is_empty());
+        ball.level = "B2".into();
+        assert!(!sport.options_allowed(&ball));
+        assert!(!curriculum::simple_peer(&sport, &ball));
+    }
+    #[test]
+    fn new_teaching_axes_exclude_broader_labels_but_allow_siblings() {
+        for (parent, child) in [
+            ("疼痛", "牙痛"),
+            ("疼痛", "头痛"),
+            ("疼痛", "背痛"),
+            ("时钟", "闹钟"),
+            ("电话", "手机"),
+            ("蔬菜", "豌豆"),
+            ("牛肉", "牛排"),
+        ] {
+            let mut topic = term("target", parent);
+            topic.definitions = vec![parent.into()];
+            let mut detail = term("peer", child);
+            detail.definitions = vec![child.into()];
+            assert!(!detail.options_allowed(&topic), "{parent}/{child}");
+            detail.level = "B2".into();
+            assert!(!topic.options_allowed(&detail), "{parent}/{child}");
+        }
+        let mut specific = term("toothache", "牙痛");
+        specific.level = "B2".into();
+        assert!(term("headache", "头痛").options_allowed(&specific));
     }
     #[test]
     fn prefers_parallel_published_sense_before_spelling_dedup() {

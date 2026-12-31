@@ -427,6 +427,7 @@ impl Term {
     }
     pub(super) fn options_allowed(&self, other: &Term) -> bool {
         !other.context_only
+            && !curriculum::wrong_role(self, other)
             && !other.word.is_empty()
             && !other.british_word.is_empty()
             && self.pos == other.pos
