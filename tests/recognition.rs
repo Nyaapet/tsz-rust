@@ -1096,7 +1096,7 @@ async fn undo_never_discards_approved_or_answered_rule_material(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let err = tsz_rust::deployment_migrations::undo(&pool, 20261221161003, 20261230210000)
+    let err = tsz_rust::deployment_migrations::undo(&pool, 20261221161003, 20261230220000)
         .await
         .unwrap_err();
     assert!(
