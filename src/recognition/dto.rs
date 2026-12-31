@@ -197,6 +197,8 @@ pub struct RecognitionReview {
     pub request_id: Uuid,
     pub action: RecognitionAction,
     pub note: Option<String>,
+    #[serde(default)]
+    pub auto_publish: bool,
     pub items: Vec<RecognitionDecision>,
 }
 #[derive(Serialize, Deserialize, ToSchema)]
