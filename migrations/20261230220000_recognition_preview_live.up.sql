@@ -29,7 +29,7 @@ WHERE i.status = 'approved'
           AND v.definition = i.draft->'distractors'->(x.ord::int - 1)->>'definition'
     )
       AND NOT (
-        i.assembly->>'source' = 'published_snapshot_preview'
+        COALESCE(i.assembly->>'source', '') = 'published_snapshot_preview'
         AND EXISTS (
             SELECT FROM recognition.sources v
             WHERE v.id = x.peer_id
