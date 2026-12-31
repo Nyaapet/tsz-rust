@@ -722,14 +722,24 @@ async fn decide(
             }
             let mut peers = vec![];
             for r in &mut d.distractors {
-                let DbJson(p): DbJson<Term> =
-                    sqlx::query_scalar("SELECT material FROM recognition.pool_sources WHERE id=$1 AND batch_id=$2 AND definition=$3
-                         UNION ALL SELECT material FROM recognition.peer_sources WHERE id=$1 AND definition=$3 LIMIT 1")
-                        .bind(r.id).bind(row.batch_id).bind(&r.definition)
-                        .fetch_optional(&mut **tx)
-                        .await
-                        .map_err(AppError::internal)?
-                        .ok_or_else(|| conflict("干扰项来源变化，请重新选择"))?;
+                let query = if bypass_quality && published_snapshot_import {
+                    "SELECT material FROM recognition.pool_sources WHERE id=$1 AND batch_id=$2
+                     UNION ALL SELECT material FROM recognition.peer_sources WHERE id=$1 LIMIT 1"
+                } else {
+                    "SELECT material FROM recognition.pool_sources WHERE id=$1 AND batch_id=$2 AND definition=$3
+                     UNION ALL SELECT material FROM recognition.peer_sources WHERE id=$1 AND definition=$3 LIMIT 1"
+                };
+                let mut source_query = sqlx::query_scalar::<_, DbJson<Term>>(query)
+                    .bind(r.id)
+                    .bind(row.batch_id);
+                if !(bypass_quality && published_snapshot_import) {
+                    source_query = source_query.bind(&r.definition);
+                }
+                let DbJson(p): DbJson<Term> = source_query
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(AppError::internal)?
+                    .ok_or_else(|| conflict("干扰项来源变化，请重新选择"))?;
                 if *r != p.peer() {
                     if bypass_quality && published_snapshot_import {
                         *r = p.peer();
