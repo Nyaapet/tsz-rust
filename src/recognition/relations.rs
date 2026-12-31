@@ -19,6 +19,7 @@ pub(super) async fn record(
        FROM recognition.items i
        CROSS JOIN LATERAL jsonb_array_elements(i.draft->'distractors') WITH ORDINALITY x(p,n)
        WHERE i.id=$1 AND cardinality(i.issues)=0
+         AND char_length(x.p->>'definition') BETWEEN 1 AND 12
           AND ((i.status='review' AND $2::int[] IS NULL)
           OR (i.status='approved' AND x.n-1=ANY($2))) ON CONFLICT DO NOTHING",
     )
