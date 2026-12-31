@@ -1015,7 +1015,17 @@ async fn saving_an_intermediate_draft_cannot_erase_a_generation_veto(pool: PgPoo
     assert_eq!(review("approve", original.clone()).await.0, 422);
     assert_eq!(review("save", original.clone()).await.0, 200);
     original["revision"] = json!(row["revision"].as_i64().unwrap() + 2);
-    assert_eq!(review("approve", original).await.0, 422);
+    assert_eq!(review("approve", original.clone()).await.0, 422);
+    let forced = json!({
+        "request_id": Uuid::now_v7(),
+        "action": "approve",
+        "auto_publish": true,
+        "items": [original],
+    });
+    assert_eq!(
+        admin_call(&state, editor, "POST", &path, forced).await.0,
+        200
+    );
 }
 
 #[sqlx::test]

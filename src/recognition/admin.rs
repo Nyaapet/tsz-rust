@@ -647,6 +647,7 @@ async fn decide(
     cmd: &RecognitionDecision,
     action: RecognitionAction,
     note: &str,
+    auto_publish: bool,
 ) -> Result<(), AppError> {
     let row:Pending=sqlx::query_as("SELECT i.batch_id,e.owner_id,i.revision,i.status,i.draft,i.issues,i.assembly->'original_veto' AS veto,s.material AS source,c.unchanged FROM recognition.items i JOIN recognition.sources s ON s.id=i.source_id
         JOIN lexicon_next.entries e ON e.id=s.entry_id LEFT JOIN recognition.current_sources c ON c.id=s.id
@@ -658,6 +659,10 @@ async fn decide(
         action,
         RecognitionAction::Approve | RecognitionAction::Withdraw
     );
+    let bypass_quality = auto_publish && action == RecognitionAction::Approve;
+    if bypass_quality && !access.is_super_admin {
+        return Err(invalid("自动发布模式仅限超级管理员"));
+    }
     if publishing {
         access.require_owned_action("words.publish", row.owner_id)?;
     } else {
@@ -723,15 +728,17 @@ async fn decide(
                 }
                 peers.push(p);
             }
-            issues = material::diagnose(target, &d, &peers);
-            if pool::check_collision(tx, target, &d).await? {
-                issues.push("相同题干已用于其他义项，请更换语境".into());
-            }
-            // An AI veto stays attached until an editor changes the actual question.
-            if let Some(DbJson((original, warnings))) = &veto
-                && same_content(original, &d)
-            {
-                issues.extend(warnings.iter().cloned());
+            if !bypass_quality {
+                issues = material::diagnose(target, &d, &peers);
+                if pool::check_collision(tx, target, &d).await? {
+                    issues.push("相同题干已用于其他义项，请更换语境".into());
+                }
+                // An AI veto stays attached until an editor changes the actual question.
+                if let Some(DbJson((original, warnings))) = &veto
+                    && same_content(original, &d)
+                {
+                    issues.extend(warnings.iter().cloned());
+                }
             }
             draft = Some(d);
             if action == RecognitionAction::Approve {
@@ -823,8 +830,11 @@ pub(crate) async fn review(
         ));
     }
     crate::lexicon_next::lock_list_writers(&mut tx).await?;
+    if input.auto_publish && input.action != RecognitionAction::Approve {
+        return Err(invalid("自动发布模式只支持批准操作"));
+    }
     for cmd in &input.items {
-        decide(&mut tx, &a, cmd, input.action, &note).await?;
+        decide(&mut tx, &a, cmd, input.action, &note, input.auto_publish).await?;
     }
     if matches!(input.action, Approve) {
         let active: i64 =
