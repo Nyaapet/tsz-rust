@@ -728,7 +728,8 @@ async fn decide(
                     // snapshot, while their temporary batch has no pool rows.
                     // Source IDs are immutable, so resolve them across batches.
                     "SELECT material FROM recognition.pool_sources WHERE id=$1
-                     UNION ALL SELECT material FROM recognition.peer_sources WHERE id=$1 LIMIT 1"
+                     UNION ALL SELECT material FROM recognition.peer_sources WHERE id=$1
+                     UNION ALL SELECT material FROM recognition.current_sources WHERE id=$1 LIMIT 1"
                 } else {
                     "SELECT material FROM recognition.pool_sources WHERE id=$1 AND batch_id=$2 AND definition=$3
                      UNION ALL SELECT material FROM recognition.peer_sources WHERE id=$1 AND definition=$3 LIMIT 1"
