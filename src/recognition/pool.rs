@@ -22,25 +22,52 @@ pub(super) async fn profiling(tx: &mut Tx<'_>, batch: Uuid) -> Result<bool, AppE
     if waiting {
         return Ok(true);
     }
-    sqlx::query("INSERT INTO recognition.pool(batch_id,source_id,definition,topic,suggested)
+    // On the test lexicon a misestimated CTE produced >77M comparisons.
+    // This is a whole-inventory join, never a per-item lookup. Limit the
+    // planner hint to this transaction and restore even a non-default value.
+    let nested: String = sqlx::query_scalar("SHOW enable_nestloop")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+    sqlx::query("SET LOCAL enable_nestloop = off")
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+    // Collapse repeated targets before joining published material. Expanding
+    // two grades for hundreds of targets inside each correlated scan timed out.
+    sqlx::query("WITH wanted AS MATERIALIZED (
+          SELECT DISTINCT t.pos,unnest(public.cefr_levels_through(t.level)) AS level
+          FROM recognition.items i JOIN recognition.sources t ON t.id=i.source_id
+          WHERE i.batch_id=$1),
+        published AS MATERIALIZED (
+          SELECT id,pos,level,unchanged,jsonb_array_length(material->'definitions') AS defs
+          FROM recognition.current_sources),
+        available AS MATERIALIZED (
+          SELECT id,definition,category FROM recognition.peer_sources)
+      INSERT INTO recognition.pool(batch_id,source_id,definition,topic,suggested)
       SELECT $1,s.id,CASE WHEN v.suggested THEN i.profile->>'short_definition' ELSE a.definition END,
              COALESCE(i.profile->>'topic',a.category,''),v.suggested
-      FROM recognition.current_sources s
+      FROM published s
       LEFT JOIN recognition.items i ON i.source_id=s.id AND i.batch_id=$1
-      LEFT JOIN recognition.peer_sources a ON a.id=s.id
+      LEFT JOIN available a ON a.id=s.id
       CROSS JOIN LATERAL (SELECT COALESCE(i.status='queued' AND s.unchanged
            AND (i.profile->>'independent'='true' OR
                (s.pos IN ('preposition','conjunction','pronoun','determiner','interjection')
-                 AND jsonb_array_length(s.material->'definitions')>0))
+                 AND s.defs>0))
            AND i.profile->>'short_definition'<>''
            AND NOT EXISTS(SELECT FROM recognition.items h WHERE h.source_id=s.id AND h.status='approved'
                AND h.draft->>'standalone_gloss'='true'),false) AS suggested) v
       WHERE (v.suggested OR a.id IS NOT NULL) AND EXISTS (
-          SELECT FROM recognition.items target JOIN recognition.sources t ON t.id=target.source_id
-          WHERE target.batch_id=$1 AND t.pos=s.pos AND (s.level=ANY(public.cefr_levels_through(t.level))
+          SELECT FROM wanted t
+          WHERE t.pos=s.pos AND (s.level=t.level
           OR (s.unchanged AND NOT v.suggested AND a.definition=ANY($2))))")
-       .bind(batch).bind(curriculum::simple_labels()).execute(&mut **tx).await.map_err(AppError::internal)?;
+       .persistent(false).bind(batch).bind(curriculum::simple_labels()).execute(&mut **tx).await.map_err(AppError::internal)?;
     extend_contextual(tx, batch).await?;
+    sqlx::query("SELECT set_config('enable_nestloop',$1,true)")
+        .bind(nested)
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
     grammar::extend(tx, batch).await?;
     groups::partition(tx, batch).await?;
     sqlx::query("UPDATE recognition.batches SET pool_ready=true WHERE id=$1")
@@ -55,12 +82,15 @@ pub(super) async fn profiling(tx: &mut Tx<'_>, batch: Uuid) -> Result<bool, AppE
 // the batch. They remain private proposals, never an independent gloss.
 async fn extend_contextual(tx: &mut Tx<'_>, batch: Uuid) -> Result<(), AppError> {
     let extra: Vec<DbJson<Term>> = sqlx::query_scalar(
-        "SELECT s.material FROM recognition.current_sources s
-       WHERE s.unchanged AND s.pos IN ('noun','adjective','verb','adverb','numeral')
-       AND NOT EXISTS(SELECT FROM recognition.pool p WHERE p.batch_id=$1 AND p.source_id=s.id)
-       AND EXISTS(SELECT FROM recognition.items i JOIN recognition.batches b ON b.id=i.batch_id
-          JOIN recognition.sources t ON t.id=i.source_id WHERE b.gap_only AND b.id=$1
-          AND s.pos=t.pos AND s.level=ANY(public.cefr_levels_through(t.level)))",
+        "WITH wanted AS MATERIALIZED (
+          SELECT DISTINCT t.pos,unnest(public.cefr_levels_through(t.level)) AS level
+          FROM recognition.items i JOIN recognition.batches b ON b.id=i.batch_id
+          JOIN recognition.sources t ON t.id=i.source_id WHERE b.gap_only AND b.id=$1),
+        published AS MATERIALIZED (
+          SELECT id,material,pos,level FROM recognition.current_sources
+          WHERE unchanged AND pos IN ('noun','adjective','verb','adverb','numeral'))
+       SELECT s.material FROM published s JOIN wanted USING(pos,level)
+       WHERE NOT EXISTS(SELECT FROM recognition.pool p WHERE p.batch_id=$1 AND p.source_id=s.id)",
     )
     .bind(batch)
     .fetch_all(&mut **tx)
@@ -144,7 +174,7 @@ pub(super) async fn ranked(
     .bind(profile.short_definition.chars().count() as i32)
     .bind(&t.word)
     .bind(search)
-    .bind(trusted)
+    .bind(&trusted)
     .bind(profile.role_only)
     .bind(screened)
     .bind(previous)
@@ -153,12 +183,27 @@ pub(super) async fn ranked(
     .fetch_all(conn)
     .await
     .map_err(AppError::internal)?;
-    // Keep one sense per peer spelling, then exclude pairwise aliases before
-    // handing a numbered list to the model. It cannot introduce new words.
+    Ok(select_peers(
+        t,
+        rows.into_iter().map(|v| v.0).collect(),
+        profile.role_only,
+        &trusted,
+    ))
+}
+
+// Evaluate each sense before spelling deduplication. Preserve confirmed and
+// specialist matches, then prefer exact teaching axes over mere word hints.
+fn select_peers(t: &Term, mut rows: Vec<Term>, specialist: bool, trusted: &[Uuid]) -> Vec<Term> {
+    if !specialist {
+        rows.sort_by_cached_key(|p| (!trusted.contains(&p.id), !curriculum::affinity(t, p)));
+    }
     let mut used = HashSet::new();
     let mut result: Vec<Term> = vec![];
-    for DbJson(v) in rows {
-        if t.options_allowed(&v) && result.iter().all(|p| p.distinct(&v)) && used.insert(v.entry_id)
+    for v in rows {
+        if !curriculum::wrong_role(t, &v)
+            && t.options_allowed(&v)
+            && result.iter().all(|p| p.distinct(&v))
+            && used.insert(v.entry_id)
         {
             result.push(v);
             if result.len() == 36 {
@@ -166,7 +211,7 @@ pub(super) async fn ranked(
             }
         }
     }
-    Ok(result)
+    result
 }
 
 pub(super) async fn check_collision(
@@ -295,6 +340,39 @@ mod tests {
             category: String::new(),
             conflicts: vec![],
         }
+    }
+    #[test]
+    fn curated_peers_require_a_supported_parallel_sense() {
+        let target = term("guitar", "吉他");
+        let mut peer = term("harmonica", "口琴");
+        peer.level = "B2".into();
+        assert!(target.options_allowed(&peer));
+        assert!(!term("headache", "头痛").options_allowed(&peer));
+        let mut ball = term("volleyball", "排球");
+        ball.definitions = vec!["排球（球）".into()];
+        ball.other_meanings = vec!["排球运动".into()];
+        let sport = term("baseball", "棒球运动");
+        let group = curriculum::project(
+            &sport,
+            &[ball, term("tennis", "网球"), term("soccer", "足球")],
+        );
+        let peers = &group["groups"][0]["peers"];
+        assert_eq!(peers, &json!([2, 3]));
+    }
+    #[test]
+    fn prefers_parallel_published_sense_before_spelling_dedup() {
+        let mut driver = term("coach", "长途汽车");
+        let person = term("coach", "教练");
+        driver.entry_id = person.entry_id;
+        let peers = select_peers(&term("taxi", "出租车"), vec![person, driver], false, &[]);
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].default_label, "长途汽车");
+    }
+    #[test]
+    fn body_parts_and_overlapping_translations_are_not_competitors() {
+        assert!(!term("knee", "膝盖").options_allowed(&term("leg", "腿")));
+        assert!(term("knee", "膝盖").options_allowed(&term("ear", "耳朵")));
+        assert!(!term("yeah", "嗯").options_allowed(&term("alright", "行")));
     }
     #[test]
     fn higher_english_levels_are_only_eligible_for_curated_parallel_chinese() {
