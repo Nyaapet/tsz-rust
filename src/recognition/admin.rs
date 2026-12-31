@@ -625,6 +625,7 @@ struct Pending {
     source: DbJson<Term>,
     unchanged: Option<bool>,
     veto: Option<DbJson<(Proposal, Vec<String>)>>,
+    assembly: Option<DbJson<serde_json::Value>>,
     issues: Vec<String>,
 }
 
@@ -649,7 +650,7 @@ async fn decide(
     note: &str,
     auto_publish: bool,
 ) -> Result<(), AppError> {
-    let row:Pending=sqlx::query_as("SELECT i.batch_id,e.owner_id,i.revision,i.status,i.draft,i.issues,i.assembly->'original_veto' AS veto,s.material AS source,c.unchanged FROM recognition.items i JOIN recognition.sources s ON s.id=i.source_id
+    let row:Pending=sqlx::query_as("SELECT i.batch_id,e.owner_id,i.revision,i.status,i.draft,i.issues,i.assembly->'original_veto' AS veto,i.assembly,s.material AS source,c.unchanged FROM recognition.items i JOIN recognition.sources s ON s.id=i.source_id
         JOIN lexicon_next.entries e ON e.id=s.entry_id LEFT JOIN recognition.current_sources c ON c.id=s.id
         WHERE i.id=$1 FOR UPDATE OF i").bind(cmd.item_id).fetch_optional(&mut **tx).await.map_err(AppError::internal)?.ok_or_else(||AppError::not_found("审核项不存在"))?;
     if row.revision != cmd.revision {
@@ -698,7 +699,13 @@ async fn decide(
         RecognitionAction::Save | RecognitionAction::Approve
             if matches!(row.status.as_str(), "review" | "failed") =>
         {
-            if row.unchanged != Some(true) {
+            let published_snapshot_import = row
+                .assembly
+                .as_ref()
+                .and_then(|v| v.0.get("source"))
+                .and_then(serde_json::Value::as_str)
+                == Some("published_snapshot_preview");
+            if row.unchanged != Some(true) && !(bypass_quality && published_snapshot_import) {
                 return Err(conflict("词条已更新或有未发布编辑，请基于最新版本处理"));
             }
             let d = cmd.draft.clone().ok_or_else(|| invalid("请提交练习资料"))?;
