@@ -65,6 +65,27 @@ static AXES: LazyLock<Vec<Axis>> = LazyLock::new(|| {
         })
         .collect()
 });
+// A homograph matching a Chinese label is not itself evidence of membership.
+// Some sources distinguish physical balls from activities but display both as 球.
+fn literal_ball(peer: &Term) -> bool {
+    peer.definitions
+        .iter()
+        .any(|d| d.ends_with("球（球）") || d.ends_with("球(球)"))
+}
+pub(super) fn wrong_role(target: &Term, peer: &Term) -> bool {
+    let activity = |term: &Term| {
+        !literal_ball(term)
+            && axes(&term.pos, &term.default_label)
+                .any(|a| matches!(a.name, "运动项目" | "比赛球类"))
+    };
+    (literal_ball(peer) && activity(target)) || (literal_ball(target) && activity(peer))
+}
+
+pub(super) fn affinity(target: &Term, peer: &Term) -> bool {
+    axes(&target.pos, &target.default_label)
+        .any(|axis| axis.pos == peer.pos && axis.matches(&peer.default_label))
+}
+
 fn axes<'a>(pos: &'a str, label: &'a str) -> impl Iterator<Item = &'static Axis> + 'a {
     AXES.iter()
         .filter(move |axis| axis.pos == pos && axis.matches(label))
@@ -89,7 +110,9 @@ pub(super) fn project(term: &Term, pool: &[Term]) -> Value {
             let peers: Vec<_> = pool
                 .iter()
                 .enumerate()
-                .filter(|(_, p)| p.pos == axis.pos && axis.matches(&p.default_label))
+                .filter(|(_, p)| {
+                    p.pos == axis.pos && axis.matches(&p.default_label) && !wrong_role(term, p)
+                })
                 .map(|(i, _)| i + 1)
                 .collect();
             (peers.len() >= 2).then(|| json!({"name":axis.name,"peers":peers}))
@@ -127,6 +150,11 @@ pub(super) fn simple_peer(target: &Term, peer: &Term) -> bool {
         && crate::cefr::rank(&peer.level).is_some()
         && target.pos == peer.pos
         && !peer.context_only
+        && !wrong_role(target,peer)
+        // A reviewer may edit the displayed short label. Joining an axis via
+        // that edit must not authorize a different target sense across grades.
+        && target.equivalents.iter().chain(&target.definitions)
+            .any(|s| s.trim()==target.default_label || parts(s).any(|v|v==target.default_label.trim_end_matches('的')))
         && SIMPLE
             .get(peer.pos.as_str())
             .is_some_and(|words| words.contains(label))
