@@ -67,19 +67,34 @@ async fn receipt_view(
         question: question_view(q, Some(a), &access, &row.question_type)?,
     };
     if row.practice_mode.as_deref() == Some(super::super::skills::MODE) {
-        result.phase_completed = result.run.phase_state.as_deref() == Some("awaiting_summary");
-        result.phase_summary = result
-            .run
-            .phases
-            .iter()
-            .find(|phase| matches!(phase.state, LearningPhaseState::AwaitingSummary))
-            .and_then(|phase| phase.summary.clone());
-        result.next_phase = result
-            .run
-            .phases
-            .iter()
-            .find(|phase| matches!(phase.state, LearningPhaseState::Pending))
-            .cloned();
+        let answered_phase = q.phase_index.and_then(|index| {
+            result
+                .run
+                .phases
+                .iter()
+                .find(|phase| phase.phase_index == index)
+        });
+        result.phase_completed = answered_phase.is_some_and(|phase| {
+            matches!(
+                phase.state,
+                LearningPhaseState::AwaitingSummary | LearningPhaseState::Completed
+            ) && phase.summary.is_some()
+        });
+        result.phase_summary = answered_phase.and_then(|phase| phase.summary.clone());
+        result.next_phase = q.phase_index.and_then(|index| {
+            result
+                .run
+                .phases
+                .iter()
+                .find(|phase| {
+                    phase.phase_index > index
+                        && matches!(
+                            phase.state,
+                            LearningPhaseState::Pending | LearningPhaseState::Active
+                        )
+                })
+                .cloned()
+        });
     }
     if row.practice_mode.as_deref() == Some(super::super::skills::MODE) {
         super::super::skills::groups(&mut tx, &row, std::slice::from_mut(&mut result.question))

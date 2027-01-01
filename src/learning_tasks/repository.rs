@@ -1438,6 +1438,7 @@ async fn summarize_with_history(
     let phase_rows = phases(tx, row.id).await?;
     let phases = phase_rows
         .into_iter()
+        .filter(|phase| phase.state != "skipped")
         .map(|phase| LearningPhase {
             id: phase.id,
             phase_index: phase.phase_index,
@@ -1460,7 +1461,8 @@ async fn summarize_with_history(
         translation_summary,
         practice_mode: row.practice_mode.clone(),
         phase_state: (row.practice_mode.as_deref() == Some("skill_v1"))
-            .then(|| row.phase_state.clone()),
+            .then(|| LearningRunPhaseState::parse(&row.phase_state))
+            .flatten(),
         active_phase_index: (row.practice_mode.as_deref() == Some("skill_v1"))
             .then_some(row.active_phase_index),
         phases,

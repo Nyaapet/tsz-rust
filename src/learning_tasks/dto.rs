@@ -248,6 +248,23 @@ pub enum LearningPhaseState {
     Completed,
     Skipped,
 }
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LearningRunPhaseState {
+    Active,
+    AwaitingSummary,
+    Completed,
+}
+impl LearningRunPhaseState {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "active" => Some(Self::Active),
+            "awaiting_summary" => Some(Self::AwaitingSummary),
+            "completed" => Some(Self::Completed),
+            _ => None,
+        }
+    }
+}
 impl LearningPhaseKind {
     pub(crate) fn parse(value: &str) -> Option<Self> {
         match value {
@@ -306,7 +323,7 @@ pub struct LearningRun {
     #[schema(nullable = false)]
     pub practice_mode: Option<String>,
     #[schema(required = true)]
-    pub phase_state: Option<String>,
+    pub phase_state: Option<LearningRunPhaseState>,
     #[schema(required = true)]
     pub active_phase_index: Option<i16>,
     pub phases: Vec<LearningPhase>,
