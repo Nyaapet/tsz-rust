@@ -61,6 +61,7 @@ pub enum SkillKind {
     MultiSelect,
     Translation,
     Spelling,
+    Dictation,
 }
 impl SkillConfig {
     pub(crate) fn direct(&self) -> bool {

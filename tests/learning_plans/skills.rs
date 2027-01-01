@@ -112,12 +112,39 @@ async fn skill_preview_matches_started_batch(pool: PgPool) {
     let path = format!("/api/v1/me/learning-runs/{}", run["id"].as_str().unwrap());
     assert_eq!(send(&s, &a, "GET", &path, Value::Null, false).await.0, 409);
     let page = api(&s, &a, "GET", &format!("{path}/questions"), Value::Null).await;
+    let mut last_receipt = Value::Null;
     for (i, q) in page["items"].as_array().unwrap().iter().enumerate() {
         let answer = answer_body(q, if i == 0 { "wrong" } else { "apple" });
         let receipt = api(&s, &a, "POST", &answer_path(&run), answer.clone()).await;
         let again = api(&s, &a, "POST", &answer_path(&run), answer).await;
         assert_eq!(receipt["answer_id"], again["answer_id"]);
+        last_receipt = receipt;
     }
+    assert_eq!(last_receipt["phase_completed"], true);
+    assert_eq!(last_receipt["run"]["phase_state"], "awaiting_summary");
+    let phase_id = last_receipt["run"]["phases"][0]["id"].as_str().unwrap();
+    let summary_page = api(&s, &a, "GET", &format!("{path}/questions"), Value::Null).await;
+    assert!(summary_page["items"].as_array().unwrap().is_empty());
+    let completed = api(
+        &s,
+        &a,
+        "POST",
+        &format!("{path}/phases/{phase_id}/continue"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(completed["state"], "completed");
+    assert_eq!(
+        api(
+            &s,
+            &a,
+            "POST",
+            &format!("{path}/phases/{phase_id}/continue"),
+            Value::Null,
+        )
+        .await["id"],
+        completed["id"]
+    );
     let done = api(&s, &a, "GET", &path, Value::Null).await;
     assert_eq!(done["state"], "completed");
     assert_eq!(done["skill_progress"]["main_total"], 4);
