@@ -68,6 +68,11 @@ jobs:
 
   dependency-audit:
     name: Dependency audit
+    needs: [pr-test-reuse]
+    if: >-
+      ${{ always() &&
+          (github.event_name == 'schedule' ||
+           needs.pr-test-reuse.outputs.reuse != 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -100,7 +105,7 @@ jobs:
 
   quality:
     if: ${{ always() && github.event_name != 'schedule' }}
-    needs: [dependency-audit, quality-checks, tooling]
+    needs: [dependency-audit, quality-checks, tooling, pr-test-reuse]
     name: Quality
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -110,14 +115,24 @@ jobs:
           AUDIT_RESULT: ${{ needs['dependency-audit'].result }}
           CHECKS_RESULT: ${{ needs['quality-checks'].result }}
           TOOLING_RESULT: ${{ needs.tooling.result }}
+          REUSE_PR_TESTS: ${{ needs.pr-test-reuse.outputs.reuse }}
+          REUSE_RESULT: ${{ needs.pr-test-reuse.result }}
         run: |
+          if [ "$REUSE_PR_TESTS" = "true" ]; then
+            test "$REUSE_RESULT" = "success"
+            echo "Verified PR proof covers audit, quality checks, tooling, and runtime tests."
+            exit 0
+          fi
           test "$AUDIT_RESULT" = "success"
           test "$CHECKS_RESULT" = "success"
           test "$TOOLING_RESULT" = "success"
 
   quality-checks:
-    needs: [change-scope]
-    if: github.event_name != 'schedule'
+    needs: [change-scope, pr-test-reuse]
+    if: >-
+      ${{ always() && github.event_name != 'schedule' &&
+          needs.change-scope.result == 'success' &&
+          needs.pr-test-reuse.outputs.reuse != 'true' }}
     name: Quality checks
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -187,10 +202,14 @@ jobs:
           cargo clippy --locked --all-targets --all-features -- -D warnings
 
   # Give format, CI and deployment regressions their own early result while
-  # Rust compiles. Quality still requires this job on every non-scheduled run.
+  # Rust compiles. A verified same-tree PR proof is the only exception: the
+  # main promotion can reuse those exact results instead of running them twice.
   tooling:
     name: Format and CI tooling
-    if: github.event_name != 'schedule'
+    needs: [pr-test-reuse]
+    if: >-
+      ${{ always() && github.event_name != 'schedule' &&
+          needs.pr-test-reuse.outputs.reuse != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -729,20 +748,25 @@ jobs:
           SCOPE_RESULT: ${{ needs['change-scope'].result }}
           DOCS_ONLY: ${{ needs.change-scope.outputs.docs_only }}
           REUSE_PR_TESTS: ${{ needs.pr-test-reuse.outputs.reuse }}
+          REUSE_RESULT: ${{ needs.pr-test-reuse.result }}
         run: |
-          test "$AUDIT_RESULT" = "success"
-          test "$QUALITY_RESULT" = "success"
           test "$SCOPE_RESULT" = "success"
           if [ "$REUSE_PR_TESTS" = "true" ]; then
+            test "$REUSE_RESULT" = "success"
+            test "$QUALITY_RESULT" = "success"
             test "$UNIT_DOC_RESULT" = "skipped"
             test "$INTEGRATION_RESULT" = "skipped"
             test "$INVENTORY_RESULT" = "skipped"
             exit 0
           elif [ "$DOCS_ONLY" = "true" ]; then
+            test "$AUDIT_RESULT" = "success"
+            test "$QUALITY_RESULT" = "success"
             test "$UNIT_DOC_RESULT" = "skipped"
             test "$INTEGRATION_RESULT" = "success"
             echo "Documentation-only PR: Rust runtime tests are not applicable."
           else
+            test "$AUDIT_RESULT" = "success"
+            test "$QUALITY_RESULT" = "success"
             test "$UNIT_DOC_RESULT" = "success"
             test "$INTEGRATION_RESULT" = "success"
           fi
