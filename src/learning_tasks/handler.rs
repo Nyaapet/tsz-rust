@@ -29,6 +29,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/me/learning-runs/{id}", get(get_run))
         .route(
+            "/api/v1/me/learning-runs/{id}/phases/{phase_id}/continue",
+            post(continue_phase),
+        )
+        .route(
             "/api/v1/me/learning-runs/{id}/questions",
             get(get_questions),
         )
@@ -150,6 +154,23 @@ pub async fn get_run(
     ApiPath(id): ApiPath<Uuid>,
 ) -> Result<Json<LearningRun>, AppError> {
     Ok(Json(service::get_run(&state.pool, &auth, id).await?))
+}
+#[utoipa::path(post,path="/api/v1/me/learning-runs/{id}/phases/{phase_id}/continue",tag="learning_tasks",security(("bearer_auth"=[])),params(("id"=Uuid,Path),("phase_id"=Uuid,Path)),responses((status=200,description="进入下一题型阶段",body=LearningRun),(status=400,description="参数无效"),(status=401,description="会话失效"),(status=403,description="需要学生资格"),(status=404,description="阶段不存在"),(status=409,description="阶段尚未完成或请求冲突"),(status=422,description="JSON不符合契约")))]
+pub async fn continue_phase(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    ApiPath((id, phase_id)): ApiPath<(Uuid, Uuid)>,
+) -> Result<Json<LearningRun>, AppError> {
+    Ok(Json(
+        service::continue_phase(
+            &state.pool,
+            &auth,
+            id,
+            phase_id,
+            state.invitation_reward_amount.is_some(),
+        )
+        .await?,
+    ))
 }
 #[utoipa::path(get,path="/api/v1/me/learning-runs/{id}/questions",tag="learning_tasks",security(("bearer_auth"=[])),params(("id"=Uuid,Path),LearningPageQuery,("x-tsz-learning-capabilities"=Option<String>, Header,description="run-page-v1 可同时接收当前练习进度")),responses((status=200,description="本人学习事实",body=LearningQuestionPageResponse),(status=400,description="参数无效"),(status=401,description="会话失效"),(status=403,description="需要已绑定手机的学生资格"),(status=404,description="资源不存在"),(status=409,description="版本、请求键、轮次或来源冲突"),(status=422,description="JSON不符合契约"),(status=503,description="判分与题页队列繁忙（service_unavailable），请稍后重试")))]
 pub async fn get_questions(

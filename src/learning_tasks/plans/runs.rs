@@ -573,7 +573,7 @@ pub(super) async fn start_with_cache(
         if direct {
             let sql = concat!(
                 include_str!("insert_questions.sql"),
-                " RETURNING id,position,source_wordlist_id,source_membership_id,source_public_generation,entry_id,entry_archive_generation,publication_id,pos_id,sense_id,prompt_snapshot,answer_snapshot,cycle_unit_id,practice_kind,custom_item_id,translation_progress,false AS spelling_hint_seen,NULL::text AS adaptive_result,false AS feedback_pending"
+                " RETURNING id,position,source_wordlist_id,source_membership_id,source_public_generation,entry_id,entry_archive_generation,publication_id,pos_id,sense_id,prompt_snapshot,answer_snapshot,cycle_unit_id,practice_kind,phase_id,phase_index,custom_item_id,translation_progress,false AS spelling_hint_seen,NULL::text AS adaptive_result,false AS feedback_pending"
             );
             let mut questions: Vec<QuestionRow> = sqlx::query_as(sql)
                 .bind(run_id)

@@ -7,6 +7,7 @@ use crate::{
     api::page_meta,
     auth::extract::AuthUser,
     error::{AppError, ErrorCode},
+    learning_tasks::rewards,
     platform::hash_json as hash,
 };
 use sqlx::PgPool;
@@ -674,6 +675,132 @@ pub async fn start(
 }
 pub async fn get_run(pool: &PgPool, auth: &AuthUser, id: Uuid) -> Result<LearningRun, AppError> {
     Ok(get_run_with_page(pool, auth, id, false).await?.run)
+}
+
+pub async fn continue_phase(
+    pool: &PgPool,
+    auth: &AuthUser,
+    run_id: Uuid,
+    phase_id: Uuid,
+    invitation_rewards_enabled: bool,
+) -> Result<LearningRun, AppError> {
+    let task_id = run_task(pool, auth, run_id).await?;
+    let lists = task_lists(pool, auth, task_id).await?;
+    let mut tx = begin(pool, auth, &lists).await?;
+    task(&mut tx, auth, task_id).await?;
+    let row = run(&mut tx, auth, run_id).await?;
+    if row.practice_mode.as_deref() != Some(super::skills::MODE) {
+        return Err(conflict("当前练习不包含阶段总结"));
+    }
+    let phase: PhaseRow = sqlx::query_as(
+        "SELECT id,phase_index,kind,state,question_count,answered_count,correct_count,
+                skipped_count,summary,started_at,completed_at
+         FROM learning_run_phases WHERE id=$1 AND run_id=$2 FOR UPDATE",
+    )
+    .bind(phase_id)
+    .bind(run_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(AppError::internal)?
+    .ok_or_else(|| AppError::not_found("阶段不存在"))?;
+    if phase.state == "completed" {
+        let qs = questions(&mut tx, run_id).await?;
+        let access = sources_for_questions(&mut tx, auth, &lists, &row, &qs).await?;
+        let view = run_view(&mut tx, &row, &qs, &access).await?;
+        tx.commit().await.map_err(AppError::internal)?;
+        return Ok(view);
+    }
+    if row.phase_state != "awaiting_summary" || phase.state != "awaiting_summary" {
+        if phase.state == "active" && row.phase_state == "active" {
+            let qs = questions(&mut tx, run_id).await?;
+            let access = sources_for_questions(&mut tx, auth, &lists, &row, &qs).await?;
+            let view = run_view(&mut tx, &row, &qs, &access).await?;
+            tx.commit().await.map_err(AppError::internal)?;
+            return Ok(view);
+        }
+        return Err(conflict("当前阶段还没有完成"));
+    }
+    let next: Option<PhaseRow> = sqlx::query_as(
+        "SELECT id,phase_index,kind,state,question_count,answered_count,correct_count,
+                skipped_count,summary,started_at,completed_at
+         FROM learning_run_phases
+         WHERE run_id=$1 AND state='pending'
+         ORDER BY phase_index LIMIT 1 FOR UPDATE",
+    )
+    .bind(run_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(AppError::internal)?;
+    let at = now(&mut tx).await?;
+    if let Some(next) = next {
+        sqlx::query("UPDATE learning_run_phases SET state='completed',completed_at=$2 WHERE id=$1")
+            .bind(phase_id)
+            .bind(at)
+            .execute(&mut *tx)
+            .await
+            .map_err(AppError::internal)?;
+        sqlx::query("UPDATE learning_run_phases SET state='active',started_at=$2 WHERE id=$1")
+            .bind(next.id)
+            .bind(at)
+            .execute(&mut *tx)
+            .await
+            .map_err(AppError::internal)?;
+        sqlx::query(
+            "UPDATE learning_runs SET active_phase_index=$2,phase_state='active' WHERE id=$1",
+        )
+        .bind(run_id)
+        .bind(next.phase_index)
+        .execute(&mut *tx)
+        .await
+        .map_err(AppError::internal)?;
+    } else {
+        let (answered, correct_count): (i64, i64) = sqlx::query_as(
+            "SELECT count(*),count(*) FILTER(WHERE is_correct) FROM learning_answers WHERE run_id=$1",
+        )
+        .bind(run_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(AppError::internal)?;
+        let completion_id = Uuid::now_v7();
+        sqlx::query("INSERT INTO learning_completions(id,run_id,task_id,user_id,task_type,business_day,task_revision,target_count,answered_count,correct_count,completed_at,generation_version,grading_version,question_type) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)")
+            .bind(completion_id).bind(run_id).bind(task_id).bind(auth.subject).bind(row.task_type)
+            .bind(row.business_day).bind(row.task_revision).bind(row.target_count)
+            .bind(answered as i32).bind(correct_count as i32).bind(at)
+            .bind(&row.generation_version).bind(&row.grading_version).bind(&row.question_type)
+            .execute(&mut *tx).await.map_err(AppError::internal)?;
+        sqlx::query("UPDATE learning_run_phases SET state='completed',completed_at=$2 WHERE id=$1")
+            .bind(phase_id)
+            .bind(at)
+            .execute(&mut *tx)
+            .await
+            .map_err(AppError::internal)?;
+        sqlx::query(
+            "UPDATE learning_runs SET state='completed',phase_state='completed' WHERE id=$1",
+        )
+        .bind(run_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(AppError::internal)?;
+        let qs = questions(&mut tx, run_id).await?;
+        let access = sources_for_questions(&mut tx, auth, &lists, &row, &qs).await?;
+        if access.practice_run.is_none() {
+            rewards::settle_completion_in(&mut tx, completion_id).await?;
+            crate::invitations::service::settle_qualified_in(
+                &mut tx,
+                completion_id,
+                auth.subject,
+                invitation_rewards_enabled,
+            )
+            .await?;
+        }
+    }
+    let row = run(&mut tx, auth, run_id).await?;
+    let qs = questions(&mut tx, run_id).await?;
+    let access = sources_for_questions(&mut tx, auth, &lists, &row, &qs).await?;
+    let view = run_view(&mut tx, &row, &qs, &access).await?;
+    learner(&mut tx, auth).await?;
+    tx.commit().await.map_err(AppError::internal)?;
+    Ok(view)
 }
 
 pub(super) async fn get_run_with_page(

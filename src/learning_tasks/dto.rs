@@ -219,6 +219,33 @@ pub struct LearningTaskPage {
     pub items: Vec<LearningTaskDetail>,
     pub pagination: PaginationMeta,
 }
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LearningPhaseSummary {
+    pub total_count: i32,
+    pub answered_count: i32,
+    pub correct_count: i32,
+    pub skipped_count: i32,
+    pub accuracy: f64,
+}
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LearningPhase {
+    pub id: Uuid,
+    pub phase_index: i16,
+    pub kind: String,
+    pub state: String,
+    pub question_count: i32,
+    pub answered_count: i32,
+    pub correct_count: i32,
+    pub skipped_count: i32,
+    #[schema(required = true)]
+    pub summary: Option<LearningPhaseSummary>,
+    #[schema(required = true)]
+    pub started_at: Option<DateTime<Utc>>,
+    #[schema(required = true)]
+    pub completed_at: Option<DateTime<Utc>>,
+}
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LearningRun {
@@ -234,6 +261,11 @@ pub struct LearningRun {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub practice_mode: Option<String>,
+    #[schema(required = true)]
+    pub phase_state: Option<String>,
+    #[schema(required = true)]
+    pub active_phase_index: Option<i16>,
+    pub phases: Vec<LearningPhase>,
     pub id: Uuid,
     pub task_id: Uuid,
     pub task_type: LearningTaskType,
@@ -400,6 +432,11 @@ pub struct LearningAnswerReceipt {
     pub question_id: Uuid,
     pub is_correct: bool,
     pub accepted_at: DateTime<Utc>,
+    pub phase_completed: bool,
+    #[schema(required = true)]
+    pub phase_summary: Option<LearningPhaseSummary>,
+    #[schema(required = true)]
+    pub next_phase: Option<LearningPhase>,
     pub run: LearningRun,
     pub question: LearningQuestion,
 }

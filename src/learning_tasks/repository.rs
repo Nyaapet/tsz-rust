@@ -245,6 +245,7 @@ pub struct QuestionRow {
     pub entry_archive_generation: Option<i64>,
     pub pos_id: Option<Uuid>,
     pub sense_id: Option<Uuid>,
+    pub phase_id: Option<Uuid>,
     pub prompt_snapshot: serde_json::Value,
     pub answer_snapshot: serde_json::Value,
 }
@@ -252,7 +253,7 @@ pub async fn questions(tx: &mut Tx<'_>, id: Uuid) -> Result<Vec<QuestionRow>, Ap
     sqlx::query_as(
         "SELECT id, position, source_wordlist_id, source_membership_id, source_public_generation,
         entry_id, entry_archive_generation, publication_id, pos_id, sense_id, prompt_snapshot, answer_snapshot,
-        cycle_unit_id, practice_kind, phase_index, custom_item_id, translation_progress,
+        cycle_unit_id, practice_kind, phase_id, phase_index, custom_item_id, translation_progress,
         CASE WHEN adaptive_round IS NOT NULL THEN
          (SELECT u.adaptive->>'result' FROM learning_cycle_units u JOIN learning_answers a ON a.id=u.covered_answer_id
           WHERE u.id=q.cycle_unit_id AND a.question_id=q.id) END AS adaptive_result,
@@ -266,6 +267,31 @@ pub async fn questions(tx: &mut Tx<'_>, id: Uuid) -> Result<Vec<QuestionRow>, Ap
            ELSE false END AS feedback_pending,
         EXISTS(SELECT FROM learning_question_spelling_hints h WHERE h.question_id=q.id) AS spelling_hint_seen
         FROM learning_questions q WHERE run_id=$1 ORDER BY position",
+    )
+    .bind(id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::internal)
+}
+#[derive(sqlx::FromRow)]
+pub struct PhaseRow {
+    pub id: Uuid,
+    pub phase_index: i16,
+    pub kind: String,
+    pub state: String,
+    pub question_count: i32,
+    pub answered_count: i32,
+    pub correct_count: i32,
+    pub skipped_count: i32,
+    pub summary: Option<serde_json::Value>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub completed_at: Option<DateTime<Utc>>,
+}
+pub async fn phases(tx: &mut Tx<'_>, id: Uuid) -> Result<Vec<PhaseRow>, AppError> {
+    sqlx::query_as(
+        "SELECT id,phase_index,kind,state,question_count,answered_count,correct_count,
+                skipped_count,summary,started_at,completed_at
+         FROM learning_run_phases WHERE run_id=$1 ORDER BY phase_index",
     )
     .bind(id)
     .fetch_all(&mut **tx)
@@ -1409,11 +1435,35 @@ async fn summarize_with_history(
         translations.independent_count = independent;
     }
     let translation_summary = (translations.question_count > 0).then_some(translations);
+    let phase_rows = phases(tx, row.id).await?;
+    let phases = phase_rows
+        .into_iter()
+        .map(|phase| LearningPhase {
+            id: phase.id,
+            phase_index: phase.phase_index,
+            kind: phase.kind,
+            state: phase.state,
+            question_count: phase.question_count,
+            answered_count: phase.answered_count,
+            correct_count: phase.correct_count,
+            skipped_count: phase.skipped_count,
+            summary: phase
+                .summary
+                .and_then(|value| serde_json::from_value(value).ok()),
+            started_at: phase.started_at,
+            completed_at: phase.completed_at,
+        })
+        .collect();
     Ok(LearningRun {
         skill_progress,
         adaptive: super::adaptive::progress(tx, row).await?,
         translation_summary,
         practice_mode: row.practice_mode.clone(),
+        phase_state: (row.practice_mode.as_deref() == Some("skill_v1"))
+            .then(|| row.phase_state.clone()),
+        active_phase_index: (row.practice_mode.as_deref() == Some("skill_v1"))
+            .then_some(row.active_phase_index),
+        phases,
         id: row.id,
         task_id: row.task_id,
         task_type: row.task_type,

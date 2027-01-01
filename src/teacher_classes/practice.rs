@@ -1129,6 +1129,7 @@ async fn remember(tx: &mut Tx<'_>, auth: &AuthUser, answer: Uuid, g: &Goal) -> R
         entry_archive_generation: g.archive_generation,
         pos_id: g.exercise.pos_id,
         sense_id: g.exercise.sense_id,
+        phase_id: None,
         source_wordlist_id: list,
         source_membership_id: membership,
         source_public_generation: generation,

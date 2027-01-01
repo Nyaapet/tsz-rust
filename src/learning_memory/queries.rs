@@ -233,6 +233,7 @@ impl Selected {
             entry_archive_generation: Some(self.entry_archive_generation),
             pos_id: Some(self.pos_id),
             sense_id: Some(self.sense_id),
+            phase_id: None,
             prompt_snapshot: serde_json::Value::Null,
             answer_snapshot: serde_json::Value::Null,
         }
