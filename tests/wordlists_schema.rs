@@ -9,8 +9,9 @@ async fn empty_roundtrip_and_content_prevents_destructive_down(pool: PgPool) {
     sqlx::raw_sql(concat!(
         "\n",
         "\n",
-        include_str!("../migrations/20261220110002_assignment_reports.down.sql"),
+        "DROP VIEW IF EXISTS class_remedy_targets;\n",
         "\n",
+        "DROP VIEW IF EXISTS class_partial_works, class_invalid_goals, class_member_tasks, class_work_sources, class_available_goals;\n",
         include_str!("../migrations/20261220110001_class_assignments.down.sql"),
         "\n",
         include_str!("../migrations/20261218100000_student_check_ins.down.sql"),

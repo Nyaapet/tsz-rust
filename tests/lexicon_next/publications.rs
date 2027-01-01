@@ -2362,8 +2362,9 @@ async fn publication_migration_round_trip_preserves_existing_drafts(pool: PgPool
     sqlx::raw_sql(concat!(
         "\n",
         "\n",
-        include_str!("../../migrations/20261220110002_assignment_reports.down.sql"),
+        "DROP VIEW IF EXISTS class_remedy_targets;\n",
         "\n",
+        "DROP VIEW IF EXISTS class_partial_works, class_invalid_goals, class_member_tasks, class_work_sources, class_available_goals;\n",
         include_str!("../../migrations/20261220110001_class_assignments.down.sql"),
         "\n",
         "\n",
@@ -2482,7 +2483,6 @@ async fn publication_migration_round_trip_preserves_existing_drafts(pool: PgPool
         "\n",
         include_str!("../../migrations/20261220110001_class_assignments.up.sql"),
         "\n",
-        include_str!("../../migrations/20261220110002_assignment_reports.up.sql"),
         "\n",
         "\n",
     ))

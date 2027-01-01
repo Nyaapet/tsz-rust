@@ -101,8 +101,9 @@ async fn migration_rollback_preserves_even_cancelled_zero_balance_consent(pool: 
     sqlx::raw_sql(concat!(
         "\n",
         "\n",
-        include_str!("../migrations/20261220110002_assignment_reports.down.sql"),
+        "DROP VIEW IF EXISTS class_remedy_targets;\n",
         "\n",
+        "DROP VIEW IF EXISTS class_partial_works, class_invalid_goals, class_member_tasks, class_work_sources, class_available_goals;\n",
         include_str!("../migrations/20261220110001_class_assignments.down.sql"),
         "\n",
         include_str!("../migrations/20261217131100_class_task_question_types.down.sql"),
