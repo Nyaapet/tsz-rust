@@ -404,9 +404,7 @@ async fn author_controls_publication_and_admin_cannot_author_even_with_legacy_gr
 async fn management_permissions_and_migration_rollback_guard(pool: PgPool) {
     // Empty migration rollback and reapply preserve the prior schema.
     sqlx::raw_sql(concat!(
-        include_str!("../../migrations/20261220110004_class_dictation_check_ins.down.sql"),
         "\n",
-        include_str!("../../migrations/20261220110003_class_skill_practice.down.sql"),
         "\n",
         include_str!("../../migrations/20261220110002_assignment_reports.down.sql"),
         "\n",
@@ -500,9 +498,7 @@ async fn management_permissions_and_migration_rollback_guard(pool: PgPool) {
         "\n",
         include_str!("../../migrations/20261220110002_assignment_reports.up.sql"),
         "\n",
-        include_str!("../../migrations/20261220110003_class_skill_practice.up.sql"),
         "\n",
-        include_str!("../../migrations/20261220110004_class_dictation_check_ins.up.sql"),
     ))
     .execute(&pool)
     .await

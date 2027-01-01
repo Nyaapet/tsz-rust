@@ -231,9 +231,7 @@ async fn check_in_entry_loss_exempts_remaining_questions(pool: PgPool) {
 async fn check_in_existing_daily_task_starts_on_launch_without_opening_it(pool: PgPool) {
     let (state, auth, list) = setup(&pool).await;
     sqlx::raw_sql(concat!(
-        include_str!("../../migrations/20261220110004_class_dictation_check_ins.down.sql"),
         "\n",
-        include_str!("../../migrations/20261220110003_class_skill_practice.down.sql"),
         "\n",
         include_str!("../../migrations/20261220110002_assignment_reports.down.sql"),
         "\n",
@@ -254,9 +252,7 @@ async fn check_in_existing_daily_task_starts_on_launch_without_opening_it(pool: 
         "\n",
         include_str!("../../migrations/20261220110002_assignment_reports.up.sql"),
         "\n",
-        include_str!("../../migrations/20261220110003_class_skill_practice.up.sql"),
         "\n",
-        include_str!("../../migrations/20261220110004_class_dictation_check_ins.up.sql"),
     ))
     .execute(&pool)
     .await

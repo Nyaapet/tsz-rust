@@ -99,9 +99,7 @@ async fn migration_rollback_preserves_even_cancelled_zero_balance_consent(pool: 
     let mut tx = pool.begin().await.unwrap();
     // The fully migrated fixture includes classroom views over account deletion requests.
     sqlx::raw_sql(concat!(
-        include_str!("../migrations/20261220110004_class_dictation_check_ins.down.sql"),
         "\n",
-        include_str!("../migrations/20261220110003_class_skill_practice.down.sql"),
         "\n",
         include_str!("../migrations/20261220110002_assignment_reports.down.sql"),
         "\n",
