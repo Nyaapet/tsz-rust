@@ -170,9 +170,7 @@ async fn handle(
             accepted_at: selected.answered_at.unwrap_or(at),
         };
         let mut question = question_view(q, Some(&answer), &access, &row.question_type)?;
-        if selected.snapshot.dictation.is_none() {
-            question.id = remedy;
-        }
+        question.id = remedy;
         tx.commit().await.map_err(AppError::internal)?;
         return Ok(SkillRemedy {
             status: "answered".into(),
@@ -270,9 +268,7 @@ async fn handle(
         q.translation_progress = issued.translation_progress.clone();
     }
     let mut question = question_view(q, None, &access, &row.question_type)?;
-    if issued.snapshot.dictation.is_none() {
-        question.id = issued.id;
-    }
+    question.id = issued.id;
     tx.commit().await.map_err(AppError::internal)?;
     Ok(SkillRemedy {
         status: "ready".into(),

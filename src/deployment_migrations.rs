@@ -180,7 +180,7 @@ mod tests {
                 .unwrap();
         let error = undo(&pool, 20261102010000, current).await.unwrap_err();
         assert!(
-            format!("{error:#}").contains("default form templates require manual recovery"),
+            format!("{error:#}").contains("retire_learning_dictation is irreversible"),
             "{error:#}"
         );
         let after: serde_json::Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await.unwrap();
@@ -263,7 +263,7 @@ mod tests {
             );
             let error = format!("{:#}", result.unwrap_err());
             assert!(
-                error.contains("form sharing templates require manual recovery"),
+                error.contains("retire_learning_dictation is irreversible"),
                 "{error}"
             );
             let after = form_sharing_recovery_snapshot(&pool).await;

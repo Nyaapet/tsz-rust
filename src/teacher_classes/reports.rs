@@ -564,7 +564,6 @@ async fn units(
              SELECT COALESCE((array_agg(COALESCE(exercise#>>'{answer,translation,target_word}',exercise#>>'{answer,follow_along,snapshot,word}',exercise#>>'{answer,answers,0}') ORDER BY recipient IS NULL,profile))[1],'') AS word,
                COALESCE((array_agg(exercise#>>'{prompt,definition}' ORDER BY recipient IS NULL,profile))[1],'') AS definition,
                CASE
-                 WHEN bool_or(COALESCE(question_type='dictation',exercise->'answer' ? 'dictation')) THEN 'dictation'
                  WHEN bool_or(COALESCE(question_type='translation',exercise->'answer' ? 'translation')) THEN 'translation'
                  WHEN bool_or(COALESCE(question_type='follow_along',exercise->'answer' ? 'follow_along')) THEN 'follow_along'
                  WHEN bool_or(COALESCE(question_type='multi_select',exercise->'answer' ? 'multi_select')) THEN 'multi_select'

@@ -337,36 +337,16 @@ async fn pre_a1_snapshot_round_trip_preserves_history_and_guards_new_data(pool: 
 }
 
 #[sqlx::test]
-async fn pre_a1_deployment_undo_restores_ledger_and_is_atomic_on_refusal(pool: PgPool) {
+async fn deployment_undo_refuses_after_irreversible_dictation_retirement(pool: PgPool) {
     use tsz_rust::deployment_migrations::undo;
-    const BASE: i64 = 20261221160000;
-    let migrations = sqlx::migrate!("./migrations");
-    let new = migrations.iter().map(|m| m.version).max().unwrap();
-    let expected = migrations
-        .iter()
-        .filter(|m| m.version > BASE && m.migration_type.is_up_migration())
-        .count() as i64;
-    let report = undo(&pool, BASE, new).await.unwrap();
-    assert_eq!(report.current_version, BASE);
-    let original: String = sqlx::query_scalar(
-        "SELECT pg_get_functiondef('check_in_personal(uuid,date)'::regprocedure)",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(!original.contains("settings_snapshot"));
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
-    let user = uuid::Uuid::now_v7();
-    sqlx::query("INSERT INTO users(id,email,password_hash,display_name) VALUES($1,'test@example.test','hash','schema')").bind(user).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO pre_a1_pilot_students(user_id) VALUES($1)")
-        .bind(user)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let err = undo(&pool, BASE, new).await.unwrap_err();
-    assert!(format!("{err:#}").contains("enrollment exists"), "{err:#}");
-    let intact:(i64,bool,bool)=sqlx::query_as("SELECT (SELECT count(*) FROM _sqlx_migrations WHERE version>$1 AND success),
-        EXISTS(SELECT FROM pre_a1_pilot_students WHERE user_id=$2),
-        EXISTS(SELECT FROM information_schema.columns WHERE table_name='learning_tasks' AND column_name='settings_snapshot') AND EXISTS(SELECT FROM pre_a1_controls)").bind(BASE).bind(user).fetch_one(&pool).await.unwrap();
-    assert_eq!(intact, (expected, true, true));
+    let current: i64 =
+        sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations WHERE success")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let err = undo(&pool, 20261221160000, current).await.unwrap_err();
+    assert!(
+        format!("{err:#}").contains("retire_learning_dictation is irreversible"),
+        "{err:#}"
+    );
 }

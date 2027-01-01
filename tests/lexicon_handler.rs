@@ -17633,7 +17633,7 @@ async fn batch3_rollback_creates_history_without_changing_draft(pool: PgPool) {
         .await
         .unwrap_err();
     assert!(
-        format!("{down_error:#}").contains("default form templates require manual recovery"),
+        format!("{down_error:#}").contains("retire_learning_dictation is irreversible"),
         "{down_error:#}"
     );
     let mut audio_tx = pool.begin().await.unwrap();

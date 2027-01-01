@@ -8,7 +8,7 @@ pub(in crate::teacher_classes) async fn capabilities(
     state: &AppState,
     tx: &mut Tx<'_>,
 ) -> Result<ClassTaskQuestionTypesV2> {
-    let mut kinds: Vec<_> = [
+    let kinds: Vec<_> = [
         Kind::SingleChoice,
         Kind::MultiSelect,
         Kind::Spelling,
@@ -21,16 +21,6 @@ pub(in crate::teacher_classes) async fn capabilities(
             .is_some_and(|legacy| type_available(state, legacy))
     })
     .collect();
-    if state.learning_skills_enabled
-        && sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM learning_dictation_materials WHERE enabled)",
-        )
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(AppError::internal)?
-    {
-        kinds.push(Kind::Dictation);
-    }
     Ok(ClassTaskQuestionTypesV2 {
         assignment_version: 2,
         question_types: kinds,
@@ -176,7 +166,7 @@ fn groups(
                     }
                     let reason = if !supply.get(profile).is_some_and(|set| set.contains(&k)) {
                         match k {
-                            Kind::FollowAlong | Kind::Dictation => "missing_audio",
+                            Kind::FollowAlong => "missing_audio",
                             _ => "no_questions",
                         }
                     } else if actual < required {

@@ -306,7 +306,6 @@ pub(crate) async fn project(
                         custom_variants: None,
                         post_answer_form: false,
                         full_structure: None,
-                        dictation: None,
                         translation_variants: examples.collect(),
                         follow_along: None,
                         custom_word: None,

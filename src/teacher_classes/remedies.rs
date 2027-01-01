@@ -12,11 +12,7 @@ use crate::{
     api::{ApiJson, ApiPath},
     auth::extract::AuthUser,
     error::AppError,
-    learning_tasks::{
-        audio::{self, LearningAudioAccent, LearningAudioSelection, LearningQuestionAudio},
-        skills::{custom, remedies::RequestRemedy},
-    },
-    lexicon::dto::Dialect,
+    learning_tasks::skills::{custom, remedies::RequestRemedy},
     platform::hash_json,
     state::AppState,
 };
@@ -37,14 +33,6 @@ pub(super) fn router() -> Router<AppState> {
         .route(
             "/api/v1/me/class-tasks/{work_id}/remedies/{remedy_id}/answers",
             post(submit),
-        )
-        .route(
-            "/api/v1/me/class-tasks/{work_id}/questions/{question_id}/dictation/audio",
-            get(dictation_audio),
-        )
-        .route(
-            "/api/v1/me/class-tasks/{work_id}/remedies/{remedy_id}/audio",
-            get(remedy_audio),
         )
         .route(
             "/api/v1/me/class-tasks/{work_id}/remedies/{remedy_id}/translation",
@@ -305,80 +293,4 @@ pub(crate) async fn submit(
     let receipt = practice::result(&g, true, correct, graded, Some(false))?;
     tx.commit().await.map_err(AppError::internal)?;
     Ok(Json(receipt))
-}
-
-#[utoipa::path(get,path="/api/v1/me/class-tasks/{work_id}/questions/{question_id}/dictation/audio",tag="teacher-classes",security(("bearer_auth"=[])),params(("work_id"=Uuid,Path),("question_id"=Uuid,Path)),responses((status=200,body=LearningQuestionAudio),(status=400),(status=401),(status=403),(status=404),(status=409),(status=503)))]
-pub(crate) async fn dictation_audio(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    headers: HeaderMap,
-    ApiPath((work, id)): ApiPath<(Uuid, Uuid)>,
-) -> Result<Json<LearningQuestionAudio>> {
-    playback(&state, &auth, assignment_v2(&headers), work, id, false)
-        .await
-        .map(Json)
-}
-#[utoipa::path(get,path="/api/v1/me/class-tasks/{work_id}/remedies/{remedy_id}/audio",tag="teacher-classes",security(("bearer_auth"=[])),params(("work_id"=Uuid,Path),("remedy_id"=Uuid,Path)),responses((status=200,body=LearningQuestionAudio),(status=400),(status=401),(status=403),(status=404),(status=409),(status=503)))]
-pub(crate) async fn remedy_audio(
-    State(state): State<AppState>,
-    auth: AuthUser,
-    headers: HeaderMap,
-    ApiPath((work, id)): ApiPath<(Uuid, Uuid)>,
-) -> Result<Json<LearningQuestionAudio>> {
-    playback(&state, &auth, assignment_v2(&headers), work, id, true)
-        .await
-        .map(Json)
-}
-async fn playback(
-    state: &AppState,
-    auth: &AuthUser,
-    v2: bool,
-    work_id: Uuid,
-    id: Uuid,
-    remedy: bool,
-) -> Result<LearningQuestionAudio> {
-    let (mut tx, task, work, day) = practice::begin_answer(state, auth, work_id, v2).await?;
-    if task.assignment_version != 2 {
-        return Err(changed());
-    }
-    let g = if remedy {
-        goal(&mut tx, &task, &work, id, false).await?
-    } else {
-        practice::current_goal(&mut tx, &task, &work, day, id).await?
-    };
-    let clip = g.exercise.answer.dictation.as_ref().ok_or_else(changed)?;
-    let publication_id = g.exercise.publication_id.ok_or_else(changed)?;
-    let (accent_group, source_dialect) = match clip.accent.as_str() {
-        "uk" => (LearningAudioAccent::Uk, Dialect::Uk),
-        "us" => (LearningAudioAccent::Us, Dialect::Us),
-        _ => return Err(changed()),
-    };
-    let (key,locale):(String,String)=sqlx::query_as("SELECT object_key,locale FROM lexicon.audio_assets a JOIN learning_dictation_materials m ON m.asset_id=a.id
-         WHERE a.id=$1 AND a.reclamation_started_at IS NULL AND m.id=$2 AND m.enabled FOR SHARE")
-        .bind(clip.asset_id).bind(clip.material_id).fetch_optional(&mut *tx).await.map_err(AppError::internal)?.ok_or_else(changed)?;
-    let (url, expires_at) = audio::sign(state, &key).await?;
-    if today(&mut tx).await? != day {
-        return Err(changed());
-    }
-    sqlx::query("INSERT INTO class_dictation_playbacks(question_id,work_id,goal_id,remedy_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
-        .bind(id).bind(work.id).bind(g.id).bind(remedy.then_some(id)).execute(&mut *tx).await.map_err(AppError::internal)?;
-    tx.commit().await.map_err(AppError::internal)?;
-    Ok(LearningQuestionAudio {
-        readings: vec![],
-        phonetic: None,
-        policy_version: "dictation_v1".into(),
-        occurrence: 1,
-        audio: Some(LearningAudioSelection {
-            publication_id,
-            target_id: clip.sentence_id,
-            asset_id: clip.asset_id,
-            locale,
-            accent_group,
-            source_dialect,
-            effective_rank: 1,
-            candidate_count: 1,
-            url,
-            expires_at,
-        }),
-    })
 }

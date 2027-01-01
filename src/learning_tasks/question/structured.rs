@@ -264,7 +264,6 @@ impl ContextualSingleReplayRow {
             custom_variants: None,
             post_answer_form: false,
             full_structure: None,
-            dictation: None,
             translation_variants: Vec::new(),
             follow_along: None,
             custom_word: None,

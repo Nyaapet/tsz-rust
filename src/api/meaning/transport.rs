@@ -85,7 +85,7 @@ fn normalize(request: &mut Request, route: &str, current: bool) -> Result<(), Ap
         }
     }
     let sentences = route == "/api/v1/admin/lexicon/sentences";
-    if (sentences || route == "/api/v1/admin/lexicon-next/lookup-issues")
+    if sentences
         && matches!(*request.method(), Method::GET | Method::HEAD)
         && let Some(query) = request.uri().query()
     {
@@ -101,19 +101,6 @@ fn normalize(request: &mut Request, route: &str, current: bool) -> Result<(), Ap
                     return Err(invalid_query());
                 }
                 (current && name == "meaning_id").then(|| format!("sense_id={value}"))
-            } else if name == "category" {
-                let category = percent_encoding::percent_decode_str(value).decode_utf8_lossy();
-                if category
-                    == if current {
-                        "missing_sense"
-                    } else {
-                        "missing_meaning"
-                    }
-                {
-                    return Err(invalid_query());
-                }
-                (current && category == "missing_meaning")
-                    .then(|| "category=missing_sense".to_owned())
             } else {
                 None
             };

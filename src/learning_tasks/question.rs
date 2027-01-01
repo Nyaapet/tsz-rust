@@ -21,8 +21,6 @@ pub const GRADING_VERSION: &str = "spelling_exact_v1";
 pub const ANSWER_NORMALIZATION_VERSION: i16 = 1;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnswerSnapshot {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) dictation: Option<super::skills::dictation::DictationSnapshot>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) post_answer_form: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -263,12 +261,6 @@ pub(super) fn valid_snapshot(q: &super::repository::QuestionRow, answer: &Answer
     let Ok(prompt) = LearningPrompt::deserialize(&q.prompt_snapshot) else {
         return false;
     };
-    if answer.dictation.is_some() {
-        return q.entry_id.is_some()
-            && q.publication_id.is_some()
-            && q.sense_id.is_some()
-            && super::skills::dictation::valid(&prompt, answer);
-    }
     if let Some(example) = &answer.translation {
         return answer.follow_along.is_none()
             && answer.choice.is_none()
@@ -390,7 +382,6 @@ pub(super) fn build_with_policy(
                     custom_variants: None,
                     post_answer_form: false,
                     full_structure: None,
-                    dictation: None,
                     custom_word: None,
                     wordlist_fallback: false,
                     follow_along: None,
@@ -529,7 +520,6 @@ pub fn custom_candidate(
             custom_variants: None,
             post_answer_form: false,
             full_structure: None,
-            dictation: None,
             custom_word: Some(word.clone()),
             wordlist_fallback: true,
             follow_along: None,
@@ -659,7 +649,6 @@ mod tests {
             custom_variants: None,
             post_answer_form: false,
             full_structure: None,
-            dictation: None,
             custom_word: None,
             wordlist_fallback: false,
             follow_along: None,
@@ -688,7 +677,6 @@ mod tests {
                 custom_variants: None,
                 post_answer_form: false,
                 full_structure: None,
-                dictation: None,
                 custom_word: None,
                 wordlist_fallback: false,
                 follow_along: None,

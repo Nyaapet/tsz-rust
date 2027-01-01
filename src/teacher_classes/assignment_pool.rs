@@ -14,7 +14,7 @@ use crate::{
             structured::{self, MeaningSelections},
         },
         repository,
-        skills::{custom, dictation},
+        skills::custom,
         translation,
     },
     question_bank::learning as choice,
@@ -227,9 +227,6 @@ pub(super) async fn prepare(
             for &kind in &draft.question_types {
                 let candidates = match kind {
                     Kind::Spelling => spellable.clone(),
-                    Kind::Dictation => {
-                        dictation::candidates(tx, &materials, &settings, &selections).await?
-                    }
                     Kind::Translation => {
                         translation::scoped_candidates(tx, &access, &settings, Some(&selections))
                             .await?

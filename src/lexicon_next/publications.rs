@@ -1,5 +1,4 @@
 //! Single-entry publication. See tsz/docs/features/lexicon-next-publishing/README.md.
-pub(crate) mod batch_publication;
 
 use super::{
     form_audio_preparation::{self, Job, Status},

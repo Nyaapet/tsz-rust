@@ -27,11 +27,6 @@ async fn draft(headers: HeaderMap, ApiJson(value): ApiJson<Value>) -> Json<Value
     Json(json!({"draft":value["draft"], "creation_detection":{"senses":"opaque"}}))
 }
 
-async fn lookup(ApiQuery(query): Query) -> Json<Value> {
-    assert_eq!(query["category"], "missing_sense");
-    Json(json!({"items":[{"category":query["category"],"term":"missing_sense"}]}))
-}
-
 async fn generation(ApiJson(value): ApiJson<Value>) -> Json<Value> {
     assert_eq!(value["sections"], json!(["senses", "dialect"]));
     Json(json!({
@@ -46,7 +41,6 @@ fn router() -> Router {
             "/api/v1/admin/lexicon-next/entries/{id}",
             put(draft).layer(DefaultBodyLimit::max(1024)),
         )
-        .route("/api/v1/admin/lexicon-next/lookup-issues", get(lookup))
         .route(
             "/api/v1/admin/lexicon/sentences",
             get(|ApiQuery(query): Query| async move { Json(json!({"id":query.get("sense_id")})) }),
@@ -144,27 +138,13 @@ async fn version_keeps_old_clients_and_preserves_untyped_evidence_and_text() {
 async fn query_values_keys_and_typed_enums_follow_the_same_protocol() {
     let (_, body) = call(
         "GET",
-        "/api/v1/admin/lexicon-next/lookup-issues?category=missing%5Fmeaning",
-        Some("v1"),
-        Value::Null,
-    )
-    .await;
-    assert_eq!(
-        body["items"][0],
-        json!({"category":"missing_meaning","term":"missing_sense"})
-    );
-    let (_, body) = call(
-        "GET",
         "/api/v1/admin/lexicon/sentences?meaning_id=123",
         Some("v1"),
         Value::Null,
     )
     .await;
     assert_eq!(body["id"], "123");
-    for uri in [
-        "/api/v1/admin/lexicon/sentences?meaning_id=a&sense_id=b",
-        "/api/v1/admin/lexicon-next/lookup-issues?category=missing_sense",
-    ] {
+    for uri in ["/api/v1/admin/lexicon/sentences?meaning_id=a&sense_id=b"] {
         assert_eq!(
             call("GET", uri, Some("v1"), Value::Null).await.0,
             StatusCode::BAD_REQUEST

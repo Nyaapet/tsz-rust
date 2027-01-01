@@ -34,7 +34,6 @@ pub(crate) mod practice_reviews;
 mod preview_timing;
 pub mod publication_model;
 pub mod publications;
-pub(crate) use publications::batch_publication;
 mod relation_candidates;
 mod relations;
 mod repository;
@@ -106,15 +105,6 @@ pub fn router() -> Router<AppState> {
             response
         });
     Router::new()
-        .nest("/recognition", crate::recognition::admin_routes())
-        .route(
-            "/lookup-issues",
-            get(crate::dictionary::issues::list).layer(private_headers.clone()),
-        )
-        .route(
-            "/lookup-issues/{id}",
-            axum::routing::patch(crate::dictionary::issues::update).layer(private_headers.clone()),
-        )
         .route(
             "/workspace/entry-states",
             get(entry_states::read).layer(publication_headers.clone()),

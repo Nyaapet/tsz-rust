@@ -19,7 +19,13 @@ DROP TRIGGER IF EXISTS control_pre_a1_entry_pub ON lexicon.entry_publications;
 DROP TRIGGER IF EXISTS control_pre_a1_senses ON lexicon.senses;
 DROP TRIGGER IF EXISTS control_pre_a1_defs ON lexicon.definitions;
 DROP TRIGGER IF EXISTS control_pre_a1_sentences_old ON lexicon.sentences;
-DROP TRIGGER IF EXISTS control_pre_a1_dictation ON dictation_batch_items;
-DROP TRIGGER IF EXISTS control_pre_a1_dictation_min ON learning_dictation_materials;
+DO $$ BEGIN
+    IF to_regclass('public.dictation_batch_items') IS NOT NULL THEN
+        DROP TRIGGER IF EXISTS control_pre_a1_dictation ON dictation_batch_items;
+    END IF;
+    IF to_regclass('public.learning_dictation_materials') IS NOT NULL THEN
+        DROP TRIGGER IF EXISTS control_pre_a1_dictation_min ON learning_dictation_materials;
+    END IF;
+END $$;
 DROP FUNCTION IF EXISTS pre_a1_control_write();
 DROP TABLE starter_plans, starter_groups, pre_a1_promotions, pre_a1_controls;

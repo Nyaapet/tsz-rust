@@ -70,41 +70,6 @@ pub enum RoutePolicy {
 }
 
 pub const ROUTE_POLICIES: &[(&str, &str, RoutePolicy)] = &[
-    ("POST", "/dictation-batches", RoutePolicy::SuperAdmin),
-    ("GET", "/dictation-batches", RoutePolicy::SuperAdmin),
-    ("GET", "/dictation-bulk-approval", RoutePolicy::SuperAdmin),
-    ("POST", "/dictation-bulk-approval", RoutePolicy::SuperAdmin),
-    ("GET", "/dictation-batches/{id}", RoutePolicy::SuperAdmin),
-    (
-        "POST",
-        "/dictation-batches/{id}/preflight",
-        RoutePolicy::SuperAdmin,
-    ),
-    (
-        "POST",
-        "/dictation-batches/{id}/approve",
-        RoutePolicy::SuperAdmin,
-    ),
-    (
-        "POST",
-        "/dictation-batches/{id}/pause",
-        RoutePolicy::SuperAdmin,
-    ),
-    (
-        "POST",
-        "/dictation-batches/{id}/resume",
-        RoutePolicy::SuperAdmin,
-    ),
-    (
-        "POST",
-        "/dictation-batches/{id}/revoke",
-        RoutePolicy::SuperAdmin,
-    ),
-    (
-        "POST",
-        "/dictation-batches/{id}/review",
-        RoutePolicy::SuperAdmin,
-    ),
     (
         "GET",
         "/lexicon-next/entries/{id}/assessment",
@@ -181,56 +146,6 @@ pub const ROUTE_POLICIES: &[(&str, &str, RoutePolicy)] = &[
         "GET",
         "/lexicon-next/workspace/entry-states",
         RoutePolicy::All(&["words.access"]),
-    ),
-    (
-        "GET",
-        "/lexicon-next/recognition/overview",
-        RoutePolicy::Any(&["words.edit", "words.publish"]),
-    ),
-    (
-        "GET",
-        "/lexicon-next/recognition/items",
-        RoutePolicy::Any(&["words.edit", "words.publish"]),
-    ),
-    (
-        "GET",
-        "/lexicon-next/recognition/options",
-        RoutePolicy::Any(&["words.edit", "words.publish"]),
-    ),
-    (
-        "POST",
-        "/lexicon-next/recognition/batches",
-        RoutePolicy::All(&["words.access", "words.edit"]),
-    ),
-    (
-        "POST",
-        "/lexicon-next/recognition/batches/{id}/step",
-        RoutePolicy::All(&["words.access", "words.edit"]),
-    ),
-    (
-        "POST",
-        "/lexicon-next/recognition/batches/{id}/control",
-        RoutePolicy::All(&["words.access", "words.edit"]),
-    ),
-    (
-        "POST",
-        "/lexicon-next/recognition/review",
-        RoutePolicy::Any(&["words.edit", "words.publish"]),
-    ),
-    (
-        "POST",
-        "/lexicon-next/recognition/index",
-        RoutePolicy::All(&["words.access", "words.edit"]),
-    ),
-    (
-        "GET",
-        "/lexicon-next/lookup-issues",
-        RoutePolicy::All(&["words.access"]),
-    ),
-    (
-        "PATCH",
-        "/lexicon-next/lookup-issues/{id}",
-        RoutePolicy::All(&["words.access", "words.edit"]),
     ),
     (
         "GET",
@@ -1337,10 +1252,6 @@ mod tests {
             ),
             (include_str!("../lexicon/router.rs"), "/lexicon"),
             (include_str!("../lexicon_next/mod.rs"), "/lexicon-next"),
-            (
-                include_str!("../recognition/mod.rs"),
-                "/lexicon-next/recognition",
-            ),
             (include_str!("../question_bank/handler.rs"), ""),
             (include_str!("../speech/preview/router.rs"), "/speech"),
             (include_str!("../teacher_classes/mod.rs"), ""),

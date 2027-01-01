@@ -112,11 +112,6 @@ pub struct Config {
     /// 部署候选在 loopback 上验收时关闭所有后台 worker，避免隔离窗口内产生业务写入。
     #[serde(default)]
     pub deployment_smoke_only: bool,
-    /// Opt in exactly one existing batch on the test-resources deployment.
-    #[serde(default)]
-    pub dictation_auto_review_batch: Option<uuid::Uuid>,
-    #[serde(skip)]
-    pub dictation_bulk_approval: Option<crate::dictation_batches::model::DictationBulkScope>,
     /// 邀请奖励默认关闭；金额缺省时不发放。
     #[serde(default)]
     pub invitation_reward_enabled: bool,
@@ -283,28 +278,11 @@ impl Config {
             crate::test_resources::TestResourcesConfig::from_pairs(&pairs, &object_storage)
                 .map_err(envy::Error::Custom)?;
         let interface_languages = crate::i18n::InterfaceLanguages::from_pairs(&pairs)?;
-        let bulk_approval = pairs.iter().find(|(key, _)| key == "DICTATION_BULK_APPROVAL")
-            .map(|(_, value)| {
-                use crate::dictation_batches::model::DictationBulkScope;
-                DictationBulkScope::from_config(value)
-                    .filter(|_| test_resources.is_some() && azure_speech.is_some())
-                    .ok_or_else(|| envy::Error::Custom(
-                        "DICTATION_BULK_APPROVAL requires test resources, Azure speech and a valid batch scope".into(),
-                    ))
-            }).transpose()?;
         let mut cfg: Self = envy::from_iter(pairs)?;
-        cfg.dictation_bulk_approval = bulk_approval;
         cfg.interface_languages = interface_languages;
         cfg.object_storage = object_storage;
         cfg.test_resources = test_resources;
         cfg.azure_speech = azure_speech;
-        if cfg.dictation_auto_review_batch.is_some_and(|id| {
-            id.is_nil() || cfg.test_resources.is_none() || cfg.azure_speech.is_none()
-        }) {
-            return Err(envy::Error::Custom(
-                "DICTATION_AUTO_REVIEW_BATCH requires test resources, Azure speech and a non-nil batch UUID".into(),
-            ));
-        }
         cfg.validate_avatar_config()?;
         if cfg
             .invitation_reward_amount
@@ -483,17 +461,6 @@ mod tests {
                 .unwrap()
                 .lexicon_next_sentence_publication_required
         );
-    }
-
-    #[test]
-    fn dictation_auto_review_is_disabled_without_test_resources() {
-        let mut input = valid_baseline();
-        assert_eq!(parse(&input).unwrap().dictation_auto_review_batch, None);
-        input.push((
-            "DICTATION_AUTO_REVIEW_BATCH",
-            "01a28e39-10ae-709b-b73f-a499e3403ac6",
-        ));
-        assert!(parse(&input).is_err());
     }
 
     #[test]
