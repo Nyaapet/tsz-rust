@@ -72,13 +72,13 @@ async fn receipt_view(
             .run
             .phases
             .iter()
-            .find(|phase| phase.state == "awaiting_summary")
+            .find(|phase| matches!(phase.state, LearningPhaseState::AwaitingSummary))
             .and_then(|phase| phase.summary.clone());
         result.next_phase = result
             .run
             .phases
             .iter()
-            .find(|phase| phase.state == "pending")
+            .find(|phase| matches!(phase.state, LearningPhaseState::Pending))
             .cloned();
     }
     if row.practice_mode.as_deref() == Some(super::super::skills::MODE) {
@@ -447,6 +447,23 @@ pub(in crate::learning_tasks) async fn record(
     if skill_run {
         plans::cover(tx, q.cycle_unit_id, answer_id).await?;
         super::super::skills::record(tx, q, answer_id, correct, at).await?;
+        if let Some(phase_id) = q.phase_id {
+            sqlx::query(
+                "UPDATE learning_run_phases p
+                 SET answered_count=(SELECT count(*) FROM learning_questions x
+                                     JOIN learning_answers y ON y.question_id=x.id
+                                     WHERE x.phase_id=p.id),
+                     correct_count=(SELECT count(*) FROM learning_questions x
+                                   JOIN learning_answers y ON y.question_id=x.id
+                                   WHERE x.phase_id=p.id AND y.is_correct)
+                 WHERE p.id=$1 AND p.run_id=$2",
+            )
+            .bind(phase_id)
+            .bind(row.id)
+            .execute(&mut **tx)
+            .await
+            .map_err(AppError::internal)?;
+        }
     } else if adaptive_run {
         target_count = adaptive::record(tx, &context, answer_id, &practice, correct).await?;
     } else {

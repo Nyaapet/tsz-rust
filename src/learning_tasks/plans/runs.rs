@@ -5,7 +5,10 @@ use super::{
 use crate::{
     auth::extract::AuthUser,
     error::AppError,
-    learning_tasks::skills::phases::PhaseKind,
+    learning_tasks::skills::{
+        SkillKind,
+        phases::{PhaseKind, canonical_phase_order},
+    },
     learning_tasks::{dto::*, mastery, question::*, repository::*, service, translation},
     platform::hash_json as hash,
     question_bank::learning as choice_learning,
@@ -21,6 +24,7 @@ async fn materialize_skill_phases(
     tx: &mut Tx<'_>,
     run_id: Uuid,
     selected: &[Uuid],
+    configured: &[SkillKind],
 ) -> Result<SkillPhaseMaterialization, AppError> {
     let rows: Vec<(Uuid, String)> = sqlx::query_as(
         "SELECT u.id,g.skill
@@ -50,47 +54,92 @@ async fn materialize_skill_phases(
                 .push((position, id));
         }
     }
+    let mut effective_configured = configured.to_vec();
+    if effective_configured.is_empty() {
+        effective_configured = grouped
+            .keys()
+            .filter_map(|index| match index {
+                0 => Some(SkillKind::FollowAlong),
+                1 => Some(SkillKind::SingleChoice),
+                2 => Some(SkillKind::Dictation),
+                3 => Some(SkillKind::MultiSelect),
+                4 => Some(SkillKind::Translation),
+                _ => None,
+            })
+            .collect();
+    }
     let mut ordered_units = Vec::with_capacity(selected.len());
-    let mut phase_count = 0usize;
-    for (phase_index, units) in grouped {
-        let mut units = units;
+    let mut active_started = false;
+    let mut has_questions = false;
+    for kind in canonical_phase_order(&effective_configured) {
+        let phase_index = kind.index();
+        let mut units = grouped.remove(&phase_index).unwrap_or_default();
         units.sort_unstable_by_key(|(position, _)| *position);
         let phase_id = Uuid::now_v7();
-        let state = if phase_count == 0 {
+        let available = !units.is_empty();
+        let state = if !available {
+            "skipped"
+        } else if !active_started {
             "active"
         } else {
             "pending"
         };
-        let started = phase_count == 0;
-        let kind = match phase_index {
-            0 => "follow_along",
-            1 => "single_choice",
-            2 => "dictation",
-            3 => "multi_select",
-            4 => "translation",
-            _ => unreachable!("phase index comes from PHASE_ORDER"),
-        };
+        if available {
+            has_questions = true;
+        }
+        let started = available && !active_started;
+        if started {
+            active_started = true;
+        }
+        let kind_name = kind.name();
+        let summary = (!available).then(|| {
+            serde_json::json!({
+                "total_count": 0,
+                "answered_count": 0,
+                "correct_count": 0,
+                "skipped_count": 0,
+                "accuracy": 0.0,
+                "reason": "no_questions"
+            })
+        });
         sqlx::query(
             "INSERT INTO learning_run_phases(
-                id,run_id,phase_index,kind,state,question_count,started_at
-             ) VALUES($1,$2,$3,$4,$5,$6,CASE WHEN $7 THEN clock_timestamp() END)",
+                id,run_id,phase_index,kind,state,question_count,skipped_count,summary,started_at,completed_at
+             ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,
+                      CASE WHEN $9 THEN clock_timestamp() END,
+                      CASE WHEN $10 THEN clock_timestamp() END)",
         )
         .bind(phase_id)
         .bind(run_id)
-        .bind(phase_count as i16)
-        .bind(kind)
+        .bind(phase_index as i16)
+        .bind(kind_name)
         .bind(state)
         .bind(units.len() as i32)
+        .bind(0)
+        .bind(summary)
         .bind(started)
+        .bind(!available)
         .execute(&mut **tx)
         .await
         .map_err(AppError::internal)?;
         ordered_units.extend(units.iter().map(|(_, id)| *id));
-        phase_count += 1;
     }
-    if phase_count == 0 {
+    if !has_questions {
         return Err(conflict("本次没有可用的题型阶段"));
     }
+    let first_active: i16 = sqlx::query_scalar(
+        "SELECT phase_index FROM learning_run_phases WHERE run_id=$1 AND state='active' LIMIT 1",
+    )
+    .bind(run_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
+    sqlx::query("UPDATE learning_runs SET active_phase_index=$2 WHERE id=$1")
+        .bind(run_id)
+        .bind(first_active)
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
     Ok(SkillPhaseMaterialization { ordered_units })
 }
 
@@ -566,7 +615,12 @@ pub(super) async fn start_with_cache(
         let issued:RunRow=sqlx::query_as("INSERT INTO learning_runs(id,task_id,user_id,task_revision,task_type,business_day,window_start,window_end,expires_at,settings_snapshot,seed,target_count,state,generation_version,grading_version,cycle_id,question_type,practice_mode) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'active',$13,$14,$15,$16,$17) RETURNING *")
   .bind(run_id).bind(id).bind(auth.subject).bind(t.revision).bind(t.task_type).bind(daily.then_some(day)).bind(daily.then_some(window_start)).bind(daily.then_some(window_end)).bind(expires).bind(&c.settings_snapshot).bind(Uuid::now_v7()).bind(selected.len() as i32).bind(&c.generation_version).bind(if c.generation_version == WORDLIST_GENERATION_VERSION && choice_task {WORDLIST_GRADING_VERSION} else {&c.grading_version}).bind(c.id).bind(t.question_type.as_deref().unwrap_or("spelling_zh_to_en")).bind((skill || adaptive || m.generation_policy==mastery::MODE).then_some(&m.generation_policy)).fetch_one(&mut *tx).await.map_err(AppError::internal)?;
         if skill {
-            selected = materialize_skill_phases(&mut tx, run_id, &selected)
+            let configured = m
+                .skill_text_config
+                .as_ref()
+                .map(|config| config.question_types.as_slice())
+                .unwrap_or(&[]);
+            selected = materialize_skill_phases(&mut tx, run_id, &selected, configured)
                 .await?
                 .ordered_units;
         }

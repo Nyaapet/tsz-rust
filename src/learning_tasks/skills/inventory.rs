@@ -131,6 +131,7 @@ pub(crate) async fn prepare_in_context(
     let custom = service::structured_custom(&access);
     let mut unique = HashSet::new();
     for (kind, q, policy) in [
+        (Kind::FollowAlong, "", None),
         (
             Kind::Choice,
             choice::CHOICE_EN_TO_ZH,
@@ -138,12 +139,31 @@ pub(crate) async fn prepare_in_context(
         ),
         (Kind::Multi, choice::MULTI_SELECT, None),
         (Kind::Spelling, choice::FORM_SPELLING, None),
+        (Kind::Dictation, choice::FORM_SPELLING, None),
         (Kind::Translation, super::super::translation::KIND, None),
     ] {
         if !config.question_types.contains(&kind.wire()) {
             continue;
         }
-        let mut part = if kind == Kind::Translation {
+        let mut part = if kind == Kind::FollowAlong {
+            let mut result = super::super::plans::mixed_questions::pool(
+                tx,
+                &access,
+                &ctx,
+                None,
+                None,
+                super::super::plans::dto::ExtraQuestions {
+                    prepare_multiselect_review: false,
+                    follow_along: Some(super::super::plans::dto::FollowAlongMode::MixedV1),
+                    translation: None,
+                },
+            )
+            .await?;
+            result
+                .candidates
+                .retain(|candidate| candidate.answer.follow_along.is_some());
+            result
+        } else if matches!(kind, Kind::Translation | Kind::Dictation) {
             let mut result = CandidatePool {
                 candidates: vec![],
                 exclusions: Default::default(),
@@ -151,8 +171,11 @@ pub(crate) async fn prepare_in_context(
                 choice_preview: None,
                 choice_failures: Default::default(),
             };
-            result.candidates =
-                super::super::translation::skill_candidates(tx, &access, &ctx, &selections).await?;
+            result.candidates = if kind == Kind::Dictation {
+                super::dictation::candidates(tx, &sources, &ctx, &selections).await?
+            } else {
+                super::super::translation::skill_candidates(tx, &access, &ctx, &selections).await?
+            };
             result
         } else if config.text && matches!(kind, Kind::Choice | Kind::Multi) {
             super::choices::pool(tx, &sources, &ctx, &selections, kind == Kind::Multi).await?

@@ -1441,8 +1441,8 @@ async fn summarize_with_history(
         .map(|phase| LearningPhase {
             id: phase.id,
             phase_index: phase.phase_index,
-            kind: phase.kind,
-            state: phase.state,
+            kind: LearningPhaseKind::parse(&phase.kind).unwrap_or(LearningPhaseKind::SingleChoice),
+            state: LearningPhaseState::parse(&phase.state).unwrap_or(LearningPhaseState::Pending),
             question_count: phase.question_count,
             answered_count: phase.answered_count,
             correct_count: phase.correct_count,

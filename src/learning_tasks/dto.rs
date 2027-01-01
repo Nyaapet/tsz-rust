@@ -227,14 +227,58 @@ pub struct LearningPhaseSummary {
     pub correct_count: i32,
     pub skipped_count: i32,
     pub accuracy: f64,
+    #[schema(required = true)]
+    pub reason: Option<String>,
+}
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LearningPhaseKind {
+    FollowAlong,
+    SingleChoice,
+    Dictation,
+    MultiSelect,
+    Translation,
+}
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LearningPhaseState {
+    Pending,
+    Active,
+    AwaitingSummary,
+    Completed,
+    Skipped,
+}
+impl LearningPhaseKind {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "follow_along" => Some(Self::FollowAlong),
+            "single_choice" => Some(Self::SingleChoice),
+            "dictation" => Some(Self::Dictation),
+            "multi_select" => Some(Self::MultiSelect),
+            "translation" => Some(Self::Translation),
+            _ => None,
+        }
+    }
+}
+impl LearningPhaseState {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "pending" => Some(Self::Pending),
+            "active" => Some(Self::Active),
+            "awaiting_summary" => Some(Self::AwaitingSummary),
+            "completed" => Some(Self::Completed),
+            "skipped" => Some(Self::Skipped),
+            _ => None,
+        }
+    }
 }
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LearningPhase {
     pub id: Uuid,
     pub phase_index: i16,
-    pub kind: String,
-    pub state: String,
+    pub kind: LearningPhaseKind,
+    pub state: LearningPhaseState,
     pub question_count: i32,
     pub answered_count: i32,
     pub correct_count: i32,

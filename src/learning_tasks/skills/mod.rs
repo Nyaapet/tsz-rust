@@ -94,7 +94,7 @@ pub(crate) fn validate(plan: &PreviewLearningPlan) -> Result<(), AppError> {
     if let Some(config) = &plan.skill_config {
         let kinds = &config.question_types;
         if kinds.is_empty()
-            || kinds.len() > 4
+            || kinds.len() > 5
             || kinds
                 .iter()
                 .enumerate()
@@ -172,4 +172,25 @@ pub struct SkillProgress {
     pub goal_count: i64,
     pub covered_goals: i64,
     pub mastered_skills: i64,
+}
+#[test]
+fn dictation_can_share_the_phase_sequence() {
+    let kind: SkillKind = serde_json::from_str("\"dictation\"").unwrap();
+    assert!(schedule::Kind::parse("dictation").wire() == kind);
+    assert_eq!(schedule::Kind::parse("dictation").name(), "dictation");
+    let mut plan: PreviewLearningPlan = serde_json::from_value(serde_json::json!({
+        "practice_mode":"skill_v1","task_type":"longterm",
+        "wordlist_ids":[uuid::Uuid::now_v7()],"daily_question_count":null,
+        "schedule":null,"skill_config":{"entry":"plan","question_types":["dictation"]}
+    }))
+    .unwrap();
+    assert!(validate(&plan).is_ok());
+    plan.skill_config.as_mut().unwrap().text = true;
+    assert!(validate(&plan).is_ok());
+    plan.skill_config
+        .as_mut()
+        .unwrap()
+        .question_types
+        .push(SkillKind::Spelling);
+    assert!(validate(&plan).is_ok());
 }

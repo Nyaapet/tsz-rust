@@ -3,6 +3,10 @@ ALTER TABLE learning_runs
     ADD COLUMN phase_state text NOT NULL DEFAULT 'active'
         CHECK (phase_state IN ('active', 'awaiting_summary', 'completed'));
 
+UPDATE learning_runs
+SET state='invalidated', phase_state='completed'
+WHERE practice_mode='skill_v1' AND state='active';
+
 CREATE TABLE learning_run_phases (
     id uuid PRIMARY KEY,
     run_id uuid NOT NULL REFERENCES learning_runs(id) ON DELETE CASCADE,

@@ -5,33 +5,41 @@ use std::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Kind {
+    FollowAlong,
     Choice,
     Multi,
     Spelling,
+    Dictation,
     Translation,
 }
 impl Kind {
     pub fn wire(self) -> super::SkillKind {
         use super::SkillKind::*;
         match self {
+            Self::FollowAlong => FollowAlong,
             Self::Choice => SingleChoice,
             Self::Spelling => Spelling,
             Self::Multi => MultiSelect,
+            Self::Dictation => Dictation,
             Self::Translation => Translation,
         }
     }
     pub fn parse(s: &str) -> Self {
         match s {
+            "follow_along" => Self::FollowAlong,
             "spelling" => Self::Spelling,
             "multi_select" => Self::Multi,
+            "dictation" => Self::Dictation,
             "translation" => Self::Translation,
             _ => Self::Choice,
         }
     }
     pub fn name(self) -> &'static str {
         match self {
+            Self::FollowAlong => "follow_along",
             Self::Choice => "single_choice",
             Self::Multi => "multi_select",
+            Self::Dictation => "dictation",
             Self::Translation => "translation",
             Self::Spelling => "spelling",
         }
