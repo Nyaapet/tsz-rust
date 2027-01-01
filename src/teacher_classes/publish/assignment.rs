@@ -8,7 +8,7 @@ pub(in crate::teacher_classes) async fn capabilities(
     state: &AppState,
     tx: &mut Tx<'_>,
 ) -> Result<ClassTaskQuestionTypesV2> {
-    let mut kinds: Vec<_> = [
+    let kinds: Vec<_> = [
         Kind::SingleChoice,
         Kind::MultiSelect,
         Kind::Spelling,

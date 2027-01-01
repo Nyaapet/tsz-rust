@@ -168,46 +168,6 @@ async fn ready_assets(
     .collect())
 }
 
-/// When ordinary publication permits incomplete examples, still verify the
-/// assets added by this batch without imposing extra gates on other variants.
-pub(super) async fn bound_recordings(
-    conn: &mut PgConnection,
-    sentences: &[NextSentence],
-    targets: &std::collections::BTreeSet<Uuid>,
-) -> Result<Vec<RecordingObject>, AppError> {
-    let ids: Vec<_> = sentences
-        .iter()
-        .filter(|s| s.draft.variants.iter().any(|v| targets.contains(&v.id)))
-        .map(|s| s.id)
-        .collect();
-    let assets = ready_assets(conn, &ids).await?;
-    let mut objects = Vec::new();
-    for sentence in sentences {
-        for variant in sentence
-            .draft
-            .variants
-            .iter()
-            .filter(|v| targets.contains(&v.id))
-        {
-            let dialect = match variant.locale.as_str() {
-                "en-GB" => "uk",
-                "en-US" => "us",
-                _ => return Err(super::language::invalid()),
-            };
-            retain_ready_audio(
-                conn,
-                sentence.id,
-                &mut variant.clone(),
-                dialect,
-                &assets,
-                &mut objects,
-            )
-            .await?;
-        }
-    }
-    Ok(objects)
-}
-
 async fn retain_ready_audio(
     conn: &mut PgConnection,
     sentence: Uuid,
