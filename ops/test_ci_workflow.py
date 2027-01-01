@@ -74,6 +74,7 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertIn("if: ${{ always() && github.event_name != 'schedule' }}", summary)
         self.assertIn("needs['dependency-audit'].result", summary)
         self.assertIn('test "$AUDIT_RESULT" = "success"', summary)
+        self.assertIn('test "$REUSE_RESULT" = "success"', summary)
         self.assertIn("needs.quality.result", summary)
         self.assertIn("needs['unit-doc'].result", summary)
         self.assertIn("needs.integration.result", summary)
@@ -105,8 +106,11 @@ class CiWorkflowTests(unittest.TestCase):
     def test_main_can_skip_runtime_jobs_only_with_a_verified_pr_run(self):
         reuse = self._job("pr-test-reuse")
         self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", reuse)
-        for job in ("unit-doc", "integration", "lexicon-summary"):
+        for job in ("unit-doc", "integration", "lexicon-summary", "dependency-audit", "quality-checks", "tooling"):
             self.assertIn("needs.pr-test-reuse.outputs.reuse != 'true'", self._job(job))
+        self.assertIn("github.event_name == 'schedule'", self._job("dependency-audit"))
+        for job in ("quality-checks", "tooling"):
+            self.assertIn("github.event_name != 'schedule'", self._job(job))
 
         summary = self._job("ci-summary")
         script = summary.split("        run: |\n", 1)[1].split("\n\n", 1)[0]
@@ -124,6 +128,7 @@ class CiWorkflowTests(unittest.TestCase):
                 "SCOPE_RESULT": "success",
                 "DOCS_ONLY": "false",
                 "REUSE_PR_TESTS": reuse,
+                "REUSE_RESULT": "success" if reuse == "true" else "skipped",
                 "UNIT_DOC_RESULT": results,
                 "INTEGRATION_RESULT": results,
                 "INVENTORY_RESULT": results,
@@ -131,21 +136,36 @@ class CiWorkflowTests(unittest.TestCase):
             with self.subTest(reuse=reuse, results=results):
                 result = subprocess.run(["bash", "-e", "-c", script], env=env)
                 self.assertEqual(result.returncode == 0, expected)
+        failed_proof = {
+            **os.environ,
+            "AUDIT_RESULT": "skipped",
+            "QUALITY_RESULT": "success",
+            "SCOPE_RESULT": "success",
+            "DOCS_ONLY": "false",
+            "REUSE_PR_TESTS": "true",
+            "REUSE_RESULT": "failure",
+            "UNIT_DOC_RESULT": "skipped",
+            "INTEGRATION_RESULT": "skipped",
+            "INVENTORY_RESULT": "skipped",
+        }
+        self.assertNotEqual(subprocess.run(["bash", "-e", "-c", script], env=failed_proof).returncode, 0)
 
     def test_dependency_audit_blocks_ci_and_runs_alone_on_schedule(self) -> None:
         audit = self._job("dependency-audit")
         self.assertIn("cargo install cargo-audit --version 0.22.2 --locked", audit)
         self.assertIn("cargo audit --deny warnings", audit)
-        self.assertNotIn("if:", audit)
+        self.assertIn("if:", audit)
+        self.assertIn("needs: [pr-test-reuse]", audit)
         self.assertNotIn("continue-on-error:", audit)
         self.assertNotIn("services:", audit)
         self.assertIn('cron: "23 3 * * 1"', self.workflow)
         self.assertIn("github.event_name == 'schedule' && 'scheduled-audit'", self.workflow)
         quality = self._job("quality")
-        self.assertIn("needs: [dependency-audit, quality-checks, tooling]", quality)
+        self.assertIn("needs: [dependency-audit, quality-checks, tooling, pr-test-reuse]", quality)
         self.assertIn("always()", quality)
         self.assertIn("needs['dependency-audit'].result", quality)
         self.assertIn("needs['quality-checks'].result", quality)
+        self.assertIn("needs.pr-test-reuse.outputs.reuse", quality)
         self.assertNotIn("dependency-audit", self._job("quality-checks"))
         script = quality.split("        run: |\n", 1)[1]
         for audit, checks, tooling in (("success", "success", "success"), ("failure", "success", "success"),
@@ -154,7 +174,19 @@ class CiWorkflowTests(unittest.TestCase):
             env = {**os.environ, "AUDIT_RESULT": audit, "CHECKS_RESULT": checks, "TOOLING_RESULT": tooling}
             result = subprocess.run(["bash", "-e", "-c", script], env=env)
             self.assertEqual(result.returncode == 0, audit == checks == tooling == "success")
-        self.assertNotIn("needs:", self._job("tooling"))
+        for reuse_result, expected in (("success", True), ("failure", False), ("skipped", False)):
+            env = {
+                **os.environ,
+                "AUDIT_RESULT": "skipped",
+                "CHECKS_RESULT": "skipped",
+                "TOOLING_RESULT": "skipped",
+                "REUSE_PR_TESTS": "true",
+                "REUSE_RESULT": reuse_result,
+            }
+            with self.subTest(reuse_result=reuse_result):
+                result = subprocess.run(["bash", "-e", "-c", script], env=env)
+                self.assertEqual(result.returncode == 0, expected)
+        self.assertIn("needs: [pr-test-reuse]", self._job("tooling"))
         self.assertNotIn("Run Clippy", self._job("tooling"))
         for name in ("quality", "quality-checks", "tooling", "unit-doc", "integration", "lexicon-summary", "ci-summary"):
             self.assertIn("github.event_name != 'schedule'", self._job(name))
