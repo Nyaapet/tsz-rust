@@ -46,13 +46,9 @@ BEGIN
     RETURN NULL;
 END $$;
 
-DO $$ BEGIN
-    IF to_regclass('public.learning_dictation_materials') IS NOT NULL THEN
-        EXECUTE 'CREATE CONSTRAINT TRIGGER check_in_class_dictation_material
-            AFTER INSERT OR DELETE OR UPDATE OF enabled,asset_id,id ON learning_dictation_materials
-            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_in_class_dictation_event()';
-    END IF;
-END $$;
+CREATE CONSTRAINT TRIGGER check_in_class_dictation_material
+    AFTER INSERT OR DELETE OR UPDATE OF enabled,asset_id,id ON learning_dictation_materials
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_in_class_dictation_event();
 CREATE CONSTRAINT TRIGGER check_in_class_dictation_asset
     AFTER UPDATE OF reclamation_started_at ON lexicon.audio_assets
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW

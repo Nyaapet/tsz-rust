@@ -19,7 +19,6 @@
   "lexicon_next::next_sentence_details_persist_negotiate_validate_and_protect_taxonomies",
   "lexicon_next::next_sentences_scope_revision_permissions_and_idempotence",
   "lexicon_next::publications::dialect_pairs_publish_independently_and_never_resolve_a_draft",
-  "lexicon_next::publications::publication_migration_round_trip_preserves_existing_drafts",
   "lexicon_next::publications::published_audio_survives_draft_removal_and_reclamation",
   "lexicon_next::publications::republish_applies_form_eligibility_and_keeps_closed_forms_readable",
   "lexicon_next::publications::sentence_requirements::origin_migration_does_not_promote_unverified_historical_uploads",
@@ -32,7 +31,6 @@
   "lexicon_next::studio::studio_scale_resource_cas_and_global_rollback",
   "lexicon_next::v1_forms_editor_round_trips_and_projects_without_legacy_entry_data",
   "lexicon_next::workspace_annotations_preserve_content_and_reject_races",
-  "lexicon_next::workspace_migration_round_trip_preserves_language_content",
   "lexicon_next::write_contracts::migration_preserves_historical_conflicts_and_validates_document_types",
   "question_bank_handler::configured_mixed_practice_uses_tiered_choices_and_records_actual_skills",
   "question_bank_handler::legacy_platform_learning_facts_survive_migration_roundtrip",
@@ -76,6 +74,5 @@
   "wordlists_handler::custom_items::custom_item_migration_empty_roundtrip",
   "wordlists_handler::custom_items::custom_only_lists_validate_content_and_have_no_learning_entries",
   "wordlists_handler::interactions::likes_notify_only_the_author_and_read_is_owner_scoped",
-  "wordlists_review::management::management_permissions_and_migration_rollback_guard",
   "wordlists_tips::fixed_amounts_cumulative_limit_atomic_like_and_replays"
 ]

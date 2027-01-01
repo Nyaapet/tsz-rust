@@ -185,7 +185,7 @@ class IdentityProfileTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         for shard, target, fresh in (
             ("identity", "teacher_certification_handler", "classes::campus_migration_preserves_disabled_names_and_members"),
-            ("lexicon-other", "lexicon_next", "publications::publication_migration_round_trip_preserves_existing_drafts"),
+            ("lexicon-other", "lexicon_next", "medium_ownership_migration_preserves_legacy_text_and_round_trips"),
             ("lexicon-learning", "question_bank_handler", "legacy_platform_learning_facts_survive_migration_roundtrip"),
             ("platform", "speech_generated", "generation_migration_can_be_reverted_without_deleting_assets"),
         ):
@@ -197,7 +197,7 @@ class IdentityProfileTests(unittest.TestCase):
     def test_fresh_case_list_rejects_duplicates_and_unassigned_targets(self):
         from ci_identity_profile import shard_template_scope
         root = Path(__file__).resolve().parents[1]
-        case = "lexicon_next::workspace_migration_round_trip_preserves_language_content"
+        case = "lexicon_next::medium_ownership_migration_preserves_legacy_text_and_round_trips"
         for entries in ([], [case, case], ["missing_binary::case"], ["lexicon_next"]):
             with self.subTest(entries=entries), mock.patch.object(Path, "read_text", return_value=json.dumps(entries)):
                 with self.assertRaises(ValueError):
