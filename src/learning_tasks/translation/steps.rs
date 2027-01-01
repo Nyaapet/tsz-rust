@@ -133,14 +133,6 @@ impl QuestionHandle<'_> {
         let row = run(&mut tx, self.auth, self.run_id).await?;
         let mut qs = questions(&mut tx, self.run_id).await?;
         let q = self.question(&qs)?;
-        if row.practice_mode.as_deref() == Some(skills::MODE) {
-            if row.phase_state != "active" {
-                return Err(conflict("请先查看本轮总结，再进入下一轮"));
-            }
-            if q.phase_index != Some(row.active_phase_index) {
-                return Err(conflict("请按阶段顺序完成当前题目"));
-            }
-        }
         let access = sources_for_questions(&mut tx, self.auth, &lists, &row, &qs).await?;
         if !access.can_practice(q) {
             return Err(unavailable());
@@ -167,6 +159,14 @@ impl QuestionHandle<'_> {
                 if !progress.review_is_live(*id, time) {
                     return Ok(None);
                 }
+            }
+        }
+        if row.practice_mode.as_deref() == Some(skills::MODE) {
+            if row.phase_state != "active" {
+                return Err(conflict("请先查看本轮总结，再进入下一轮"));
+            }
+            if q.phase_index != Some(row.active_phase_index) {
+                return Err(conflict("请按阶段顺序完成当前题目"));
             }
         }
         let ans = answers(&mut tx, self.run_id).await?;
