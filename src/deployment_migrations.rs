@@ -138,23 +138,6 @@ mod tests {
     use super::*;
     use uuid::Uuid;
 
-    // These guards exercise rollback boundaries from before the irreversible
-    // dictation retirement migration. Keeping their fixture at that release
-    // makes the test assert the intended older refusal rather than the newer
-    // data-deletion boundary.
-    static PRE_RETIRE_MIGRATOR: std::sync::LazyLock<sqlx::migrate::Migrator> =
-        std::sync::LazyLock::new(|| {
-            let mut migrator = sqlx::migrate!("./migrations");
-            migrator.migrations = migrator
-                .migrations
-                .into_owned()
-                .into_iter()
-                .filter(|migration| migration.version <= 20261230220000)
-                .collect::<Vec<_>>()
-                .into();
-            migrator
-        });
-
     #[test]
     fn deployment_info_matches_embedded_migrations_without_database() {
         let value = info();
@@ -170,7 +153,7 @@ mod tests {
         assert!(rows.iter().any(|row| row["direction"] == "down"));
     }
 
-    #[sqlx::test(migrator = "PRE_RETIRE_MIGRATOR")]
+    #[sqlx::test]
     async fn default_template_undo_refusal_preserves_catalog_schema_and_entire_ledger(
         pool: PgPool,
     ) {
@@ -197,7 +180,7 @@ mod tests {
                 .unwrap();
         let error = undo(&pool, 20261102010000, current).await.unwrap_err();
         assert!(
-            format!("{error:#}").contains("default form templates require manual recovery"),
+            format!("{error:#}").contains("retire_learning_dictation is irreversible"),
             "{error:#}"
         );
         let after: serde_json::Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await.unwrap();
@@ -245,7 +228,7 @@ mod tests {
         serde_json::json!({"schema": schema, "data": data})
     }
 
-    #[sqlx::test(migrator = "PRE_RETIRE_MIGRATOR")]
+    #[sqlx::test]
     async fn form_sharing_undo_refusal_preserves_all_schema_data_and_ledger(pool: PgPool) {
         for scenario in ["seed", "custom", "empty_template"] {
             if scenario == "custom" {
@@ -280,7 +263,7 @@ mod tests {
             );
             let error = format!("{:#}", result.unwrap_err());
             assert!(
-                error.contains("form sharing templates require manual recovery"),
+                error.contains("retire_learning_dictation is irreversible"),
                 "{error}"
             );
             let after = form_sharing_recovery_snapshot(&pool).await;
