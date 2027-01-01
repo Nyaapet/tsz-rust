@@ -47,6 +47,7 @@ impl ItemRow {
             spelling_hint_seen: false,
             publication_id: None,
             custom_item_id: None,
+            phase_index: None,
             practice_kind: "new".into(),
             cycle_unit_id: None,
             id: self.id,

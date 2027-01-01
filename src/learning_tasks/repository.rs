@@ -195,6 +195,8 @@ pub struct RunRow {
     pub practice_mode: Option<String>,
     pub question_type: String,
     pub cycle_id: Option<Uuid>,
+    pub active_phase_index: i16,
+    pub phase_state: String,
     pub id: Uuid,
     pub task_id: Uuid,
     pub task_type: LearningTaskType,
@@ -232,6 +234,7 @@ pub struct QuestionRow {
     pub publication_id: Option<Uuid>,
     pub custom_item_id: Option<Uuid>,
     pub practice_kind: String,
+    pub phase_index: Option<i16>,
     pub cycle_unit_id: Option<Uuid>,
     pub id: Uuid,
     pub position: i32,
@@ -249,7 +252,7 @@ pub async fn questions(tx: &mut Tx<'_>, id: Uuid) -> Result<Vec<QuestionRow>, Ap
     sqlx::query_as(
         "SELECT id, position, source_wordlist_id, source_membership_id, source_public_generation,
         entry_id, entry_archive_generation, publication_id, pos_id, sense_id, prompt_snapshot, answer_snapshot,
-        cycle_unit_id, practice_kind, custom_item_id, translation_progress,
+        cycle_unit_id, practice_kind, phase_index, custom_item_id, translation_progress,
         CASE WHEN adaptive_round IS NOT NULL THEN
          (SELECT u.adaptive->>'result' FROM learning_cycle_units u JOIN learning_answers a ON a.id=u.covered_answer_id
           WHERE u.id=q.cycle_unit_id AND a.question_id=q.id) END AS adaptive_result,

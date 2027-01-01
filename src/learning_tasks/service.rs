@@ -756,9 +756,20 @@ pub(super) async fn question_page(
     ans: &std::collections::HashMap<Uuid, AnswerRow>,
     (p, s): (u32, u32),
 ) -> Result<LearningQuestionPage, AppError> {
-    let total = qs.len() as i64;
-    let page = qs
-        .iter()
+    let visible: Vec<&QuestionRow> = if row.practice_mode.as_deref() == Some(super::skills::MODE) {
+        if row.phase_state == "active" {
+            qs.iter()
+                .filter(|q| q.phase_index == Some(row.active_phase_index))
+                .collect()
+        } else {
+            Vec::new()
+        }
+    } else {
+        qs.iter().collect()
+    };
+    let total = visible.len() as i64;
+    let page = visible
+        .into_iter()
         .skip((u64::from(p - 1) * u64::from(s)) as usize)
         .take(s as usize);
     let mut items = page

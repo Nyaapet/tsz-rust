@@ -1,5 +1,5 @@
 use super::{
-    phases::{PhaseKind, plan_phases},
+    phases::{PhaseKind, plan_phases, plan_scoped_phases},
     schedule::{Item, Kind, select_batch},
     *,
 };
@@ -267,12 +267,33 @@ pub(crate) async fn prepare_in_context(
     if items.len() > 2000 {
         return Err(invalid("可练能力超过 2000 项，请拆分词表"));
     }
-    let selected = select_batch(
+    let picked = select_batch(
         &items,
         input.daily_question_count.unwrap_or(20) as usize,
         true,
         config.question_types == [SkillKind::Translation],
     );
+    let mut ordered = picked.clone();
+    let picked_set: HashSet<_> = ordered.iter().copied().collect();
+    ordered.extend((0..items.len()).filter(|i| !picked_set.contains(i)));
+    let candidates: Vec<_> = ordered
+        .iter()
+        .map(|&position| {
+            (
+                PhaseKind::from(items[position].kind.wire()),
+                items[position].word.clone(),
+                position,
+            )
+        })
+        .collect();
+    let selected = plan_scoped_phases(
+        &candidates,
+        &config.question_types,
+        input.daily_question_count.unwrap_or(20) as usize,
+    )
+    .into_iter()
+    .flat_map(|phase| phase.positions)
+    .collect::<Vec<_>>();
     let preview = summarize(&items, &selected, reasons);
     Ok((pool, count, ctx, preview))
 }

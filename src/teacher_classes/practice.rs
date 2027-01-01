@@ -1137,6 +1137,7 @@ async fn remember(tx: &mut Tx<'_>, auth: &AuthUser, answer: Uuid, g: &Goal) -> R
         translation_progress: None,
         spelling_hint_seen: false,
         custom_item_id: None,
+        phase_index: None,
         cycle_unit_id: None,
         practice_kind: "new".into(),
     };

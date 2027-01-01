@@ -54,6 +54,32 @@ pub(crate) fn plan_phases(
         .collect()
 }
 
+pub(crate) fn plan_scoped_phases(
+    candidates: &[(PhaseKind, String, usize)],
+    selected: &[SkillKind],
+    scope_limit: usize,
+) -> Vec<PhasePlan> {
+    let mut scope = std::collections::HashSet::new();
+    for (_, word, _) in candidates {
+        if scope.len() >= scope_limit {
+            break;
+        }
+        scope.insert(word.clone());
+    }
+    canonical_phase_order(selected)
+        .into_iter()
+        .filter_map(|kind| {
+            let positions = candidates
+                .iter()
+                .filter_map(|(candidate_kind, word, position)| {
+                    (*candidate_kind == kind && scope.contains(word)).then_some(*position)
+                })
+                .collect::<Vec<_>>();
+            (!positions.is_empty()).then_some(PhasePlan { kind, positions })
+        })
+        .collect()
+}
+
 impl From<SkillKind> for PhaseKind {
     fn from(value: SkillKind) -> Self {
         match value {
@@ -61,12 +87,32 @@ impl From<SkillKind> for PhaseKind {
             SkillKind::SingleChoice => Self::SingleChoice,
             SkillKind::Dictation => Self::Dictation,
             SkillKind::MultiSelect => Self::MultiSelect,
-            SkillKind::Translation | SkillKind::Spelling => Self::Translation,
+            SkillKind::Translation => Self::Translation,
+            SkillKind::Spelling => Self::SingleChoice,
         }
     }
 }
 
 impl PhaseKind {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "follow_along" => Some(Self::FollowAlong),
+            "single_choice" | "choice" => Some(Self::SingleChoice),
+            "dictation" => Some(Self::Dictation),
+            "multi_select" => Some(Self::MultiSelect),
+            "translation" => Some(Self::Translation),
+            "spelling" => Some(Self::SingleChoice),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn index(self) -> usize {
+        PHASE_ORDER
+            .iter()
+            .position(|candidate| *candidate == self)
+            .expect("phase kind must be in the phase order")
+    }
+
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::FollowAlong => "follow_along",
@@ -138,5 +184,30 @@ mod tests {
         assert_eq!(plans[0].positions, vec![2, 7]);
         assert_eq!(plans[1].kind, PhaseKind::Translation);
         assert_eq!(plans[1].positions, vec![9, 4]);
+    }
+
+    #[test]
+    fn scoped_phases_reuse_the_same_words_for_each_available_type() {
+        let candidates = [
+            (PhaseKind::SingleChoice, "apple".into(), 0),
+            (PhaseKind::Translation, "apple".into(), 1),
+            (PhaseKind::SingleChoice, "orange".into(), 2),
+            (PhaseKind::Translation, "orange".into(), 3),
+            (PhaseKind::Dictation, "pear".into(), 4),
+        ];
+        let plans = plan_scoped_phases(
+            &candidates,
+            &[
+                SkillKind::Translation,
+                SkillKind::Dictation,
+                SkillKind::SingleChoice,
+            ],
+            2,
+        );
+        assert_eq!(plans.len(), 2);
+        assert_eq!(plans[0].kind, PhaseKind::SingleChoice);
+        assert_eq!(plans[0].positions, vec![0, 2]);
+        assert_eq!(plans[1].kind, PhaseKind::Translation);
+        assert_eq!(plans[1].positions, vec![1, 3]);
     }
 }

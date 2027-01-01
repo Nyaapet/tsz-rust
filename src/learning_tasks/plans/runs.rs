@@ -5,12 +5,112 @@ use super::{
 use crate::{
     auth::extract::AuthUser,
     error::AppError,
+    learning_tasks::skills::phases::PhaseKind,
     learning_tasks::{dto::*, mastery, question::*, repository::*, service, translation},
     platform::hash_json as hash,
     question_bank::learning as choice_learning,
 };
 use sqlx::{PgPool, types::Json};
 use uuid::Uuid;
+
+struct SkillPhaseMaterialization {
+    ordered_units: Vec<Uuid>,
+}
+
+async fn materialize_skill_phases(
+    tx: &mut Tx<'_>,
+    run_id: Uuid,
+    selected: &[Uuid],
+) -> Result<SkillPhaseMaterialization, AppError> {
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT u.id,g.skill
+         FROM learning_cycle_units u
+         JOIN learning_skill_goals g ON g.unit_id=u.id
+         WHERE u.id=ANY($1)",
+    )
+    .bind(selected)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
+    let original: std::collections::HashMap<_, _> = selected
+        .iter()
+        .enumerate()
+        .map(|(position, id)| (*id, position))
+        .collect();
+    let mut grouped: std::collections::BTreeMap<usize, Vec<(usize, Uuid)>> =
+        std::collections::BTreeMap::new();
+    for (id, skill) in rows {
+        let Some(kind) = PhaseKind::parse(&skill) else {
+            continue;
+        };
+        if let Some(&position) = original.get(&id) {
+            grouped
+                .entry(kind.index())
+                .or_default()
+                .push((position, id));
+        }
+    }
+    let mut ordered_units = Vec::with_capacity(selected.len());
+    let mut phase_count = 0usize;
+    for (phase_index, units) in grouped {
+        let mut units = units;
+        units.sort_unstable_by_key(|(position, _)| *position);
+        let phase_id = Uuid::now_v7();
+        let state = if phase_count == 0 {
+            "active"
+        } else {
+            "pending"
+        };
+        let started = phase_count == 0;
+        let kind = match phase_index {
+            0 => "follow_along",
+            1 => "single_choice",
+            2 => "dictation",
+            3 => "multi_select",
+            4 => "translation",
+            _ => unreachable!("phase index comes from PHASE_ORDER"),
+        };
+        sqlx::query(
+            "INSERT INTO learning_run_phases(
+                id,run_id,phase_index,kind,state,question_count,started_at
+             ) VALUES($1,$2,$3,$4,$5,$6,CASE WHEN $7 THEN clock_timestamp() END)",
+        )
+        .bind(phase_id)
+        .bind(run_id)
+        .bind(phase_count as i16)
+        .bind(kind)
+        .bind(state)
+        .bind(units.len() as i32)
+        .bind(started)
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::internal)?;
+        ordered_units.extend(units.iter().map(|(_, id)| *id));
+        phase_count += 1;
+    }
+    if phase_count == 0 {
+        return Err(conflict("本次没有可用的题型阶段"));
+    }
+    Ok(SkillPhaseMaterialization { ordered_units })
+}
+
+async fn assign_skill_phases(tx: &mut Tx<'_>, run_id: Uuid) -> Result<(), AppError> {
+    sqlx::query(
+        "UPDATE learning_questions q
+         SET phase_id=p.id, phase_index=p.phase_index
+         FROM learning_skill_goals g, learning_run_phases p
+         WHERE q.run_id=$1 AND q.cycle_unit_id=g.unit_id
+           AND p.run_id=$1
+           AND p.kind=CASE g.skill
+             WHEN 'spelling' THEN 'single_choice'
+             ELSE g.skill END",
+    )
+    .bind(run_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
+    Ok(())
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum StartPage {
@@ -281,7 +381,7 @@ pub(super) async fn start_with_cache(
             return Err(conflict("来源不可用，已保留本轮进度，请检查来源"));
         }
         let daily = t.task_type == LearningTaskType::Daily;
-        let selected: Vec<Uuid> = if let Some(batch) = prefix.filter(|_| !incomplete) {
+        let mut selected: Vec<Uuid> = if let Some(batch) = prefix.filter(|_| !incomplete) {
             batch.to_vec()
         } else if skill {
             let allowed = rows
@@ -465,6 +565,11 @@ pub(super) async fn start_with_cache(
         let expires = daily.then(|| t.ends_at.map_or(window_end, |e| e.min(window_end)));
         let issued:RunRow=sqlx::query_as("INSERT INTO learning_runs(id,task_id,user_id,task_revision,task_type,business_day,window_start,window_end,expires_at,settings_snapshot,seed,target_count,state,generation_version,grading_version,cycle_id,question_type,practice_mode) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'active',$13,$14,$15,$16,$17) RETURNING *")
   .bind(run_id).bind(id).bind(auth.subject).bind(t.revision).bind(t.task_type).bind(daily.then_some(day)).bind(daily.then_some(window_start)).bind(daily.then_some(window_end)).bind(expires).bind(&c.settings_snapshot).bind(Uuid::now_v7()).bind(selected.len() as i32).bind(&c.generation_version).bind(if c.generation_version == WORDLIST_GENERATION_VERSION && choice_task {WORDLIST_GRADING_VERSION} else {&c.grading_version}).bind(c.id).bind(t.question_type.as_deref().unwrap_or("spelling_zh_to_en")).bind((skill || adaptive || m.generation_policy==mastery::MODE).then_some(&m.generation_policy)).fetch_one(&mut *tx).await.map_err(AppError::internal)?;
+        if skill {
+            selected = materialize_skill_phases(&mut tx, run_id, &selected)
+                .await?
+                .ordered_units;
+        }
         if direct {
             let sql = concat!(
                 include_str!("insert_questions.sql"),
@@ -488,6 +593,9 @@ pub(super) async fn start_with_cache(
                 .execute(&mut *tx)
                 .await
                 .map_err(AppError::internal)?;
+        }
+        if skill {
+            assign_skill_phases(&mut tx, run_id).await?;
         }
         if adaptive {
             sqlx::query("UPDATE learning_questions SET adaptive_round=1 WHERE run_id=$1")

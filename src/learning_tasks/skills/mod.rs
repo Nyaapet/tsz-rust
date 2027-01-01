@@ -6,7 +6,7 @@ mod eligibility;
 mod frequency;
 mod inventory;
 mod mastery;
-mod phases;
+pub(crate) mod phases;
 mod recognition;
 pub(crate) mod remedies;
 mod schedule;

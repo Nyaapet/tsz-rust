@@ -70,7 +70,7 @@ async fn skill_preview_matches_started_batch(pool: PgPool) {
     body["practice_mode"] = json!("skill_v1");
     body["skill_config"] = json!({"entry":"plan","question_types":["spelling"]});
     let preview = api(&s, &a, "POST", &format!("{PLANS}/preview"), body.clone()).await;
-    assert_eq!(preview["skill_preview"]["main_count"], 2, "{preview}");
+    assert_eq!(preview["skill_preview"]["main_count"], 4, "{preview}");
     assert_eq!(preview["skill_preview"]["goal_count"], 4);
     body["name"] = json!("考点测试");
     body["idempotency_key"] = json!(Uuid::now_v7());
@@ -97,7 +97,18 @@ async fn skill_preview_matches_started_batch(pool: PgPool) {
         start_body(None),
     )
     .await;
-    assert_eq!(run["target_count"], 2);
+    assert_eq!(run["target_count"], 4);
+    let phases: Vec<(i16, String, String, i32)> = sqlx::query_as(
+        "SELECT phase_index,kind,state,question_count FROM learning_run_phases WHERE run_id=$1 ORDER BY phase_index",
+    )
+    .bind(Uuid::parse_str(run["id"].as_str().unwrap()).unwrap())
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        phases,
+        vec![(0, "single_choice".into(), "active".into(), 4)]
+    );
     let path = format!("/api/v1/me/learning-runs/{}", run["id"].as_str().unwrap());
     assert_eq!(send(&s, &a, "GET", &path, Value::Null, false).await.0, 409);
     let page = api(&s, &a, "GET", &format!("{path}/questions"), Value::Null).await;
@@ -109,11 +120,11 @@ async fn skill_preview_matches_started_batch(pool: PgPool) {
     }
     let done = api(&s, &a, "GET", &path, Value::Null).await;
     assert_eq!(done["state"], "completed");
-    assert_eq!(done["skill_progress"]["main_total"], 2);
-    assert_eq!(done["skill_progress"]["first_correct"], 1);
+    assert_eq!(done["skill_progress"]["main_total"], 4);
+    assert_eq!(done["skill_progress"]["first_correct"], 3);
     // Both clues point to apple. Its spelling was already shown after the error.
     assert_eq!(done["skill_progress"]["independent_correct"], 0);
-    assert_eq!(done["skill_progress"]["remedy_count"], 1);
+    assert_eq!(done["skill_progress"]["remedy_count"], 2);
 }
 
 #[sqlx::test]
