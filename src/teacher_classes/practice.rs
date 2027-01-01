@@ -436,7 +436,9 @@ async fn usable_candidate(
 ) -> Result<bool> {
     if g.entry_id.is_some_and(|id| {
         !publications.get(&id).is_some_and(|p| {
-            p.teaching_eligible && Some(p.archive_generation) == g.archive_generation && p.is_next
+            p.teaching_eligible
+                && Some(p.archive_generation) == g.archive_generation
+                && (g.exercise.answer.translation.is_none() || p.is_next)
         })
     }) {
         return Ok(false);

@@ -84,10 +84,12 @@ ALTER TABLE class_tasks ADD CONSTRAINT class_tasks_question_type_check CHECK (
 CREATE OR REPLACE VIEW class_available_goals AS
 SELECT w.id AS work_id,g.id AS goal_id,g.position
 FROM class_works w JOIN class_goals g ON g.task_id=w.task_id AND g.profile=w.profile
+JOIN class_tasks t ON t.id=w.task_id
 WHERE w.closed_progress IS NULL
   AND EXISTS (SELECT FROM class_work_sources s
               WHERE s.work_id=w.id AND s.wordlist_id=ANY(g.sources) AND s.allowed)
   AND (g.entry_id IS NULL OR EXISTS(
       SELECT FROM learning_source.current_publications p
       WHERE p.entry_id=g.entry_id AND p.teaching_eligible
-        AND p.wordlist_archive_generation=g.archive_generation));
+        AND p.wordlist_archive_generation=g.archive_generation))
+  AND (t.assignment_version=1 OR check_in_available(g.exercise->'answer',true));
