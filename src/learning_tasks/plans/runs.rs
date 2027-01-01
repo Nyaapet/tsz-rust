@@ -71,9 +71,11 @@ async fn materialize_skill_phases(
     let mut ordered_units = Vec::with_capacity(selected.len());
     let mut active_started = false;
     let mut has_questions = false;
-    for kind in canonical_phase_order(&effective_configured) {
-        let phase_index = kind.index();
-        let mut units = grouped.remove(&phase_index).unwrap_or_default();
+    for (phase_index, kind) in canonical_phase_order(&effective_configured)
+        .into_iter()
+        .enumerate()
+    {
+        let mut units = grouped.remove(&kind.index()).unwrap_or_default();
         units.sort_unstable_by_key(|(position, _)| *position);
         let phase_id = Uuid::now_v7();
         let available = !units.is_empty();

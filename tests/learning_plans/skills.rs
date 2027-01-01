@@ -122,7 +122,13 @@ async fn skill_preview_matches_started_batch(pool: PgPool) {
     }
     assert_eq!(last_receipt["phase_completed"], true);
     assert_eq!(last_receipt["run"]["phase_state"], "awaiting_summary");
-    let phase_id = last_receipt["run"]["phases"][0]["id"].as_str().unwrap();
+    let phase_id = last_receipt["run"]["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|phase| phase["state"] == "awaiting_summary")
+        .and_then(|phase| phase["id"].as_str())
+        .unwrap();
     let summary_page = api(&s, &a, "GET", &format!("{path}/questions"), Value::Null).await;
     assert!(summary_page["items"].as_array().unwrap().is_empty());
     let completed = api(
