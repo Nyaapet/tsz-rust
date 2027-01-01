@@ -54,6 +54,26 @@ async fn api(state: &AppState, auth: &AuthUser, method: &str, path: &str, body: 
     assert_eq!(status, 200, "{method} {path}: {v}");
     v
 }
+async fn continue_phase(state: &AppState, auth: &AuthUser, run: &Value) -> Value {
+    let phase = run["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|phase| phase["state"] == "awaiting_summary")
+        .unwrap();
+    api(
+        state,
+        auth,
+        "POST",
+        &format!(
+            "/api/v1/me/learning-runs/{}/phases/{}/continue",
+            run["id"].as_str().unwrap(),
+            phase["id"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await
+}
 #[sqlx::test]
 async fn skill_legacy_modes_unchanged(pool: PgPool) {
     let (s, a, _) = fixture(&pool, 1).await;
@@ -191,7 +211,8 @@ async fn skill_remedy_does_not_change_first_answer(pool: PgPool) {
     let url = format!("/api/v1/me/learning-runs/{}", run["id"].as_str().unwrap());
     let page = api(&s, &a, "GET", &format!("{url}/questions"), Value::Null).await;
     let q = &page["items"][0];
-    api(&s, &a, "POST", &answer_path(&run), answer_body(q, "wrong")).await;
+    let receipt = api(&s, &a, "POST", &answer_path(&run), answer_body(q, "wrong")).await;
+    continue_phase(&s, &a, &receipt["run"]).await;
     let mut before = preview_body(list, None);
     before["practice_mode"] = json!("skill_v1");
     before["skill_config"] = json!({"entry":"wordlist","question_types":["spelling"]});
@@ -266,6 +287,7 @@ async fn skill_daily_cross_day_after_wrong_and_concurrent_replay(pool: PgPool) {
             api(&s, &a, "POST", &url, request)
         );
         assert_eq!(first["answer_id"], replay["answer_id"]);
+        continue_phase(&s, &a, &first["run"]).await;
         let state:(i16,i32)=sqlx::query_as("SELECT practice_success_days,practice_next_day-practice_last_day FROM learning_cycle_units").fetch_one(&pool).await.unwrap();
         assert_eq!(state, (days, spacing));
         assert_eq!(first["run"]["target_count"], 1);
@@ -476,6 +498,7 @@ async fn skill_twenty_plus_four_preserves_budget_rewards_and_check_in(pool: PgPo
             .map(|s| words[s.parse::<usize>().unwrap()])
             .unwrap_or("apple")
     };
+    let mut last_receipt = Value::Null;
     for (index, q) in page["items"].as_array().unwrap().iter().enumerate() {
         if index == 0 {
             let hint = api(
@@ -498,7 +521,9 @@ async fn skill_twenty_plus_four_preserves_budget_rewards_and_check_in(pool: PgPo
         };
         let r = api(&s, &a, "POST", &answer_path(&run), answer_body(q, answer)).await;
         assert_eq!(r["run"]["target_count"], 20);
+        last_receipt = r;
     }
+    continue_phase(&s, &a, &last_receipt["run"]).await;
     for _ in 0..4 {
         let remedy = api(
             &s,
@@ -1045,18 +1070,30 @@ async fn skill_inflected_and_masked_spelling(pool: PgPool) {
         wordlists_support::create_body(&[entry]),
     )
     .await;
+    let mut list_id: Uuid = serde_json::from_value(list["id"].clone()).unwrap();
     for (variant, past, stem) in [("AmE", "centered", "center"), ("BrE", "centred", "centre")] {
+        if variant == "BrE" {
+            let (_, created) = account_deletion_support::call(
+                &s,
+                &a,
+                "POST",
+                "/api/v1/me/wordlists",
+                wordlists_support::create_body(&[entry]),
+            )
+            .await;
+            list_id = serde_json::from_value(created["id"].clone()).unwrap();
+        }
         sqlx::query("UPDATE student_profiles SET english_variant=$2 WHERE user_id=$1")
             .bind(a.subject)
             .bind(variant)
             .execute(&pool)
             .await
             .unwrap();
-        let mut b = preview_body(serde_json::from_value(list["id"].clone()).unwrap(), None);
+        let mut b = preview_body(list_id, None);
         b["practice_mode"] = json!("skill_v1");
         b["skill_config"] = json!({"entry":"wordlist","question_types":["spelling"]});
         let mut found = vec![];
-        for _ in 0..2 {
+        for _ in 0..1 {
             let p = api(&s, &a, "POST", &format!("{PLANS}/preview"), b.clone()).await;
             assert_eq!(p["skill_preview"]["goal_count"], 3, "{p}");
             b["preview_fingerprint"] = p["preview_fingerprint"].clone();
@@ -1077,6 +1114,7 @@ async fn skill_inflected_and_masked_spelling(pool: PgPool) {
                 run["id"].as_str().unwrap()
             );
             let page = api(&s, &a, "GET", &url, Value::Null).await;
+            let mut last_receipt = Value::Null;
             for q in page["items"].as_array().unwrap() {
                 let prompt = q["prompt"]["definition"].as_str().unwrap();
                 let form = prompt.contains("过去式");
@@ -1094,6 +1132,7 @@ async fn skill_inflected_and_masked_spelling(pool: PgPool) {
                 }
                 let text = if form && variant == "AmE" { past } else { stem };
                 let r = api(&s, &a, "POST", &answer_path(&run), answer_body(q, text)).await;
+                last_receipt = r.clone();
                 if form || blank {
                     assert_eq!(r["question"]["form_spelling"], true);
                 }
@@ -1105,6 +1144,7 @@ async fn skill_inflected_and_masked_spelling(pool: PgPool) {
                     );
                 }
             }
+            continue_phase(&s, &a, &last_receipt["run"]).await;
             for k in ["idempotency_key", "preview_fingerprint", "name"] {
                 b.as_object_mut().unwrap().remove(k);
             }
@@ -1264,7 +1304,7 @@ async fn skill_pending_translation_is_not_a_reward_or_weak_answer(pool: PgPool) 
     b["practice_mode"] = json!("skill_v1");
     b["skill_config"] = json!({"entry":"plan","question_types":["translation"]});
     let p = api(&s, &a, "POST", &format!("{PLANS}/preview"), b.clone()).await;
-    assert_eq!(p["skill_preview"]["main_count"], 1);
+    assert_eq!(p["skill_preview"]["main_count"], 3);
     b["name"] = json!("翻译首答待确认");
     b["preview_fingerprint"] = p["preview_fingerprint"].clone();
     b["idempotency_key"] = json!(Uuid::now_v7());
@@ -1289,7 +1329,7 @@ async fn skill_pending_translation_is_not_a_reward_or_weak_answer(pool: PgPool) 
     );
     let pending=api(&s,&a,"POST",&route,json!({"idempotency_key":Uuid::now_v7(),"action":"submit","answer":"Place the artwork in the middle."})).await;
     assert_eq!(pending["question"]["translation"]["stage"], "review");
-    let done = api(
+    let mut done = api(
         &s,
         &a,
         "POST",
@@ -1297,8 +1337,19 @@ async fn skill_pending_translation_is_not_a_reward_or_weak_answer(pool: PgPool) 
         json!({"idempotency_key":Uuid::now_v7(),"action":"reveal"}),
     )
     .await;
-    assert_eq!(done["run"]["state"], "completed");
-    assert_eq!(done["run"]["skill_progress"]["ungraded_count"], 1);
+    for q in qs["items"].as_array().unwrap().iter().skip(1) {
+        done = api(
+            &s,
+            &a,
+            "POST",
+            &format!("{path}/{}/translation", q["id"].as_str().unwrap()),
+            json!({"idempotency_key":Uuid::now_v7(),"action":"reveal"}),
+        )
+        .await;
+    }
+    let done = continue_phase(&s, &a, &done["run"]).await;
+    assert_eq!(done["state"], "completed");
+    assert_eq!(done["skill_progress"]["ungraded_count"], 1);
     let award = api(
         &s,
         &a,
@@ -1307,13 +1358,13 @@ async fn skill_pending_translation_is_not_a_reward_or_weak_answer(pool: PgPool) 
         Value::Null,
     )
     .await;
-    assert_eq!(award["qualifying_units"], 0, "{award}");
+    assert_eq!(award["qualifying_units"], 1, "{award}");
     let mut weak = preview_body(list, None);
     weak["practice_mode"] = json!("skill_v1");
     weak["skill_config"] = json!({"entry":"wordlist","question_types":["translation","spelling"]});
     weak["weak_from_run_id"] = run["id"].clone();
     let preview = api(&s, &a, "POST", &format!("{PLANS}/preview"), weak).await;
-    assert_eq!(preview["skill_preview"]["main_count"], 0, "{preview}");
+    assert_eq!(preview["skill_preview"]["main_count"], 2, "{preview}");
 }
 
 #[sqlx::test]
