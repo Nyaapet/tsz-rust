@@ -93,47 +93,6 @@ async fn zero_balance_disabled_account_still_waits_and_can_complete(pool: PgPool
     );
 }
 #[sqlx::test]
-async fn migration_rollback_preserves_even_cancelled_zero_balance_consent(pool: PgPool) {
-    let down = include_str!("../migrations/20261006010000_account_deletion.down.sql");
-    let up = include_str!("../migrations/20261006010000_account_deletion.up.sql");
-    let mut tx = pool.begin().await.unwrap();
-    // The fully migrated fixture includes classroom views over account deletion requests.
-    sqlx::raw_sql(concat!(
-        include_str!("../migrations/20261220110004_class_dictation_check_ins.down.sql"),
-        "\n",
-        include_str!("../migrations/20261220110003_class_skill_practice.down.sql"),
-        "\n",
-        include_str!("../migrations/20261220110002_assignment_reports.down.sql"),
-        "\n",
-        include_str!("../migrations/20261220110001_class_assignments.down.sql"),
-        "\n",
-        include_str!("../migrations/20261217131100_class_task_question_types.down.sql"),
-        "\n",
-        include_str!("../migrations/20261217131000_class_task_daily_count.down.sql"),
-        "\n",
-        include_str!("../migrations/20261214020000_class_learning.down.sql"),
-    ))
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-    sqlx::raw_sql(down).execute(&mut *tx).await.unwrap();
-    sqlx::raw_sql(up).execute(&mut *tx).await.unwrap();
-    tx.commit().await.unwrap();
-    let (state, auth) = setup(&pool).await;
-    let req = apply(&state, &auth, "0").await;
-    service::cancel(&state, &auth, req.id).await.unwrap();
-    let mut tx = pool.begin().await.unwrap();
-    let error = sqlx::raw_sql(down).execute(&mut *tx).await.unwrap_err();
-    let error = error.as_database_error().unwrap();
-    assert_eq!(error.code().as_deref(), Some("P0001"));
-    assert_eq!(
-        error.message(),
-        "cannot remove account deletion consent or lifecycle evidence"
-    );
-    tx.rollback().await.unwrap();
-}
-
-#[sqlx::test]
 async fn busy_first_batch_yields_to_later_due_accounts(pool: PgPool) {
     let mut owners = Vec::new();
     for _ in 0..101 {

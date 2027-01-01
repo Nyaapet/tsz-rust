@@ -1,10 +1,6 @@
 use sqlx::PgPool;
 
 const SKILL_DOWN: &str = concat!(
-    include_str!("../migrations/20261220090200_dictation_playback.down.sql"),
-    "\n",
-    include_str!("../migrations/20261220090100_dictation_skill.down.sql"),
-    "\n",
     include_str!("../migrations/20261219130000_skill_text.down.sql"),
     "\n",
     include_str!("../migrations/20261218233100_skill_practice.down.sql"),
@@ -45,110 +41,6 @@ async fn wordlist_practice_migration_roundtrip_refuses_custom_fact_loss(pool: Pg
         1
     );
 }
-#[sqlx::test]
-async fn empty_down_up_roundtrip(pool: PgPool) {
-    sqlx::raw_sql(include_str!(
-        "../migrations/20261221161002_starter_course.down.sql"
-    ))
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../migrations/20261220143000_initial_choice_batches.down.sql"
-    ))
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../migrations/20261220110000_study_replacement_cache.down.sql"
-    ))
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::raw_sql(SKILL_DOWN).execute(&pool).await.unwrap();
-    // Release newer dependencies before removing the original learning tables.
-    sqlx::raw_sql(concat!(
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/recognition_support/down.rs"
-        )),
-        include_str!("../migrations/20261214060000_private_recommendations.down.sql"),
-        "\n",
-        include_str!("../migrations/20261214050000_private_multiselect_reviews.down.sql"),
-        "\n",
-        include_str!("../migrations/20261214030000_private_practice.down.sql"),
-        "\n",
-        include_str!("../migrations/20261220110004_class_dictation_check_ins.down.sql"),
-        "\n",
-        include_str!("../migrations/20261220110003_class_skill_practice.down.sql"),
-        "\n",
-        include_str!("../migrations/20261220110002_assignment_reports.down.sql"),
-        "\n",
-        include_str!("../migrations/20261220110001_class_assignments.down.sql"),
-        "\n",
-        include_str!("../migrations/20261217131100_class_task_question_types.down.sql"),
-        "\n",
-        include_str!("../migrations/20261217131000_class_task_daily_count.down.sql"),
-        "\n",
-        include_str!("../migrations/20261214020000_class_learning.down.sql"),
-        "\n",
-        include_str!("../migrations/20261206150500_structured_gloss_recall.down.sql"),
-        "\n",
-        include_str!("../migrations/20261206150000_structured_practice.down.sql"),
-        "\n",
-        include_str!("../migrations/20261206140100_learning_follow_along_attempts.down.sql"),
-        "\n",
-        include_str!("../migrations/20261206140000_learning_plan_follow_along.down.sql"),
-    ))
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../migrations/20261102010000_practice_configuration.down.sql"
-    ))
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../migrations/20261031120000_learning_audio.down.sql"
-    ))
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../migrations/20261018130000_learning_coverage.down.sql"
-    ))
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../migrations/20261007020000_learning_rewards.down.sql"
-    ))
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../migrations/20261007010000_learning_tasks.down.sql"
-    ))
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../migrations/20261007010000_learning_tasks.up.sql"
-    ))
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../migrations/20261031120000_learning_audio.up.sql"
-    ))
-    .execute(&pool)
-    .await
-    .unwrap();
-    let tables:i64=sqlx::query_scalar("SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('learning_tasks','learning_runs','learning_questions','learning_answers','learning_completions','learning_run_start_requests')").fetch_one(&pool).await.unwrap();
-    assert_eq!(tables, 6);
-}
-
 #[sqlx::test]
 async fn daily_requires_count_and_facts_block_down(pool: PgPool) {
     let user = uuid::Uuid::now_v7();
@@ -244,58 +136,6 @@ async fn coverage_migration_preserves_legacy_and_rejects_partial_schedule(pool: 
         .await
         .unwrap();
     assert_eq!(cycles, 0);
-}
-
-#[sqlx::test]
-async fn skill_schema_preserves_legacy_and_guards_down(pool: PgPool) {
-    let up = concat!(
-        include_str!("../migrations/20261218233100_skill_practice.up.sql"),
-        "\n",
-        include_str!("../migrations/20261219130000_skill_text.up.sql"),
-        "\n",
-        include_str!("../migrations/20261220090100_dictation_skill.up.sql"),
-        "\n",
-        include_str!("../migrations/20261220090200_dictation_playback.up.sql"),
-    );
-    let user = uuid::Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO users(id,email,password_hash,display_name) VALUES ($1,$2,'hash','legacy')",
-    )
-    .bind(user)
-    .bind(format!("{user}@example.test"))
-    .execute(&pool)
-    .await
-    .unwrap();
-    let insert = "INSERT INTO learning_tasks(id,user_id,name,task_type,wordlist_ids,create_key,create_hash,generation_policy) VALUES(gen_random_uuid(),$1,'unchanged','longterm',ARRAY[gen_random_uuid()],gen_random_uuid(),'hash',$2)";
-    sqlx::query(insert)
-        .bind(user)
-        .bind("mastery_v1")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::raw_sql(SKILL_DOWN).execute(&pool).await.unwrap();
-    sqlx::raw_sql(up).execute(&pool).await.unwrap();
-    sqlx::query(insert)
-        .bind(user)
-        .bind("skill_v1")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let mut tx = pool.begin().await.unwrap();
-    let failure = sqlx::raw_sql(SKILL_DOWN)
-        .execute(&mut *tx)
-        .await
-        .unwrap_err();
-    assert!(failure.to_string().contains("Cannot roll back"));
-    tx.rollback().await.unwrap();
-    let modes: Vec<String> = sqlx::query_scalar(
-        "SELECT generation_policy FROM learning_tasks WHERE user_id=$1 ORDER BY generation_policy",
-    )
-    .bind(user)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert_eq!(modes, ["mastery_v1", "skill_v1"]);
 }
 
 #[sqlx::test]

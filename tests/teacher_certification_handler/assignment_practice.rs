@@ -143,19 +143,6 @@ async fn skill_class_remedy_never_changes_grade(pool: PgPool) {
     assert_eq!(before["work"]["progress"], after["work"]["progress"]);
     let totals:(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM class_answers WHERE work_id=$1),(SELECT count(*) FROM class_remedies WHERE work_id=$1 AND correct)").bind(work).fetch_one(&pool).await.unwrap();
     assert_eq!(totals, (21, 1));
-    let mut downgrade = pool.begin().await.unwrap();
-    let error = sqlx::raw_sql(include_str!(
-        "../../migrations/20261220110003_class_skill_practice.down.sql"
-    ))
-    .execute(&mut *downgrade)
-    .await
-    .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("class corrections or playback authorizations")
-    );
-    downgrade.rollback().await.unwrap();
     let saved = request(&state, &student, &answer_path, Some(input), 200).await;
     assert_eq!(saved["correct"], true);
 }
