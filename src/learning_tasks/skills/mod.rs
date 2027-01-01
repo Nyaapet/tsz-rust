@@ -99,6 +99,7 @@ pub(crate) fn validate(plan: &PreviewLearningPlan) -> Result<(), AppError> {
                 .iter()
                 .enumerate()
                 .any(|(i, k)| kinds[..i].contains(k))
+            || (kinds.contains(&SkillKind::Spelling) && kinds.contains(&SkillKind::SingleChoice))
             || (!config.text
                 && kinds
                     .iter()
