@@ -1,0 +1,142 @@
+use super::SkillKind;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum PhaseKind {
+    FollowAlong,
+    SingleChoice,
+    Dictation,
+    MultiSelect,
+    Translation,
+}
+
+pub(crate) const PHASE_ORDER: [PhaseKind; 5] = [
+    PhaseKind::FollowAlong,
+    PhaseKind::SingleChoice,
+    PhaseKind::Dictation,
+    PhaseKind::MultiSelect,
+    PhaseKind::Translation,
+];
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PhasePlan {
+    pub kind: PhaseKind,
+    pub positions: Vec<usize>,
+}
+
+pub(crate) fn canonical_phase_order(selected: &[SkillKind]) -> Vec<PhaseKind> {
+    PHASE_ORDER
+        .into_iter()
+        .filter(|kind| {
+            selected
+                .iter()
+                .any(|selected| *kind == PhaseKind::from(*selected))
+        })
+        .collect()
+}
+
+pub(crate) fn plan_phases(
+    candidates: &[(PhaseKind, usize)],
+    selected: &[SkillKind],
+    per_phase_limit: usize,
+) -> Vec<PhasePlan> {
+    canonical_phase_order(selected)
+        .into_iter()
+        .filter_map(|kind| {
+            let positions = candidates
+                .iter()
+                .filter_map(|(candidate_kind, position)| {
+                    (*candidate_kind == kind).then_some(*position)
+                })
+                .take(per_phase_limit)
+                .collect::<Vec<_>>();
+            (!positions.is_empty()).then_some(PhasePlan { kind, positions })
+        })
+        .collect()
+}
+
+impl From<SkillKind> for PhaseKind {
+    fn from(value: SkillKind) -> Self {
+        match value {
+            SkillKind::FollowAlong => Self::FollowAlong,
+            SkillKind::SingleChoice => Self::SingleChoice,
+            SkillKind::Dictation => Self::Dictation,
+            SkillKind::MultiSelect => Self::MultiSelect,
+            SkillKind::Translation | SkillKind::Spelling => Self::Translation,
+        }
+    }
+}
+
+impl PhaseKind {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::FollowAlong => "follow_along",
+            Self::SingleChoice => "single_choice",
+            Self::Dictation => "dictation",
+            Self::MultiSelect => "multi_select",
+            Self::Translation => "translation",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonical_phase_order_ignores_input_order_and_duplicates() {
+        let selected = [
+            SkillKind::Translation,
+            SkillKind::SingleChoice,
+            SkillKind::FollowAlong,
+            SkillKind::SingleChoice,
+        ];
+        assert_eq!(
+            canonical_phase_order(&selected),
+            vec![
+                PhaseKind::FollowAlong,
+                PhaseKind::SingleChoice,
+                PhaseKind::Translation
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_type_is_skipped_without_empty_summary() {
+        let candidates = [(PhaseKind::FollowAlong, 0), (PhaseKind::Translation, 1)];
+        let selected = [
+            SkillKind::FollowAlong,
+            SkillKind::Dictation,
+            SkillKind::Translation,
+        ];
+        let plans = plan_phases(&candidates, &selected, 20);
+        assert_eq!(
+            plans,
+            vec![
+                PhasePlan {
+                    kind: PhaseKind::FollowAlong,
+                    positions: vec![0]
+                },
+                PhasePlan {
+                    kind: PhaseKind::Translation,
+                    positions: vec![1]
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn each_phase_keeps_same_scope_and_stable_position_order() {
+        let candidates = [
+            (PhaseKind::Translation, 9),
+            (PhaseKind::SingleChoice, 2),
+            (PhaseKind::Translation, 4),
+            (PhaseKind::SingleChoice, 7),
+        ];
+        let selected = [SkillKind::SingleChoice, SkillKind::Translation];
+        let plans = plan_phases(&candidates, &selected, 10);
+        assert_eq!(plans[0].kind, PhaseKind::SingleChoice);
+        assert_eq!(plans[0].positions, vec![2, 7]);
+        assert_eq!(plans[1].kind, PhaseKind::Translation);
+        assert_eq!(plans[1].positions, vec![9, 4]);
+    }
+}

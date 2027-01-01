@@ -1,5 +1,6 @@
 use super::{
-    schedule::{Item, Kind, group_sizes, select_batch},
+    phases::{PhaseKind, plan_phases},
+    schedule::{Item, Kind, select_batch},
     *,
 };
 use crate::{
@@ -29,16 +30,19 @@ pub(super) fn summarize(
     selected: &[usize],
     exclusions: BTreeMap<String, i64>,
 ) -> SkillPreview {
-    let mut offset = 0;
-    let groups = group_sizes(selected, items)
+    let phase_candidates: Vec<_> = selected
+        .iter()
+        .map(|&position| (PhaseKind::from(items[position].kind.wire()), position))
+        .collect();
+    let selected_kinds: Vec<_> = selected
+        .iter()
+        .map(|&position| items[position].kind.wire())
+        .collect();
+    let groups = plan_phases(&phase_candidates, &selected_kinds, selected.len())
         .into_iter()
-        .map(|n| {
-            let kind = items[selected[offset]].kind.name().into();
-            offset += n;
-            SkillGroup {
-                kind,
-                size: n as i32,
-            }
+        .map(|phase| SkillGroup {
+            kind: phase.kind.name().into(),
+            size: phase.positions.len() as i32,
         })
         .collect();
     let due = selected.iter().filter(|&&i| items[i].due.is_some()).count() as i32;

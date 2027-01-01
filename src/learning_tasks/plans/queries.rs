@@ -673,6 +673,7 @@ async fn plan_view(
             .iter()
             .map(|k| {
                 match k {
+                    FollowAlong => "follow_along",
                     SingleChoice => choice::CHOICE_EN_TO_ZH,
                     Spelling => choice::FORM_SPELLING,
                     MultiSelect => choice::MULTI_SELECT,

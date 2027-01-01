@@ -6,6 +6,7 @@ mod eligibility;
 mod frequency;
 mod inventory;
 mod mastery;
+mod phases;
 mod recognition;
 pub(crate) mod remedies;
 mod schedule;
@@ -55,6 +56,7 @@ pub struct SkillConfig {
 #[derive(Clone, Copy, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SkillKind {
+    FollowAlong,
     SingleChoice,
     MultiSelect,
     Translation,
