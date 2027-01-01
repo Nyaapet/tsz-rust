@@ -56,12 +56,7 @@ CREATE OR REPLACE VIEW class_available_goals AS
    AND EXISTS (SELECT FROM class_work_sources s WHERE s.work_id=w.id AND s.wordlist_id=ANY(g.sources) AND s.allowed)
    AND (g.entry_id IS NULL OR EXISTS(SELECT FROM learning_source.current_publications p
         WHERE p.entry_id=g.entry_id AND p.teaching_eligible AND p.wordlist_archive_generation=g.archive_generation))
-   AND (t.assignment_version=1 OR (check_in_available(g.exercise->'answer',true)
-        AND (g.exercise#>'{answer,dictation}' IS NULL OR EXISTS (
-            SELECT FROM learning_dictation_materials m JOIN lexicon.audio_assets asset ON asset.id=m.asset_id
-            WHERE m.id=(g.exercise#>>'{answer,dictation,material_id}')::uuid
-              AND m.asset_id=(g.exercise#>>'{answer,dictation,asset_id}')::uuid AND m.enabled
-              AND asset.reclamation_started_at IS NULL))));
+   AND (t.assignment_version=1 OR check_in_available(g.exercise->'answer',true));
 
 -- Only irreversible generation changes or a permanently retired recording
 -- settle an unanswered goal. A disabled owner, unavailable service or a

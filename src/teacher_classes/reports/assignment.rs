@@ -22,7 +22,6 @@ const EVIDENCE:&str = "WITH targets AS (
     WHERE w.id=ANY($1)
 ), kinds AS (
     SELECT work_id,CASE
-        WHEN snapshot ? 'dictation' THEN 'dictation'
         WHEN snapshot ? 'translation' THEN 'translation'
         WHEN snapshot ? 'follow_along' THEN 'follow_along'
         WHEN snapshot ? 'multi_select' THEN 'multi_select'

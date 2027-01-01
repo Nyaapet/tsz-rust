@@ -675,7 +675,6 @@ async fn plan_view(
                 match k {
                     SingleChoice => choice::CHOICE_EN_TO_ZH,
                     Spelling => choice::FORM_SPELLING,
-                    Dictation => "dictation",
                     MultiSelect => choice::MULTI_SELECT,
                     Translation => translation::KIND,
                 }
@@ -713,7 +712,6 @@ pub struct PlanFilter {
     pub include_adaptive: bool,
     pub include_skills: bool,
     pub include_text: bool,
-    pub include_dictation: bool,
     pub include_mastery: bool,
     pub include_configured: bool,
     pub include_follow_along: bool,
@@ -737,7 +735,7 @@ pub(super) async fn page_rows(
             AND question_type <> ALL($3::text[]) AND ($4 OR generation_policy<>'mastery_v1')
             AND ($5 OR choice_policy IS DISTINCT FROM 'mixed_tiered_v1')
             AND ($6 OR follow_along_mode IS NULL) AND ($7 OR translation_mode IS NULL)
-            AND ($8 OR direct_practice_key IS NULL) AND ($11 OR generation_policy<>'adaptive_v1') AND ($12 OR generation_policy<>'skill_v1') AND ($13 OR skill_text_config IS NULL) AND ($14 OR NOT COALESCE(skill_text_config->'question_types' ? 'dictation',false))
+            AND ($8 OR direct_practice_key IS NULL) AND ($11 OR generation_policy<>'adaptive_v1') AND ($12 OR generation_policy<>'skill_v1') AND ($13 OR skill_text_config IS NULL)
          ORDER BY created_at DESC,id DESC LIMIT $9 OFFSET $10",
     )
     .bind(auth.subject)
@@ -751,7 +749,7 @@ pub(super) async fn page_rows(
     .bind(i64::from(s))
     .bind(i64::from(p - 1) * i64::from(s))
     .bind(filter.include_adaptive)
-    .bind(filter.include_skills).bind(filter.include_text).bind(filter.include_dictation)
+    .bind(filter.include_skills).bind(filter.include_text)
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::internal)
@@ -893,7 +891,7 @@ pub async fn list(
          WHERE user_id=$1 AND state=$2 AND private_practice.readable(user_id,wordlist_ids)
             AND NOT EXISTS(SELECT FROM starter_plans sp WHERE sp.task_id=learning_tasks.id)
             AND direct_practice_key IS NULL
-            AND ($8 OR generation_policy<>'skill_v1') AND ($9 OR skill_text_config IS NULL) AND ($10 OR NOT COALESCE(skill_text_config->'question_types' ? 'dictation',false)) AND question_type <> ALL($3::text[]) AND ($4 OR generation_policy<>'mastery_v1')
+            AND ($8 OR generation_policy<>'skill_v1') AND ($9 OR skill_text_config IS NULL) AND question_type <> ALL($3::text[]) AND ($4 OR generation_policy<>'mastery_v1')
             AND ($5 OR choice_policy IS DISTINCT FROM 'mixed_tiered_v1')
             AND ($6 OR follow_along_mode IS NULL) AND ($7 OR translation_mode IS NULL)",
     )
@@ -904,7 +902,7 @@ pub async fn list(
     .bind(filter.include_configured)
     .bind(filter.include_follow_along)
     .bind(filter.include_translation)
-    .bind(filter.include_skills).bind(filter.include_text).bind(filter.include_dictation)
+    .bind(filter.include_skills).bind(filter.include_text)
     .fetch_one(&mut *tx)
     .await
     .map_err(AppError::internal)?;

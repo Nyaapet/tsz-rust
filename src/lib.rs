@@ -12,7 +12,6 @@ pub mod constant;
 pub mod dashboard;
 pub mod deployment_migrations;
 mod deployment_workers;
-pub mod dictation_batches;
 pub mod dictionary;
 pub mod error;
 mod follow_along;
@@ -386,8 +385,6 @@ pub async fn run(config: Config, pool: PgPool, redis: deadpool_redis::Pool) -> a
         avatar_public_base_url: config.avatar_public_base_url,
         speech_provider: services.speech,
         follow_along_speech: services.follow_along,
-        dictation_auto_review_batch: config.dictation_auto_review_batch,
-        dictation_bulk_approval: config.dictation_bulk_approval,
         smart_lexicon_v3_flags: config.smart_lexicon_v3_flags,
         notification_hub: Default::default(),
         lexicon_probe: Default::default(),

@@ -138,6 +138,23 @@ mod tests {
     use super::*;
     use uuid::Uuid;
 
+    // These guards exercise rollback boundaries from before the irreversible
+    // dictation retirement migration. Keeping their fixture at that release
+    // makes the test assert the intended older refusal rather than the newer
+    // data-deletion boundary.
+    static PRE_RETIRE_MIGRATOR: std::sync::LazyLock<sqlx::migrate::Migrator> =
+        std::sync::LazyLock::new(|| {
+            let mut migrator = sqlx::migrate!("./migrations");
+            migrator.migrations = migrator
+                .migrations
+                .into_owned()
+                .into_iter()
+                .filter(|migration| migration.version <= 20261230220000)
+                .collect::<Vec<_>>()
+                .into();
+            migrator
+        });
+
     #[test]
     fn deployment_info_matches_embedded_migrations_without_database() {
         let value = info();
@@ -153,7 +170,7 @@ mod tests {
         assert!(rows.iter().any(|row| row["direction"] == "down"));
     }
 
-    #[sqlx::test]
+    #[sqlx::test(migrator = "PRE_RETIRE_MIGRATOR")]
     async fn default_template_undo_refusal_preserves_catalog_schema_and_entire_ledger(
         pool: PgPool,
     ) {
@@ -228,7 +245,7 @@ mod tests {
         serde_json::json!({"schema": schema, "data": data})
     }
 
-    #[sqlx::test]
+    #[sqlx::test(migrator = "PRE_RETIRE_MIGRATOR")]
     async fn form_sharing_undo_refusal_preserves_all_schema_data_and_ledger(pool: PgPool) {
         for scenario in ["seed", "custom", "empty_template"] {
             if scenario == "custom" {

@@ -36,8 +36,7 @@ pub struct WordlistProgressUnit {
     pub results: Vec<WordlistPracticeResult>,
 }
 
-// Personal skill results include listening even though configured class tasks
-// still only support the five existing practice question types.
+// Personal skill results include the supported personal practice question types.
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WordlistProgressKind {
@@ -46,7 +45,6 @@ pub enum WordlistProgressKind {
     MultiSelect,
     FollowAlong,
     Translation,
-    Dictation,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -176,16 +174,7 @@ pub(crate) async fn wordlist_progress(
     } else {
         vec![]
     };
-    let rows = answer_counts(
-        &mut tx,
-        auth.subject,
-        id,
-        generation,
-        text,
-        text && super::skills::dictation_capable(&client),
-        &visible,
-    )
-    .await?;
+    let rows = answer_counts(&mut tx, auth.subject, id, generation, text, &visible).await?;
     let mut results = HashMap::<_, Vec<_>>::new();
     let mut items = BTreeMap::new();
     for row in rows {
@@ -202,7 +191,6 @@ pub(crate) async fn wordlist_progress(
                 translation::GRADING => WordlistProgressKind::Translation,
                 mastery::SET_GRADING => WordlistProgressKind::MultiSelect,
                 crate::question_bank::learning::GRADING => WordlistProgressKind::SingleChoice,
-                "dictation" => WordlistProgressKind::Dictation,
                 _ => WordlistProgressKind::Spelling,
             },
             answered: row.answered,
@@ -275,7 +263,6 @@ async fn answer_counts(
     id: Uuid,
     generation: Option<i64>,
     text: bool,
-    dictation: bool,
     visible: &[&str],
 ) -> Result<Vec<ResultRow>, AppError> {
     // Group before transferring history. A retry has its own question, an idempotent
@@ -283,7 +270,7 @@ async fn answer_counts(
     // sense. Mark secondary rows so totals can still count each question once.
     sqlx::query_as::<_, ResultRow>(
         r#"WITH attempts AS (
-            SELECT q.source_membership_id AS membership, coalesce(split_part(k.goal,':list:',1),s.reward_key,q.unit_key) AS unit_key, CASE WHEN g.skill='dictation' THEN 'dictation' ELSE a.grading_version END AS grading_version,
+            SELECT q.source_membership_id AS membership, coalesce(split_part(k.goal,':list:',1),s.reward_key,q.unit_key) AS unit_key, a.grading_version,
                    row_number() OVER(PARTITION BY a.id ORDER BY k.ordinal)>1 AS shared,
                    CASE WHEN s.question_id IS NOT NULL THEN
                       CASE WHEN coalesce(rec.days,u.practice_success_days)=2 THEN 'mastered'
@@ -305,7 +292,6 @@ async fn answer_counts(
             LEFT JOIN unnest($9::text[]) visible(goal) ON visible.goal=split_part(k.goal,':list:',1)
             LEFT JOIN learning_skill_recognition rec ON rec.cycle_id=u.cycle_id AND rec.goal_key=k.goal
             WHERE t.user_id=$1 AND q.source_wordlist_id=$2
-              AND ($10 OR g.skill IS DISTINCT FROM 'dictation')
               AND (k.goal IS NULL OR visible.goal IS NOT NULL)
               AND q.source_public_generation IS NOT DISTINCT FROM $3
               AND (q.custom_item_id IS NULL OR EXISTS (
@@ -350,7 +336,6 @@ async fn answer_counts(
     .bind(crate::question_bank::learning::GRADING)
     .bind(text)
     .bind(visible)
-    .bind(dictation)
     .fetch_all(&mut **tx)
     .await
     .map_err(AppError::internal)

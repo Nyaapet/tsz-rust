@@ -684,7 +684,6 @@ pub enum ClassQuestionType {
     Spelling,
     FollowAlong,
     Translation,
-    Dictation,
 }
 
 impl ClassQuestionType {
@@ -695,7 +694,6 @@ impl ClassQuestionType {
             Self::Spelling => PracticeQuestionType::Spelling,
             Self::FollowAlong => PracticeQuestionType::FollowAlong,
             Self::Translation => PracticeQuestionType::Translation,
-            Self::Dictation => return None,
         })
     }
 }

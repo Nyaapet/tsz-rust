@@ -1,6 +1,11 @@
 -- Never reinterpret a published or saved level during rollback.
 DO $$
+DECLARE has_legacy_dictation boolean := false;
 BEGIN
+  IF to_regclass('public.dictation_batch_items') IS NOT NULL THEN
+    EXECUTE 'SELECT EXISTS (SELECT FROM dictation_batch_items WHERE jsonb_path_exists(candidate, ''$.**.min_level ? (@ == "Pre-A1")''))'
+      INTO has_legacy_dictation;
+  END IF;
   IF EXISTS (SELECT FROM lexicon_next.draft_revisions WHERE jsonb_path_exists(document, '$.**.level ? (@ == "Pre-A1")'))
     OR EXISTS (SELECT FROM lexicon_next.publications WHERE jsonb_path_exists(snapshot, '$.**.level ? (@ == "Pre-A1")'))
     OR EXISTS (SELECT FROM lexicon_next.sentences WHERE jsonb_path_exists(document, '$.**.level ? (@ == "Pre-A1")'))
@@ -8,7 +13,7 @@ BEGIN
     OR EXISTS (SELECT FROM lexicon.shared_sentences WHERE jsonb_path_exists(content, '$.**.level ? (@ == "Pre-A1")'))
     OR EXISTS (SELECT FROM lexicon.shared_sentence_publications WHERE jsonb_path_exists(snapshot, '$.**.level ? (@ == "Pre-A1")'))
     OR EXISTS (SELECT FROM lexicon.entry_publications WHERE jsonb_path_exists(snapshot, '$.**.level ? (@ == "Pre-A1")'))
-    OR EXISTS (SELECT FROM dictation_batch_items WHERE jsonb_path_exists(candidate, '$.**.min_level ? (@ == "Pre-A1")'))
+    OR has_legacy_dictation
     OR EXISTS (SELECT FROM question_bank WHERE question_level = 'Pre-A1')
     OR EXISTS (SELECT FROM learning_memories WHERE checked_cefr_level = 'Pre-A1')
     OR EXISTS (SELECT FROM class_works WHERE profile LIKE 'Pre-A1/%')

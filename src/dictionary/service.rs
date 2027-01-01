@@ -398,32 +398,6 @@ fn strip_lookup_punctuation(input: &str) -> &str {
     trim_end(result.trim())
 }
 
-pub(super) async fn can_resolve(
-    tx: &mut Transaction<'_, Postgres>,
-    publication_id: Uuid,
-    expected_entry: Option<Uuid>,
-    term: Option<&str>,
-) -> Result<bool, AppError> {
-    let candidates = if let Some(term) = term {
-        let normalized = normalize_headword(term).map_err(AppError::internal)?;
-        let mut exact = lookup_ids(tx, &normalized.key, 0, 0, 0).await?;
-        let stripped = strip_lookup_punctuation(&normalized.display);
-        if exact.is_empty() && !stripped.is_empty() && stripped != normalized.display {
-            let key = normalize_headword(stripped)
-                .map_err(AppError::internal)?
-                .key;
-            exact = lookup_ids(tx, &key, 0, 0, 0).await?;
-        }
-        exact
-    } else {
-        expected_entry.into_iter().collect()
-    };
-    // Recheck the exact publication after matching, not just the stable entry ID.
-    sqlx::query_scalar("SELECT EXISTS(SELECT FROM lexicon_next.dictionary_publications WHERE publication_id=$1 AND entry_id=ANY($2))")
-        .bind(publication_id).bind(&candidates)
-        .fetch_one(&mut **tx).await.map_err(AppError::internal)
-}
-
 async fn lookup_candidates(
     tx: &mut Transaction<'_, Postgres>,
     ids: &[Uuid],

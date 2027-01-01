@@ -14,7 +14,7 @@ use crate::{
     learning_tasks::{
         dto::{LearningMeaningChoice, LearningMeaningOption, LearningMultiSelect},
         question, repository,
-        skills::{custom, dictation},
+        skills::custom,
     },
     platform::hash_json,
     state::AppState,
@@ -410,32 +410,7 @@ async fn select_candidate(
             Vec::new()
         }
         .into_iter();
-        let clips: Vec<_> = selected
-            .iter()
-            .filter(|g| g.exercise.answer.dictation.is_some())
-            .filter_map(|g| g.exercise.publication_id)
-            .collect();
-        let playable = if !clips.is_empty() {
-            let variant = super::sources::settings(&selected[0].profile)?.english_variant;
-            dictation::playable_batch(tx, &clips, if variant == "BrE" { "uk" } else { "us" })
-                .await?
-        } else {
-            Default::default()
-        };
         for mut goal in selected {
-            if let Some(clip) = &goal.exercise.answer.dictation
-                && (!dictation::valid(&goal.exercise.prompt, &goal.exercise.answer)
-                    || !goal
-                        .exercise
-                        .publication_id
-                        .is_some_and(|p| playable.contains(&(p, clip.clone()))))
-            {
-                if previous.is_some() {
-                    return Ok((None, true));
-                }
-                position = goal.position;
-                continue;
-            }
             let choice_valid =
                 if task.question_types.is_some() && goal.exercise.answer.choice.is_some() {
                     Some(validated.next().expect("validated one result per choice"))
@@ -461,11 +436,7 @@ async fn usable_candidate(
 ) -> Result<bool> {
     if g.entry_id.is_some_and(|id| {
         !publications.get(&id).is_some_and(|p| {
-            p.teaching_eligible
-                && Some(p.archive_generation) == g.archive_generation
-                && ((g.exercise.answer.translation.is_none()
-                    && g.exercise.answer.dictation.is_none())
-                    || p.is_next)
+            p.teaching_eligible && Some(p.archive_generation) == g.archive_generation && p.is_next
         })
     }) {
         return Ok(false);
@@ -680,7 +651,7 @@ pub(super) async fn exercise_view(
         can_skip,
         id,
         question_type: kind,
-        definition: if kind.is_none() || matches!(kind, Some(Kind::Spelling | Kind::Dictation)) {
+        definition: if kind.is_none() || matches!(kind, Some(Kind::Spelling)) {
             exercise.prompt.definition.clone()
         } else {
             String::new()
@@ -1011,33 +982,6 @@ pub(super) async fn grade(
             (
                 "choice",
                 crate::question_bank::learning::grade(snapshot, option_id)?.1,
-                true,
-            )
-        }
-        Kind::Dictation
-            if input.selected_option_ids.is_none() && input.follow_along_attempt_id.is_none() =>
-        {
-            let permitted: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM class_dictation_playbacks
-                WHERE question_id=$1 AND work_id=$2 AND goal_id=$3 AND (remedy_id IS NOT NULL)=$4)",
-            )
-            .bind(input.question_id)
-            .bind(work.id)
-            .bind(g.id)
-            .bind(remedy)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(AppError::internal)?;
-            if !permitted {
-                return Err(AppError::conflict(
-                    crate::error::ErrorCode::RevisionConflict,
-                    None,
-                    "请先播放本题听写录音",
-                ));
-            }
-            (
-                "dictation",
-                question::grade_spelling(snapshot, &input.answer)?.1,
                 true,
             )
         }

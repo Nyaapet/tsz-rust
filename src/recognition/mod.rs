@@ -1,27 +1,12 @@
 //! Version-pinned recognition practice. Separate authorization and progress from tasks.
-pub(crate) mod admin;
-mod curriculum;
 pub(crate) mod dto;
-mod grammar;
-mod groups;
-mod material;
-mod pool;
-mod relations;
-mod suggestions;
 use crate::{
-    admin::{AdminAuth, permissions},
-    api::{ApiJson, ApiPath, ApiQuery},
+    api::ApiJson,
     error::{AppError, ErrorCode},
     state::AppState,
 };
-use axum::{
-    Json, Router,
-    extract::State,
-    http::{HeaderMap, header},
-    routing::{get, post},
-};
+use axum::{Json, Router, extract::State, http::header, routing::post};
 use dto::*;
-use serde_json::{Value, json};
 use sqlx::types::Json as DbJson;
 use uuid::Uuid;
 type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
@@ -41,19 +26,6 @@ fn no_store(router: Router<AppState>) -> Router<AppState> {
             res
         },
     ))
-}
-pub(crate) fn admin_routes() -> Router<AppState> {
-    no_store(
-        Router::new()
-            .route("/overview", get(admin::overview))
-            .route("/index", post(admin::index))
-            .route("/items", get(admin::items))
-            .route("/options", get(admin::options))
-            .route("/batches", post(admin::create))
-            .route("/batches/{id}/step", post(admin::step))
-            .route("/batches/{id}/control", post(admin::control))
-            .route("/review", post(admin::review)),
-    )
 }
 
 pub(crate) mod student;

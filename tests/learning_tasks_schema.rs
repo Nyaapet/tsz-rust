@@ -10,6 +10,19 @@ const SKILL_DOWN: &str = concat!(
     include_str!("../migrations/20261218233100_skill_practice.down.sql"),
 );
 
+static PRE_RETIRE_MIGRATOR: std::sync::LazyLock<sqlx::migrate::Migrator> =
+    std::sync::LazyLock::new(|| {
+        let mut migrator = sqlx::migrate!("./migrations");
+        migrator.migrations = migrator
+            .migrations
+            .into_owned()
+            .into_iter()
+            .filter(|migration| migration.version <= 20261230220000)
+            .collect::<Vec<_>>()
+            .into();
+        migrator
+    });
+
 #[sqlx::test]
 async fn wordlist_practice_migration_roundtrip_refuses_custom_fact_loss(pool: PgPool) {
     let down = include_str!("../migrations/20261030070000_wordlist_practice.down.sql");
@@ -336,13 +349,12 @@ async fn pre_a1_snapshot_round_trip_preserves_history_and_guards_new_data(pool: 
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "PRE_RETIRE_MIGRATOR")]
 async fn pre_a1_deployment_undo_restores_ledger_and_is_atomic_on_refusal(pool: PgPool) {
     use tsz_rust::deployment_migrations::undo;
     const BASE: i64 = 20261221160000;
-    let migrations = sqlx::migrate!("./migrations");
-    let new = migrations.iter().map(|m| m.version).max().unwrap();
-    let expected = migrations
+    let new = PRE_RETIRE_MIGRATOR.iter().map(|m| m.version).max().unwrap();
+    let expected = PRE_RETIRE_MIGRATOR
         .iter()
         .filter(|m| m.version > BASE && m.migration_type.is_up_migration())
         .count() as i64;
@@ -355,7 +367,7 @@ async fn pre_a1_deployment_undo_restores_ledger_and_is_atomic_on_refusal(pool: P
     .await
     .unwrap();
     assert!(!original.contains("settings_snapshot"));
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    PRE_RETIRE_MIGRATOR.run(&pool).await.unwrap();
     let user = uuid::Uuid::now_v7();
     sqlx::query("INSERT INTO users(id,email,password_hash,display_name) VALUES($1,'test@example.test','hash','schema')").bind(user).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO pre_a1_pilot_students(user_id) VALUES($1)")

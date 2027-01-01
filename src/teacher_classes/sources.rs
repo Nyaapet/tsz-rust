@@ -39,9 +39,6 @@ pub(super) struct Exercise {
 }
 impl Exercise {
     pub(super) fn class_question_type(&self) -> ClassQuestionType {
-        if self.answer.dictation.is_some() {
-            return ClassQuestionType::Dictation;
-        }
         if !self.answer.custom_options.is_empty() {
             return ClassQuestionType::SingleChoice;
         }

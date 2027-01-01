@@ -134,13 +134,12 @@ pub(crate) async fn prepare_in_context(
         ),
         (Kind::Multi, choice::MULTI_SELECT, None),
         (Kind::Spelling, choice::FORM_SPELLING, None),
-        (Kind::Dictation, choice::FORM_SPELLING, None),
         (Kind::Translation, super::super::translation::KIND, None),
     ] {
         if !config.question_types.contains(&kind.wire()) {
             continue;
         }
-        let mut part = if matches!(kind, Kind::Translation | Kind::Dictation) {
+        let mut part = if kind == Kind::Translation {
             let mut result = CandidatePool {
                 candidates: vec![],
                 exclusions: Default::default(),
@@ -148,11 +147,8 @@ pub(crate) async fn prepare_in_context(
                 choice_preview: None,
                 choice_failures: Default::default(),
             };
-            result.candidates = if kind == Kind::Dictation {
-                super::dictation::candidates(tx, &sources, &ctx, &selections).await?
-            } else {
-                super::super::translation::skill_candidates(tx, &access, &ctx, &selections).await?
-            };
+            result.candidates =
+                super::super::translation::skill_candidates(tx, &access, &ctx, &selections).await?;
             result
         } else if config.text && matches!(kind, Kind::Choice | Kind::Multi) {
             super::choices::pool(tx, &sources, &ctx, &selections, kind == Kind::Multi).await?
@@ -213,8 +209,7 @@ pub(crate) async fn prepare_in_context(
         }
         for mut c in part.candidates {
             let mut frequency = 0;
-            if kind != Kind::Dictation
-                && (!config.text || (kind == Kind::Spelling && c.answer.form_spelling))
+            if (!config.text || (kind == Kind::Spelling && c.answer.form_spelling))
                 && let (Some(entry), Some(pos), Some(sense)) = (c.entry_id, c.pos_id, c.sense_id)
             {
                 let Some(&rank) = index.eligible.get(&(entry, pos, sense)) else {
@@ -256,11 +251,6 @@ pub(crate) async fn prepare_in_context(
             c.unit_key.push_str(kind.name());
             pool.candidates.push(c);
         }
-    }
-    if config.question_types.contains(&SkillKind::Dictation)
-        && !items.iter().any(|i| i.kind == Kind::Dictation)
-    {
-        reasons.insert("missing_dictation_audio".into(), count);
     }
     if config.question_types.contains(&SkillKind::Translation)
         && !items.iter().any(|i| i.kind == Kind::Translation)
