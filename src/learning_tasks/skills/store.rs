@@ -114,10 +114,15 @@ async fn plan_batch(
             )
         })
         .collect();
-    let scoped = plan_scoped_phases(&candidates, &selected_kinds, n);
+    let scoped = plan_scoped_phases(
+        &candidates,
+        &selected_kinds,
+        super::phases::scoped_word_limit(&selected_kinds, n),
+    );
     let selected: Vec<usize> = scoped
         .iter()
         .flat_map(|phase| phase.positions.iter().copied())
+        .take(n)
         .collect();
     let preview = super::inventory::summarize(&items, &selected, Default::default());
     Ok((selected.iter().map(|&i| rows[i].id).collect(), preview))
