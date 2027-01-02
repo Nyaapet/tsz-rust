@@ -1,0 +1,4 @@
+interface:
+  display_name: "tsz-rust 项目测试"
+  short_description: "按 Rust、SQLx、迁移和接口风险完成有效验证"
+  default_prompt: "使用项目 test 技能为当前 tsz-rust 改动完成必要验证。"
