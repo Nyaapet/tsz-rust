@@ -125,10 +125,7 @@ async fn skill_preview_matches_started_batch(pool: PgPool) {
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(
-        phases,
-        vec![(0, "single_choice".into(), "active".into(), 4)]
-    );
+    assert_eq!(phases, vec![(0, "dictation".into(), "active".into(), 4)]);
     let path = format!("/api/v1/me/learning-runs/{}", run["id"].as_str().unwrap());
     assert_eq!(send(&s, &a, "GET", &path, Value::Null, false).await.0, 409);
     let page = api(&s, &a, "GET", &format!("{path}/questions"), Value::Null).await;
