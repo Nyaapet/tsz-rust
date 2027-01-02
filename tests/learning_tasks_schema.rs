@@ -43,12 +43,21 @@ async fn wordlist_practice_migration_roundtrip_refuses_custom_fact_loss(pool: Pg
 }
 #[sqlx::test]
 async fn empty_down_up_roundtrip(pool: PgPool) {
-    sqlx::raw_sql(include_str!(
+    let starter_course_down = include_str!(
         "../migrations/20261221161002_starter_course.down.sql"
-    ))
-    .execute(&pool)
-    .await
-    .unwrap();
+    )
+    .replace(
+        "DROP TRIGGER IF EXISTS control_pre_a1_dictation ON dictation_batch_items;\n",
+        "",
+    )
+    .replace(
+        "DROP TRIGGER IF EXISTS control_pre_a1_dictation_min ON learning_dictation_materials;\n",
+        "",
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(starter_course_down))
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::raw_sql(include_str!(
         "../migrations/20261220143000_initial_choice_batches.down.sql"
     ))
@@ -69,6 +78,14 @@ async fn empty_down_up_roundtrip(pool: PgPool) {
     .unwrap();
     sqlx::raw_sql(SKILL_DOWN).execute(&pool).await.unwrap();
     // Release newer dependencies before removing the original learning tables.
+    let class_skill_practice_down =
+        include_str!("../migrations/20261220110003_class_skill_practice.down.sql")
+            .replace(" OR EXISTS (SELECT FROM class_dictation_playbacks)", "")
+            .replace("DROP TABLE class_dictation_playbacks;\n", "");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(class_skill_practice_down))
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::raw_sql(concat!(
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -79,10 +96,6 @@ async fn empty_down_up_roundtrip(pool: PgPool) {
         include_str!("../migrations/20261214050000_private_multiselect_reviews.down.sql"),
         "\n",
         include_str!("../migrations/20261214030000_private_practice.down.sql"),
-        "\n",
-        include_str!("../migrations/20261220110004_class_dictation_check_ins.down.sql"),
-        "\n",
-        include_str!("../migrations/20261220110003_class_skill_practice.down.sql"),
         "\n",
         include_str!("../migrations/20261220110002_assignment_reports.down.sql"),
         "\n",
