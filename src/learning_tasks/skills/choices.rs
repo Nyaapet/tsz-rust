@@ -713,7 +713,8 @@ pub(super) async fn refresh_run(
     let questions:Vec<Issued>=sqlx::query_as(
         "SELECT q.id,q.source_wordlist_id,q.answer_snapshot,g.material_history
          FROM learning_questions q JOIN learning_skill_goals g ON g.unit_id=q.cycle_unit_id
-         WHERE q.run_id=$1 AND (q.answer_snapshot#>>'{choice,strategy_version}'=$2 OR q.answer_snapshot ? 'multi_select')
+         WHERE q.run_id=$1 AND g.skill IN ('single_choice','multi_select')
+           AND (q.answer_snapshot#>>'{choice,strategy_version}'=$2 OR q.answer_snapshot ? 'multi_select')
          AND NOT EXISTS (SELECT FROM learning_answers a WHERE a.question_id=q.id)
          ORDER BY q.position"
     ).bind(run).bind(SKILL_CHOICE).fetch_all(&mut **tx).await.map_err(AppError::internal)?;

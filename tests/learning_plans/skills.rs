@@ -220,6 +220,57 @@ async fn spelling_skill_run_starts_with_dictation_phase(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn mixed_choice_and_spelling_skill_run_starts(pool: PgPool) {
+    let (state, auth, list) = fixture(&pool, 1).await;
+    let mut state = state;
+    state.learning_skills_enabled = true;
+    for (i, (word, definition)) in [("riverbank", "河岸"), ("moon", "月亮"), ("torch", "火把")]
+        .iter()
+        .enumerate()
+    {
+        sqlx::query(
+            "INSERT INTO wordlist_items(wordlist_id,item_id,custom_word,position)
+             VALUES($1,gen_random_uuid(),$2,$3)",
+        )
+        .bind(list)
+        .bind(json!({"word":word,"definition":definition}))
+        .bind(1 + i as i32)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let mut body = preview_body(list, None);
+    body["practice_mode"] = json!("skill_v1");
+    body["skill_config"] = json!({
+        "entry": "wordlist",
+        "question_types": ["single_choice", "spelling"]
+    });
+    let preview = api(
+        &state,
+        &auth,
+        "POST",
+        &format!("{PLANS}/preview"),
+        body.clone(),
+    )
+    .await;
+    body["name"] = json!("混合选择听写启动");
+    body["idempotency_key"] = json!(Uuid::now_v7());
+    body["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    let plan = api(&state, &auth, "POST", PLANS, body).await;
+    let run = api(
+        &state,
+        &auth,
+        "POST",
+        &format!("{PLANS}/{}/runs", plan["task"]["id"].as_str().unwrap()),
+        start_body(None),
+    )
+    .await;
+    assert_eq!(run["phase_state"], "active", "{run}");
+    assert_eq!(run["phases"][0]["kind"], "single_choice", "{run}");
+    assert_eq!(run["phases"][1]["kind"], "dictation", "{run}");
+}
+
+#[sqlx::test]
 async fn skill_remedy_does_not_change_first_answer(pool: PgPool) {
     let pool = controlled_clock(&pool).await;
     let (mut s, a, list) = fixture(&pool, 1).await;
