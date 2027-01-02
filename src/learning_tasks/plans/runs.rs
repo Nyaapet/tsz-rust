@@ -555,6 +555,20 @@ pub(super) async fn start_with_cache(
                 });
         let choice_task = choice_learning::is_choice(t.question_type.as_deref());
         if choice_task {
+            let spelling_units: std::collections::HashSet<Uuid> = if skill {
+                sqlx::query_scalar(
+                    "SELECT unit_id FROM learning_skill_goals
+                     WHERE unit_id=ANY($1) AND skill='spelling'",
+                )
+                .bind(&selected)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(AppError::internal)?
+                .into_iter()
+                .collect()
+            } else {
+                std::collections::HashSet::new()
+            };
             let selected_units: Vec<_> = rows
                 .iter()
                 .filter(|u| {
@@ -566,6 +580,10 @@ pub(super) async fn start_with_cache(
                                 .is_some_and(serde_json::Value::is_object))
                 })
                 .map(|u| &u.question)
+                .filter(|q| {
+                    q.cycle_unit_id
+                        .is_none_or(|unit_id| !spelling_units.contains(&unit_id))
+                })
                 .filter(|q| {
                     q.answer_snapshot.get("follow_along").is_none()
                         && q.answer_snapshot.get("translation").is_none()
