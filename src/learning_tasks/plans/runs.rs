@@ -61,8 +61,9 @@ async fn materialize_skill_phases(
             .filter_map(|index| match index {
                 0 => Some(SkillKind::FollowAlong),
                 1 => Some(SkillKind::SingleChoice),
-                2 => Some(SkillKind::MultiSelect),
-                3 => Some(SkillKind::Translation),
+                2 => Some(SkillKind::Spelling),
+                3 => Some(SkillKind::MultiSelect),
+                4 => Some(SkillKind::Translation),
                 _ => None,
             })
             .collect();
@@ -152,7 +153,7 @@ async fn assign_skill_phases(tx: &mut Tx<'_>, run_id: Uuid) -> Result<(), AppErr
          WHERE q.run_id=$1 AND q.cycle_unit_id=g.unit_id
            AND p.run_id=$1
            AND p.kind=CASE g.skill
-             WHEN 'spelling' THEN 'single_choice'
+             WHEN 'spelling' THEN 'dictation'
              ELSE g.skill END",
     )
     .bind(run_id)
