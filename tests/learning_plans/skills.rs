@@ -184,6 +184,42 @@ async fn skill_preview_matches_started_batch(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn spelling_skill_run_starts_with_dictation_phase(pool: PgPool) {
+    let (state, auth, list) = fixture(&pool, 4).await;
+    let mut state = state;
+    state.learning_skills_enabled = true;
+    let mut body = preview_body(list, Some(20));
+    body["practice_mode"] = json!("skill_v1");
+    body["skill_config"] = json!({
+        "entry": "plan",
+        "question_types": ["spelling"]
+    });
+    let preview = api(
+        &state,
+        &auth,
+        "POST",
+        &format!("{PLANS}/preview"),
+        body.clone(),
+    )
+    .await;
+    assert_eq!(preview["skill_preview"]["groups"][0]["kind"], "dictation");
+    body["name"] = json!("单选听写阶段启动");
+    body["idempotency_key"] = json!(Uuid::now_v7());
+    body["preview_fingerprint"] = preview["preview_fingerprint"].clone();
+    let plan = api(&state, &auth, "POST", PLANS, body).await;
+    let run = api(
+        &state,
+        &auth,
+        "POST",
+        &format!("{PLANS}/{}/runs", plan["task"]["id"].as_str().unwrap()),
+        start_body(None),
+    )
+    .await;
+    assert_eq!(run["phase_state"], "active");
+    assert_eq!(run["phases"][0]["kind"], "dictation");
+}
+
+#[sqlx::test]
 async fn skill_remedy_does_not_change_first_answer(pool: PgPool) {
     let pool = controlled_clock(&pool).await;
     let (mut s, a, list) = fixture(&pool, 1).await;
