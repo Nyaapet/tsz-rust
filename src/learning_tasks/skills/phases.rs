@@ -4,13 +4,15 @@ use super::SkillKind;
 pub(crate) enum PhaseKind {
     FollowAlong,
     SingleChoice,
+    Dictation,
     MultiSelect,
     Translation,
 }
 
-pub(crate) const PHASE_ORDER: [PhaseKind; 4] = [
+pub(crate) const PHASE_ORDER: [PhaseKind; 5] = [
     PhaseKind::FollowAlong,
     PhaseKind::SingleChoice,
+    PhaseKind::Dictation,
     PhaseKind::MultiSelect,
     PhaseKind::Translation,
 ];
@@ -85,7 +87,7 @@ impl From<SkillKind> for PhaseKind {
             SkillKind::SingleChoice => Self::SingleChoice,
             SkillKind::MultiSelect => Self::MultiSelect,
             SkillKind::Translation => Self::Translation,
-            SkillKind::Spelling => Self::SingleChoice,
+            SkillKind::Spelling => Self::Dictation,
         }
     }
 }
@@ -95,9 +97,10 @@ impl PhaseKind {
         match value {
             "follow_along" => Some(Self::FollowAlong),
             "single_choice" | "choice" => Some(Self::SingleChoice),
+            "dictation" => Some(Self::Dictation),
             "multi_select" => Some(Self::MultiSelect),
             "translation" => Some(Self::Translation),
-            "spelling" => Some(Self::SingleChoice),
+            "spelling" => Some(Self::Dictation),
             _ => None,
         }
     }
@@ -113,6 +116,7 @@ impl PhaseKind {
         match self {
             Self::FollowAlong => "follow_along",
             Self::SingleChoice => "single_choice",
+            Self::Dictation => "dictation",
             Self::MultiSelect => "multi_select",
             Self::Translation => "translation",
         }
@@ -139,6 +143,12 @@ mod tests {
                 PhaseKind::Translation
             ]
         );
+    }
+
+    #[test]
+    fn spelling_materializes_as_the_dictation_phase() {
+        assert_eq!(PhaseKind::from(SkillKind::Spelling), PhaseKind::Dictation);
+        assert_eq!(PhaseKind::Dictation.name(), "dictation");
     }
 
     #[test]
