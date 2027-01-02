@@ -139,7 +139,6 @@ pub(crate) async fn prepare_in_context(
         ),
         (Kind::Multi, choice::MULTI_SELECT, None),
         (Kind::Spelling, choice::FORM_SPELLING, None),
-        (Kind::Dictation, choice::FORM_SPELLING, None),
         (Kind::Translation, super::super::translation::KIND, None),
     ] {
         if !config.question_types.contains(&kind.wire()) {
@@ -163,7 +162,7 @@ pub(crate) async fn prepare_in_context(
                 .candidates
                 .retain(|candidate| candidate.answer.follow_along.is_some());
             result
-        } else if matches!(kind, Kind::Translation | Kind::Dictation) {
+        } else if kind == Kind::Translation {
             let mut result = CandidatePool {
                 candidates: vec![],
                 exclusions: Default::default(),
@@ -171,11 +170,8 @@ pub(crate) async fn prepare_in_context(
                 choice_preview: None,
                 choice_failures: Default::default(),
             };
-            result.candidates = if kind == Kind::Dictation {
-                super::dictation::candidates(tx, &sources, &ctx, &selections).await?
-            } else {
-                super::super::translation::skill_candidates(tx, &access, &ctx, &selections).await?
-            };
+            result.candidates =
+                super::super::translation::skill_candidates(tx, &access, &ctx, &selections).await?;
             result
         } else if config.text && matches!(kind, Kind::Choice | Kind::Multi) {
             super::choices::pool(tx, &sources, &ctx, &selections, kind == Kind::Multi).await?

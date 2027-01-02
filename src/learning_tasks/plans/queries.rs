@@ -677,7 +677,6 @@ async fn plan_view(
                     SingleChoice => choice::CHOICE_EN_TO_ZH,
                     Spelling => choice::FORM_SPELLING,
                     MultiSelect => choice::MULTI_SELECT,
-                    Dictation => "dictation",
                     Translation => translation::KIND,
                 }
                 .to_owned()

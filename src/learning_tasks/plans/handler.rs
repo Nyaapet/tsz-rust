@@ -150,13 +150,6 @@ pub async fn preview(
         config.text = has_capability(&headers, "skill-text-v1");
         if config
             .question_types
-            .contains(&skills::SkillKind::Dictation)
-            && !skills::dictation_enabled(&state, &headers).await?
-        {
-            return Err(conflict("听写尚未启用或没有可用材料"));
-        }
-        if config
-            .question_types
             .contains(&skills::SkillKind::FollowAlong)
             && !mixed_follow_along_capable(&headers)
         {
@@ -206,13 +199,6 @@ pub async fn create(
     require_follow_along(&state, &headers, input.follow_along_mode)?;
     if let Some(config) = &mut input.skill_config {
         config.text = has_capability(&headers, "skill-text-v1");
-        if config
-            .question_types
-            .contains(&skills::SkillKind::Dictation)
-            && !skills::dictation_enabled(&state, &headers).await?
-        {
-            return Err(conflict("听写尚未启用或没有可用材料"));
-        }
         if config
             .question_types
             .contains(&skills::SkillKind::FollowAlong)

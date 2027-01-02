@@ -9,7 +9,6 @@ pub(crate) enum Kind {
     Choice,
     Multi,
     Spelling,
-    Dictation,
     Translation,
 }
 impl Kind {
@@ -20,7 +19,6 @@ impl Kind {
             Self::Choice => SingleChoice,
             Self::Spelling => Spelling,
             Self::Multi => MultiSelect,
-            Self::Dictation => Dictation,
             Self::Translation => Translation,
         }
     }
@@ -29,7 +27,6 @@ impl Kind {
             "follow_along" => Self::FollowAlong,
             "spelling" => Self::Spelling,
             "multi_select" => Self::Multi,
-            "dictation" => Self::Dictation,
             "translation" => Self::Translation,
             _ => Self::Choice,
         }
@@ -39,7 +36,6 @@ impl Kind {
             Self::FollowAlong => "follow_along",
             Self::Choice => "single_choice",
             Self::Multi => "multi_select",
-            Self::Dictation => "dictation",
             Self::Translation => "translation",
             Self::Spelling => "spelling",
         }

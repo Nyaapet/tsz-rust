@@ -61,9 +61,8 @@ async fn materialize_skill_phases(
             .filter_map(|index| match index {
                 0 => Some(SkillKind::FollowAlong),
                 1 => Some(SkillKind::SingleChoice),
-                2 => Some(SkillKind::Dictation),
-                3 => Some(SkillKind::MultiSelect),
-                4 => Some(SkillKind::Translation),
+                2 => Some(SkillKind::MultiSelect),
+                3 => Some(SkillKind::Translation),
                 _ => None,
             })
             .collect();

@@ -4,15 +4,13 @@ use super::SkillKind;
 pub(crate) enum PhaseKind {
     FollowAlong,
     SingleChoice,
-    Dictation,
     MultiSelect,
     Translation,
 }
 
-pub(crate) const PHASE_ORDER: [PhaseKind; 5] = [
+pub(crate) const PHASE_ORDER: [PhaseKind; 4] = [
     PhaseKind::FollowAlong,
     PhaseKind::SingleChoice,
-    PhaseKind::Dictation,
     PhaseKind::MultiSelect,
     PhaseKind::Translation,
 ];
@@ -85,7 +83,6 @@ impl From<SkillKind> for PhaseKind {
         match value {
             SkillKind::FollowAlong => Self::FollowAlong,
             SkillKind::SingleChoice => Self::SingleChoice,
-            SkillKind::Dictation => Self::Dictation,
             SkillKind::MultiSelect => Self::MultiSelect,
             SkillKind::Translation => Self::Translation,
             SkillKind::Spelling => Self::SingleChoice,
@@ -98,7 +95,6 @@ impl PhaseKind {
         match value {
             "follow_along" => Some(Self::FollowAlong),
             "single_choice" | "choice" => Some(Self::SingleChoice),
-            "dictation" => Some(Self::Dictation),
             "multi_select" => Some(Self::MultiSelect),
             "translation" => Some(Self::Translation),
             "spelling" => Some(Self::SingleChoice),
@@ -117,7 +113,6 @@ impl PhaseKind {
         match self {
             Self::FollowAlong => "follow_along",
             Self::SingleChoice => "single_choice",
-            Self::Dictation => "dictation",
             Self::MultiSelect => "multi_select",
             Self::Translation => "translation",
         }
@@ -149,11 +144,7 @@ mod tests {
     #[test]
     fn empty_type_is_skipped_without_empty_summary() {
         let candidates = [(PhaseKind::FollowAlong, 0), (PhaseKind::Translation, 1)];
-        let selected = [
-            SkillKind::FollowAlong,
-            SkillKind::Dictation,
-            SkillKind::Translation,
-        ];
+        let selected = [SkillKind::FollowAlong, SkillKind::Translation];
         let plans = plan_phases(&candidates, &selected, 20);
         assert_eq!(
             plans,
@@ -193,15 +184,10 @@ mod tests {
             (PhaseKind::Translation, "apple".into(), 1),
             (PhaseKind::SingleChoice, "orange".into(), 2),
             (PhaseKind::Translation, "orange".into(), 3),
-            (PhaseKind::Dictation, "pear".into(), 4),
         ];
         let plans = plan_scoped_phases(
             &candidates,
-            &[
-                SkillKind::Translation,
-                SkillKind::Dictation,
-                SkillKind::SingleChoice,
-            ],
+            &[SkillKind::Translation, SkillKind::SingleChoice],
             2,
         );
         assert_eq!(plans.len(), 2);
