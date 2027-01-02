@@ -113,7 +113,8 @@ async fn units_subset(
         answer_snapshot, custom_item_id, id AS cycle_unit_id, 'new' AS practice_kind,
         unit_key, covered_answer_id, practice_success_days,
         NULL::text AS adaptive_result, false AS feedback_pending,
-        NULL::jsonb AS translation_progress, false AS spelling_hint_seen
+        NULL::jsonb AS translation_progress, false AS spelling_hint_seen,
+        NULL::uuid AS phase_id, NULL::smallint AS phase_index
         FROM learning_cycle_units WHERE cycle_id=$1 AND ($2::uuid[] IS NULL OR id=ANY($2)) ORDER BY position",
     )
     .bind(id).bind(selected)

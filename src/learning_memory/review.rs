@@ -47,6 +47,7 @@ impl ItemRow {
             spelling_hint_seen: false,
             publication_id: None,
             custom_item_id: None,
+            phase_index: None,
             practice_kind: "new".into(),
             cycle_unit_id: None,
             id: self.id,
@@ -58,6 +59,7 @@ impl ItemRow {
             entry_archive_generation: Some(self.entry_archive_generation),
             pos_id: Some(self.pos_id),
             sense_id: Some(self.sense_id),
+            phase_id: None,
             prompt_snapshot: self.prompt_snapshot.clone(),
             answer_snapshot: self.answer_snapshot.clone(),
         }

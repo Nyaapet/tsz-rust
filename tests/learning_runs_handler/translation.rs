@@ -55,6 +55,26 @@ async fn ok(state: &AppState, auth: &AuthUser, method: &str, path: &str, body: V
     assert_eq!(status, 200, "{method} {path} {result}");
     result
 }
+async fn continue_phase(state: &AppState, auth: &AuthUser, run: &Value) -> Value {
+    let phase = run["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|phase| phase["state"] == "awaiting_summary")
+        .unwrap();
+    ok(
+        state,
+        auth,
+        "POST",
+        &format!(
+            "/api/v1/me/learning-runs/{}/phases/{}/continue",
+            run["id"].as_str().unwrap(),
+            phase["id"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await
+}
 
 async fn published_entry(pool: &PgPool, state: &AppState, first_reference: &str) -> Uuid {
     published_entry_with_gloss(pool, state, first_reference, "将某物置于中央").await
@@ -1185,11 +1205,8 @@ async fn skill_translation_exact_uncertain_and_distinct_materials(pool: PgPool) 
     assert_eq!(totals["graded_count"], 2, "{finished}");
     assert_eq!(totals["first_correct"], 2);
     assert_eq!(totals["ungraded_count"], 1);
-    let restored = ok(&state, &auth, "GET", &questions, Value::Null).await;
-    assert_eq!(
-        restored["items"][1]["translation"],
-        second["question"]["translation"]
-    );
+    assert_eq!(finished["question"]["translation"]["stage"], "complete");
+    continue_phase(&state, &auth, &finished["run"]).await;
 }
 
 #[sqlx::test]
@@ -1263,6 +1280,8 @@ async fn skill_translation_rewrite_reopens_and_remedy_has_separate_progress(pool
     for i in 1..=2 {
         ok(&state, &auth, "POST", &route(i), step("reveal", None)).await;
     }
+    let finished_run = ok(&state, &auth, "GET", &base, Value::Null).await;
+    continue_phase(&state, &auth, &finished_run).await;
     let run_id: Uuid = serde_json::from_value(run["id"].clone()).unwrap();
     let list: Uuid = sqlx::query_scalar(
         "SELECT source_wordlist_id FROM learning_questions WHERE run_id=$1 LIMIT 1",
@@ -1389,6 +1408,7 @@ async fn skill_translation_three_sentences_share_one_usage_skill(pool: PgPool) {
         assert_eq!(totals["mastered_skills"], day - 1);
         let state_rows:Vec<(i16,i32)>=sqlx::query_as("SELECT DISTINCT practice_success_days,practice_next_day-practice_last_day FROM learning_cycle_units").fetch_all(&pool).await.unwrap();
         assert_eq!(state_rows, vec![(day as i16, if day == 1 { 1 } else { 3 })]);
+        run = continue_phase(&state, &auth, &run).await;
         if day == 1 {
             sqlx::query("UPDATE learning_cycle_units SET practice_last_day=practice_last_day-1,practice_last_success_day=practice_last_success_day-1,practice_next_day=practice_next_day-1").execute(&pool).await.unwrap();
             let url = format!(

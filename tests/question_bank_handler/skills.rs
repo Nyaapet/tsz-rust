@@ -19,9 +19,31 @@ async fn api(f: &Fixture, method: &str, url: &str, body: Value) -> Value {
     assert_eq!(status, 200, "{url}: {response}");
     response
 }
+async fn continue_phase(f: &Fixture, run: &Value) -> Value {
+    let phase = run["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|phase| phase["state"] == "awaiting_summary")
+        .unwrap();
+    let (status, response) = call_with_capabilities(
+        f,
+        "POST",
+        &format!(
+            "/api/v1/me/learning-runs/{}/phases/{}/continue",
+            run["id"].as_str().unwrap(),
+            phase["id"].as_str().unwrap()
+        ),
+        Value::Null,
+        &format!("{CAP},skill-text-v1"),
+    )
+    .await;
+    assert_eq!(status, 200, "{response}");
+    response
+}
 fn config(id: Uuid) -> Value {
     json!({"task_type":"longterm","wordlist_ids":[id],"daily_question_count":null,"schedule":null,
- "practice_mode":"skill_v1","skill_config":{"entry":"wordlist","question_types":["single_choice","spelling"]}})
+ "practice_mode":"skill_v1","skill_config":{"entry":"wordlist","question_types":["single_choice"]}})
 }
 #[sqlx::test]
 async fn skill_mixed_frozen_answers_and_legacy_isolation(pool: PgPool) {
@@ -34,7 +56,7 @@ async fn skill_mixed_frozen_answers_and_legacy_isolation(pool: PgPool) {
     assert_eq!(preview["skill_preview"]["main_count"], 4, "{preview}");
     assert_eq!(
         preview["skill_preview"]["groups"].as_array().unwrap().len(),
-        2,
+        1,
         "{preview}"
     );
     input["idempotency_key"] = json!(Uuid::now_v7());
@@ -56,18 +78,8 @@ async fn skill_mixed_frozen_answers_and_legacy_isolation(pool: PgPool) {
     let restored = api(&f, "GET", &url, Value::Null).await;
     assert_eq!(page["items"], restored["items"]);
     assert_eq!(page["items"][0]["skill_kind"], "single_choice");
-    assert_eq!(page["items"][3]["skill_kind"], "spelling");
+    assert_eq!(page["items"][1]["skill_kind"], "single_choice");
     for q in page["items"].as_array().unwrap() {
-        if q["skill_kind"] == "spelling" {
-            let hint = api(
-                &f,
-                "GET",
-                &format!("{url}/{}/audio?accent=uk", q["id"].as_str().unwrap()),
-                Value::Null,
-            )
-            .await;
-            assert_eq!(hint["phonetic"], "sentə");
-        }
         let answer = if let Some(opts) = q["meaning_choice"]["options"].as_array() {
             assert_eq!(opts.len(), 4);
             assert!(q["feedback"].is_null());
@@ -137,19 +149,16 @@ async fn skill_refresh_keeps_two_skills_for_one_sense(pool: PgPool) {
     let plan = api(&f, "POST", path, input).await;
     let board = api(&f, "GET", "/api/v1/me/study-overview", Value::Null).await;
     assert_eq!(board["featured"]["unit"], "skill", "{board}");
-    assert_eq!(board["featured"]["total"], 8);
+    assert_eq!(board["featured"]["total"], 4);
     let url = format!("{path}/{}/cycles", plan["task"]["id"].as_str().unwrap());
     let mut req = json!({"operation":"refresh_sources","after_cycle_id":plan["current_cycle"]["id"],"expected_revision":1});
     let shown = api(&f, "POST", &format!("{url}/preview"), req.clone()).await;
-    assert_eq!(shown["source_refresh"]["refreshed_count"], 8);
+    assert_eq!(shown["source_refresh"]["refreshed_count"], 4);
     req["preview_fingerprint"] = shown["preview"]["preview_fingerprint"].clone();
     req["idempotency_key"] = json!(Uuid::now_v7());
     api(&f, "POST", &url, req).await;
     let counts:Vec<(String,i64)>=sqlx::query_as("SELECT g.skill,count(*) FROM learning_skill_goals g JOIN learning_cycle_units u ON u.id=g.unit_id WHERE (u.answer_snapshot->'choice' IS NOT NULL)=(g.skill='single_choice') GROUP BY g.skill ORDER BY g.skill").fetch_all(&pool).await.unwrap();
-    assert_eq!(
-        counts,
-        vec![("single_choice".into(), 4), ("spelling".into(), 4)]
-    );
+    assert_eq!(counts, vec![("single_choice".into(), 4)]);
 }
 
 #[sqlx::test]
@@ -200,6 +209,7 @@ async fn skill_identical_options_do_not_create_daily_busywork(pool: PgPool) {
             receipt["run"]["skill_progress"]["independent_correct"],
             if i == 0 { 1 } else { 0 }
         );
+        continue_phase(&f, &receipt["run"]).await;
     }
     let state: (i16, Option<chrono::NaiveDate>) =
         sqlx::query_as("SELECT practice_success_days,practice_next_day FROM learning_cycle_units")

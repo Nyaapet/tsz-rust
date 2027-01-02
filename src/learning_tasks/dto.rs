@@ -219,6 +219,94 @@ pub struct LearningTaskPage {
     pub items: Vec<LearningTaskDetail>,
     pub pagination: PaginationMeta,
 }
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LearningPhaseSummary {
+    pub total_count: i32,
+    pub answered_count: i32,
+    pub correct_count: i32,
+    pub skipped_count: i32,
+    pub accuracy: f64,
+    #[schema(required = true)]
+    pub reason: Option<String>,
+}
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LearningPhaseKind {
+    FollowAlong,
+    SingleChoice,
+    Dictation,
+    MultiSelect,
+    Translation,
+}
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LearningPhaseState {
+    Pending,
+    Active,
+    AwaitingSummary,
+    Completed,
+    Skipped,
+}
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LearningRunPhaseState {
+    Active,
+    AwaitingSummary,
+    Completed,
+}
+impl LearningRunPhaseState {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "active" => Some(Self::Active),
+            "awaiting_summary" => Some(Self::AwaitingSummary),
+            "completed" => Some(Self::Completed),
+            _ => None,
+        }
+    }
+}
+impl LearningPhaseKind {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "follow_along" => Some(Self::FollowAlong),
+            "single_choice" => Some(Self::SingleChoice),
+            "dictation" => Some(Self::Dictation),
+            "multi_select" => Some(Self::MultiSelect),
+            "translation" => Some(Self::Translation),
+            _ => None,
+        }
+    }
+}
+impl LearningPhaseState {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "pending" => Some(Self::Pending),
+            "active" => Some(Self::Active),
+            "awaiting_summary" => Some(Self::AwaitingSummary),
+            "completed" => Some(Self::Completed),
+            "skipped" => Some(Self::Skipped),
+            _ => None,
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LearningPhase {
+    pub id: Uuid,
+    pub phase_index: i16,
+    pub kind: LearningPhaseKind,
+    pub state: LearningPhaseState,
+    pub question_count: i32,
+    pub answered_count: i32,
+    pub correct_count: i32,
+    pub skipped_count: i32,
+    #[schema(required = true)]
+    pub summary: Option<LearningPhaseSummary>,
+    #[schema(required = true)]
+    pub started_at: Option<DateTime<Utc>>,
+    #[schema(required = true)]
+    pub completed_at: Option<DateTime<Utc>>,
+}
 #[derive(Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LearningRun {
@@ -234,6 +322,11 @@ pub struct LearningRun {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub practice_mode: Option<String>,
+    #[schema(required = true)]
+    pub phase_state: Option<LearningRunPhaseState>,
+    #[schema(required = true)]
+    pub active_phase_index: Option<i16>,
+    pub phases: Vec<LearningPhase>,
     pub id: Uuid,
     pub task_id: Uuid,
     pub task_type: LearningTaskType,
@@ -400,6 +493,11 @@ pub struct LearningAnswerReceipt {
     pub question_id: Uuid,
     pub is_correct: bool,
     pub accepted_at: DateTime<Utc>,
+    pub phase_completed: bool,
+    #[schema(required = true)]
+    pub phase_summary: Option<LearningPhaseSummary>,
+    #[schema(required = true)]
+    pub next_phase: Option<LearningPhase>,
     pub run: LearningRun,
     pub question: LearningQuestion,
 }

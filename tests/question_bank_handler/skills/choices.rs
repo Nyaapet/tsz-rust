@@ -107,6 +107,7 @@ async fn skill_bank_sentence_has_one_answer(pool: PgPool) {
     )
     .await;
     assert_eq!(result["is_correct"], true);
+    super::continue_phase(&f, &result["run"]).await;
     let explanation = api(
         &f,
         "GET",
@@ -194,6 +195,7 @@ async fn skill_multiselect_accepts_equivalent_structure_bindings(pool: PgPool) {
     let receipt = api(&f, "POST", &learning_tasks_support::answer_path(&run),
         json!({"idempotency_key":Uuid::now_v7(),"question_id":q["id"],"selected_option_ids":selected})).await;
     assert_eq!(receipt["is_correct"], true);
+    super::continue_phase(&f, &receipt["run"]).await;
 }
 
 #[sqlx::test]
@@ -418,6 +420,7 @@ async fn skill_refresh_resumes_exhausted_multiselect(pool: PgPool) {
     let receipt = api(&f, "POST", &learning_tasks_support::answer_path(&run),
         json!({"idempotency_key":Uuid::now_v7(),"question_id":q["id"],"selected_option_ids":selected})).await;
     assert_eq!(receipt["is_correct"], true);
+    super::continue_phase(&f, &receipt["run"]).await;
     // Simulate the pause after all previously issued combinations were exhausted.
     sqlx::query("UPDATE learning_cycle_units SET practice_next_day=NULL WHERE covered_answer_id IS NOT NULL").execute(&pool).await.unwrap();
     sqlx::query("UPDATE learning_skill_recognition SET next_day=NULL")

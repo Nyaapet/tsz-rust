@@ -42,6 +42,129 @@ async fn wordlist_practice_migration_roundtrip_refuses_custom_fact_loss(pool: Pg
     );
 }
 #[sqlx::test]
+async fn empty_down_up_roundtrip(pool: PgPool) {
+    let starter_course_down = include_str!(
+        "../migrations/20261221161002_starter_course.down.sql"
+    )
+    .replace(
+        "DROP TRIGGER IF EXISTS control_pre_a1_dictation ON dictation_batch_items;\n",
+        "",
+    )
+    .replace(
+        "DROP TRIGGER IF EXISTS control_pre_a1_dictation_min ON learning_dictation_materials;\n",
+        "",
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(starter_course_down))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261220143000_initial_choice_batches.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261220110000_study_replacement_cache.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/20270102090000_learning_run_phases.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(SKILL_DOWN).execute(&pool).await.unwrap();
+    // Release newer dependencies before removing the original learning tables.
+    let class_skill_practice_down =
+        include_str!("../migrations/20261220110003_class_skill_practice.down.sql")
+            .replace(" OR EXISTS (SELECT FROM class_dictation_playbacks)", "")
+            .replace("DROP TABLE class_dictation_playbacks;\n", "");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(class_skill_practice_down))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(concat!(
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/recognition_support/down.rs"
+        )),
+        include_str!("../migrations/20261214060000_private_recommendations.down.sql"),
+        "\n",
+        include_str!("../migrations/20261214050000_private_multiselect_reviews.down.sql"),
+        "\n",
+        include_str!("../migrations/20261214030000_private_practice.down.sql"),
+        "\n",
+        include_str!("../migrations/20261220110002_assignment_reports.down.sql"),
+        "\n",
+        include_str!("../migrations/20261220110001_class_assignments.down.sql"),
+        "\n",
+        include_str!("../migrations/20261217131100_class_task_question_types.down.sql"),
+        "\n",
+        include_str!("../migrations/20261217131000_class_task_daily_count.down.sql"),
+        "\n",
+        include_str!("../migrations/20261214020000_class_learning.down.sql"),
+        "\n",
+        include_str!("../migrations/20261206150500_structured_gloss_recall.down.sql"),
+        "\n",
+        include_str!("../migrations/20261206150000_structured_practice.down.sql"),
+        "\n",
+        include_str!("../migrations/20261206140100_learning_follow_along_attempts.down.sql"),
+        "\n",
+        include_str!("../migrations/20261206140000_learning_plan_follow_along.down.sql"),
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261102010000_practice_configuration.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261031120000_learning_audio.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261018130000_learning_coverage.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261007020000_learning_rewards.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261007010000_learning_tasks.down.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261007010000_learning_tasks.up.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261031120000_learning_audio.up.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let tables:i64=sqlx::query_scalar("SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('learning_tasks','learning_runs','learning_questions','learning_answers','learning_completions','learning_run_start_requests')").fetch_one(&pool).await.unwrap();
+    assert_eq!(tables, 6);
+}
+
+#[sqlx::test]
 async fn daily_requires_count_and_facts_block_down(pool: PgPool) {
     let user = uuid::Uuid::now_v7();
     sqlx::query(
@@ -189,4 +312,40 @@ async fn deployment_undo_refuses_after_irreversible_dictation_retirement(pool: P
         format!("{err:#}").contains("retire_learning_dictation is irreversible"),
         "{err:#}"
     );
+}
+
+#[sqlx::test]
+async fn learning_run_phases_schema_enforces_one_phase_per_kind(pool: PgPool) {
+    let phases: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name='learning_run_phases'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(phases, 1);
+    let phase_index: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM information_schema.columns WHERE table_name='learning_runs' AND column_name='active_phase_index'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(phase_index, 1);
+    let phase_id: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM information_schema.columns WHERE table_name='learning_questions' AND column_name='phase_id'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(phase_id, 1);
+    let unique_kind: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM pg_indexes
+            WHERE schemaname='public' AND tablename='learning_run_phases'
+              AND indexdef LIKE '%(run_id, kind)%'
+        )",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(unique_kind);
 }

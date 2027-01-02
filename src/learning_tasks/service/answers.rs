@@ -60,9 +60,42 @@ async fn receipt_view(
         question_id: q.id,
         is_correct: a.is_correct,
         accepted_at: a.accepted_at,
+        phase_completed: false,
+        phase_summary: None,
+        next_phase: None,
         run: run_view(&mut tx, &row, &qs, &access).await?,
         question: question_view(q, Some(a), &access, &row.question_type)?,
     };
+    if row.practice_mode.as_deref() == Some(super::super::skills::MODE) {
+        let answered_phase = q.phase_index.and_then(|index| {
+            result
+                .run
+                .phases
+                .iter()
+                .find(|phase| phase.phase_index == index)
+        });
+        result.phase_completed = answered_phase.is_some_and(|phase| {
+            matches!(
+                phase.state,
+                LearningPhaseState::AwaitingSummary | LearningPhaseState::Completed
+            ) && phase.summary.is_some()
+        });
+        result.phase_summary = answered_phase.and_then(|phase| phase.summary.clone());
+        result.next_phase = q.phase_index.and_then(|index| {
+            result
+                .run
+                .phases
+                .iter()
+                .find(|phase| {
+                    phase.phase_index > index
+                        && matches!(
+                            phase.state,
+                            LearningPhaseState::Pending | LearningPhaseState::Active
+                        )
+                })
+                .cloned()
+        });
+    }
     if row.practice_mode.as_deref() == Some(super::super::skills::MODE) {
         super::super::skills::groups(&mut tx, &row, std::slice::from_mut(&mut result.question))
             .await?;
@@ -128,6 +161,14 @@ pub(in crate::learning_tasks) async fn answer_with_cache(
         .find(|q| q.id == question_id)
         .ok_or_else(|| AppError::not_found("题目不存在"))?;
     let ans = answers(&mut tx, id).await?;
+    if row.practice_mode.as_deref() == Some(super::super::skills::MODE) {
+        if row.phase_state != "active" {
+            return Err(conflict("请先查看本轮总结，再进入下一轮"));
+        }
+        if q.phase_index != Some(row.active_phase_index) {
+            return Err(conflict("请按阶段顺序完成当前题目"));
+        }
+    }
     if ans.contains_key(&q.id) {
         return Err(AppError::conflict(
             ErrorCode::LearningAlreadyAnswered,
@@ -143,6 +184,10 @@ pub(in crate::learning_tasks) async fn answer_with_cache(
     if row.practice_mode.is_some()
         && qs
             .iter()
+            .filter(|q| {
+                row.practice_mode.as_deref() != Some(super::super::skills::MODE)
+                    || q.phase_index == Some(row.active_phase_index)
+            })
             .find(|q| !ans.contains_key(&q.id))
             .is_none_or(|next| next.id != q.id)
     {
@@ -315,6 +360,69 @@ pub(in crate::learning_tasks) enum PracticeEvidence {
     TranslationDeferred,
 }
 
+async fn finish_skill_phase(
+    tx: &mut Tx<'_>,
+    row: &RunRow,
+    question: &QuestionRow,
+) -> Result<bool, AppError> {
+    let Some(phase_id) = question.phase_id else {
+        return Ok(false);
+    };
+    let Some((question_count, answered_count, correct_count)): Option<(i32, i64, i64)> =
+        sqlx::query_as(
+            "SELECT p.question_count,count(a.id),count(a.id) FILTER(WHERE a.is_correct)
+             FROM learning_run_phases p
+             LEFT JOIN learning_questions q ON q.phase_id=p.id
+             LEFT JOIN learning_answers a ON a.question_id=q.id
+             WHERE p.id=$1 AND p.run_id=$2
+             GROUP BY p.id,p.question_count",
+        )
+        .bind(phase_id)
+        .bind(row.id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::internal)?
+    else {
+        return Ok(false);
+    };
+    if answered_count < i64::from(question_count) {
+        return Ok(false);
+    }
+    let accuracy = if question_count == 0 {
+        0.0
+    } else {
+        correct_count as f64 / f64::from(question_count)
+    };
+    let summary = serde_json::json!({
+        "total_count": question_count,
+        "answered_count": answered_count,
+        "correct_count": correct_count,
+        "skipped_count": 0,
+        "accuracy": accuracy,
+    });
+    sqlx::query(
+        "UPDATE learning_run_phases
+         SET state='awaiting_summary', answered_count=$2, correct_count=$3, summary=$4
+         WHERE id=$1 AND run_id=$5 AND state='active'",
+    )
+    .bind(phase_id)
+    .bind(answered_count as i32)
+    .bind(correct_count as i32)
+    .bind(summary)
+    .bind(row.id)
+    .execute(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
+    sqlx::query(
+        "UPDATE learning_runs SET phase_state='awaiting_summary' WHERE id=$1 AND phase_state='active'",
+    )
+    .bind(row.id)
+    .execute(&mut **tx)
+    .await
+    .map_err(AppError::internal)?;
+    Ok(true)
+}
+
 pub(in crate::learning_tasks) async fn record(
     tx: &mut Tx<'_>,
     context: AnswerContext<'_>,
@@ -354,6 +462,23 @@ pub(in crate::learning_tasks) async fn record(
     if skill_run {
         plans::cover(tx, q.cycle_unit_id, answer_id).await?;
         super::super::skills::record(tx, q, answer_id, correct, at).await?;
+        if let Some(phase_id) = q.phase_id {
+            sqlx::query(
+                "UPDATE learning_run_phases p
+                 SET answered_count=(SELECT count(*) FROM learning_questions x
+                                     JOIN learning_answers y ON y.question_id=x.id
+                                     WHERE x.phase_id=p.id),
+                     correct_count=(SELECT count(*) FROM learning_questions x
+                                   JOIN learning_answers y ON y.question_id=x.id
+                                   WHERE x.phase_id=p.id AND y.is_correct)
+                 WHERE p.id=$1 AND p.run_id=$2",
+            )
+            .bind(phase_id)
+            .bind(row.id)
+            .execute(&mut **tx)
+            .await
+            .map_err(AppError::internal)?;
+        }
     } else if adaptive_run {
         target_count = adaptive::record(tx, &context, answer_id, &practice, correct).await?;
     } else {
@@ -400,7 +525,12 @@ pub(in crate::learning_tasks) async fn record(
     .await
     .map_err(AppError::internal)?;
     let mut completed = false;
-    if let Some(target_count) = target_count.filter(|&target| answered == i64::from(target)) {
+    if skill_run {
+        finish_skill_phase(tx, row, q).await?;
+    }
+    if !skill_run
+        && let Some(target_count) = target_count.filter(|&target| answered == i64::from(target))
+    {
         completed = true;
         let completion_id = Uuid::now_v7();
         sqlx::query("INSERT INTO learning_completions(id,run_id,task_id,user_id,task_type,business_day,task_revision,target_count,answered_count,correct_count,completed_at,generation_version,grading_version,question_type) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)").bind(completion_id).bind(id).bind(task_id).bind(auth.subject).bind(row.task_type).bind(row.business_day).bind(row.task_revision).bind(target_count).bind(answered as i32).bind(correct_count as i32).bind(at).bind(&row.generation_version).bind(&row.grading_version).bind(&row.question_type).execute(&mut **tx).await.map_err(AppError::internal)?;
