@@ -48,8 +48,8 @@
 ### Task 2: 数据库阶段状态与 run 物化
 
 **Files:**
-- Create: `migrations/20270101090000_learning_run_phases.up.sql`
-- Create: `migrations/20270101090000_learning_run_phases.down.sql`
+- Create: `migrations/20270102090000_learning_run_phases.up.sql`
+- Create: `migrations/20270102090000_learning_run_phases.down.sql`
 - Modify: `src/learning_tasks/plans/runs.rs`
 - Modify: `src/learning_tasks/plans/insert_questions.sql`
 - Modify: `src/learning_tasks/repository.rs`

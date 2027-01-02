@@ -62,7 +62,7 @@ async fn empty_down_up_roundtrip(pool: PgPool) {
     .await
     .unwrap();
     sqlx::raw_sql(include_str!(
-        "../migrations/20270101090000_learning_run_phases.down.sql"
+        "../migrations/20270102090000_learning_run_phases.down.sql"
     ))
     .execute(&pool)
     .await
