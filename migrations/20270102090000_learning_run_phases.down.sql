@@ -1,0 +1,11 @@
+DROP INDEX learning_questions_active_phase;
+ALTER TABLE learning_questions
+    DROP CONSTRAINT learning_question_phase_fk,
+    DROP CONSTRAINT learning_question_phase_pair,
+    DROP COLUMN phase_id,
+    DROP COLUMN phase_index;
+DROP INDEX learning_run_phases_run_order;
+DROP TABLE learning_run_phases;
+ALTER TABLE learning_runs
+    DROP COLUMN phase_state,
+    DROP COLUMN active_phase_index;

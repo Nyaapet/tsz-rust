@@ -262,6 +262,9 @@ async fn completion_and_memory_roll_back_together(pool: PgPool) {
             "question_id",
             "is_correct",
             "accepted_at",
+            "phase_completed",
+            "phase_summary",
+            "next_phase",
             "run",
             "question"
         ]

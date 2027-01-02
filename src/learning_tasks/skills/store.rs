@@ -1,4 +1,5 @@
 use super::{
+    phases::{PhaseKind, plan_scoped_phases},
     schedule::{Item, Kind, select_batch},
     *,
 };
@@ -96,8 +97,30 @@ async fn plan_batch(
         due_first,
         rows.first().is_some_and(|r| r.translation_only),
     );
-    let preview = super::inventory::summarize(&items, &picked, Default::default());
-    Ok((picked.iter().map(|&i| rows[i].id).collect(), preview))
+    let mut ordered = picked.clone();
+    let picked_set: std::collections::HashSet<_> = ordered.iter().copied().collect();
+    ordered.extend((0..rows.len()).filter(|i| !picked_set.contains(i)));
+    let selected_kinds: Vec<_> = rows
+        .iter()
+        .map(|row| Kind::parse(&row.skill).wire())
+        .collect();
+    let candidates: Vec<_> = ordered
+        .iter()
+        .map(|&i| {
+            (
+                PhaseKind::from(selected_kinds[i]),
+                rows[i].word_key.clone(),
+                i,
+            )
+        })
+        .collect();
+    let scoped = plan_scoped_phases(&candidates, &selected_kinds, n);
+    let selected: Vec<usize> = scoped
+        .iter()
+        .flat_map(|phase| phase.positions.iter().copied())
+        .collect();
+    let preview = super::inventory::summarize(&items, &selected, Default::default());
+    Ok((selected.iter().map(|&i| rows[i].id).collect(), preview))
 }
 pub(crate) async fn freeze_slots(
     tx: &mut Tx<'_>,

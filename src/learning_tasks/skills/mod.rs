@@ -6,6 +6,7 @@ mod eligibility;
 mod frequency;
 mod inventory;
 mod mastery;
+pub(crate) mod phases;
 mod recognition;
 pub(crate) mod remedies;
 mod schedule;
@@ -55,6 +56,7 @@ pub struct SkillConfig {
 #[derive(Clone, Copy, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SkillKind {
+    FollowAlong,
     SingleChoice,
     MultiSelect,
     Translation,
@@ -91,11 +93,12 @@ pub(crate) fn validate(plan: &PreviewLearningPlan) -> Result<(), AppError> {
     if let Some(config) = &plan.skill_config {
         let kinds = &config.question_types;
         if kinds.is_empty()
-            || kinds.len() > 4
+            || kinds.len() > 5
             || kinds
                 .iter()
                 .enumerate()
                 .any(|(i, k)| kinds[..i].contains(k))
+            || (kinds.contains(&SkillKind::Spelling) && kinds.contains(&SkillKind::SingleChoice))
             || (!config.text
                 && kinds
                     .iter()

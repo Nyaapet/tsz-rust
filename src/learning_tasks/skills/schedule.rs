@@ -5,6 +5,7 @@ use std::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Kind {
+    FollowAlong,
     Choice,
     Multi,
     Spelling,
@@ -14,6 +15,7 @@ impl Kind {
     pub fn wire(self) -> super::SkillKind {
         use super::SkillKind::*;
         match self {
+            Self::FollowAlong => FollowAlong,
             Self::Choice => SingleChoice,
             Self::Spelling => Spelling,
             Self::Multi => MultiSelect,
@@ -22,6 +24,7 @@ impl Kind {
     }
     pub fn parse(s: &str) -> Self {
         match s {
+            "follow_along" => Self::FollowAlong,
             "spelling" => Self::Spelling,
             "multi_select" => Self::Multi,
             "translation" => Self::Translation,
@@ -30,6 +33,7 @@ impl Kind {
     }
     pub fn name(self) -> &'static str {
         match self {
+            Self::FollowAlong => "follow_along",
             Self::Choice => "single_choice",
             Self::Multi => "multi_select",
             Self::Translation => "translation",
@@ -68,19 +72,6 @@ fn allocate(n: usize, due: usize, fresh: usize, due_first: bool) -> (usize, usiz
     };
     let review = quota.max(n.saturating_sub(fresh)).min(due);
     (review, fresh.min(n - review))
-}
-pub(crate) fn group_sizes(selected: &[usize], items: &[Item]) -> Vec<usize> {
-    let mut groups = Vec::new();
-    let mut last = None;
-    for &id in selected {
-        let kind = items[id].kind;
-        if last != Some(kind) || groups.last() == Some(&10) {
-            groups.push(0);
-        }
-        *groups.last_mut().unwrap() += 1;
-        last = Some(kind);
-    }
-    groups
 }
 pub(crate) fn select_batch(
     items: &[Item],
@@ -236,24 +227,6 @@ mod tests {
         assert_eq!(allocate(20, 0, 16, true), (0, 16));
         assert_eq!(allocate(1, 2, 2, false), (0, 1));
         assert_eq!(allocate(1, 2, 2, true), (1, 0));
-    }
-    #[test]
-    fn group_boundaries_and_no_leak() {
-        for n in [0, 1, 9, 10, 11, 20, 24] {
-            let items = pool(n);
-            let slots = select_batch(&items, 20, true, false);
-            assert_eq!(slots.len(), n.min(20));
-            assert_eq!(
-                group_sizes(&slots, &items),
-                if n == 0 {
-                    vec![]
-                } else if n <= 10 {
-                    vec![n]
-                } else {
-                    vec![10, n.min(20) - 10]
-                }
-            );
-        }
     }
     #[test]
     fn rare_kind_is_not_starved() {

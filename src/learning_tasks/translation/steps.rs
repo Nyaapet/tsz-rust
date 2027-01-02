@@ -161,6 +161,14 @@ impl QuestionHandle<'_> {
                 }
             }
         }
+        if row.practice_mode.as_deref() == Some(skills::MODE) {
+            if row.phase_state != "active" {
+                return Err(conflict("请先查看本轮总结，再进入下一轮"));
+            }
+            if q.phase_index != Some(row.active_phase_index) {
+                return Err(conflict("请按阶段顺序完成当前题目"));
+            }
+        }
         let ans = answers(&mut tx, self.run_id).await?;
         if task.state != LearningTaskState::Active
             || effective_run_state(&row, &qs, &access, time) != LearningRunState::Active
@@ -169,6 +177,10 @@ impl QuestionHandle<'_> {
         }
         if qs
             .iter()
+            .filter(|other| {
+                row.practice_mode.as_deref() != Some(skills::MODE)
+                    || other.phase_index == Some(row.active_phase_index)
+            })
             .find(|other| !ans.contains_key(&other.id) && access.can_practice(other))
             .is_none_or(|next| next.id != q.id)
         {

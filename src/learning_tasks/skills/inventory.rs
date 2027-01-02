@@ -1,5 +1,6 @@
 use super::{
-    schedule::{Item, Kind, group_sizes, select_batch},
+    phases::{PhaseKind, plan_phases, plan_scoped_phases},
+    schedule::{Item, Kind, select_batch},
     *,
 };
 use crate::{
@@ -29,16 +30,19 @@ pub(super) fn summarize(
     selected: &[usize],
     exclusions: BTreeMap<String, i64>,
 ) -> SkillPreview {
-    let mut offset = 0;
-    let groups = group_sizes(selected, items)
+    let phase_candidates: Vec<_> = selected
+        .iter()
+        .map(|&position| (PhaseKind::from(items[position].kind.wire()), position))
+        .collect();
+    let selected_kinds: Vec<_> = selected
+        .iter()
+        .map(|&position| items[position].kind.wire())
+        .collect();
+    let groups = plan_phases(&phase_candidates, &selected_kinds, selected.len())
         .into_iter()
-        .map(|n| {
-            let kind = items[selected[offset]].kind.name().into();
-            offset += n;
-            SkillGroup {
-                kind,
-                size: n as i32,
-            }
+        .map(|phase| SkillGroup {
+            kind: phase.kind.name().into(),
+            size: phase.positions.len() as i32,
         })
         .collect();
     let due = selected.iter().filter(|&&i| items[i].due.is_some()).count() as i32;
@@ -127,6 +131,7 @@ pub(crate) async fn prepare_in_context(
     let custom = service::structured_custom(&access);
     let mut unique = HashSet::new();
     for (kind, q, policy) in [
+        (Kind::FollowAlong, "", None),
         (
             Kind::Choice,
             choice::CHOICE_EN_TO_ZH,
@@ -139,7 +144,25 @@ pub(crate) async fn prepare_in_context(
         if !config.question_types.contains(&kind.wire()) {
             continue;
         }
-        let mut part = if kind == Kind::Translation {
+        let mut part = if kind == Kind::FollowAlong {
+            let mut result = super::super::plans::mixed_questions::pool(
+                tx,
+                &access,
+                &ctx,
+                None,
+                None,
+                super::super::plans::dto::ExtraQuestions {
+                    prepare_multiselect_review: false,
+                    follow_along: Some(super::super::plans::dto::FollowAlongMode::MixedV1),
+                    translation: None,
+                },
+            )
+            .await?;
+            result
+                .candidates
+                .retain(|candidate| candidate.answer.follow_along.is_some());
+            result
+        } else if kind == Kind::Translation {
             let mut result = CandidatePool {
                 candidates: vec![],
                 exclusions: Default::default(),
@@ -263,12 +286,33 @@ pub(crate) async fn prepare_in_context(
     if items.len() > 2000 {
         return Err(invalid("可练能力超过 2000 项，请拆分词表"));
     }
-    let selected = select_batch(
+    let picked = select_batch(
         &items,
         input.daily_question_count.unwrap_or(20) as usize,
         true,
         config.question_types == [SkillKind::Translation],
     );
+    let mut ordered = picked.clone();
+    let picked_set: HashSet<_> = ordered.iter().copied().collect();
+    ordered.extend((0..items.len()).filter(|i| !picked_set.contains(i)));
+    let candidates: Vec<_> = ordered
+        .iter()
+        .map(|&position| {
+            (
+                PhaseKind::from(items[position].kind.wire()),
+                items[position].word.clone(),
+                position,
+            )
+        })
+        .collect();
+    let selected = plan_scoped_phases(
+        &candidates,
+        &config.question_types,
+        input.daily_question_count.unwrap_or(20) as usize,
+    )
+    .into_iter()
+    .flat_map(|phase| phase.positions)
+    .collect::<Vec<_>>();
     let preview = summarize(&items, &selected, reasons);
     Ok((pool, count, ctx, preview))
 }

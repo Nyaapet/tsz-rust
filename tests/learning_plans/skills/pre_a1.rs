@@ -3,6 +3,27 @@ use super::*;
 use crate::wordlists_support::next::{command, draft_entry_in, publish};
 use std::collections::HashSet;
 
+async fn continue_phase(state: &AppState, auth: &AuthUser, run: &Value) -> Value {
+    let phase = run["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|phase| phase["state"] == "awaiting_summary")
+        .unwrap();
+    api(
+        state,
+        auth,
+        "POST",
+        &format!(
+            "/api/v1/me/learning-runs/{}/phases/{}/continue",
+            run["id"].as_str().unwrap(),
+            phase["id"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await
+}
+
 fn lessons() -> Value {
     serde_json::from_str(include_str!("../../../ops/starter-course/lessons.json")).unwrap()
 }
@@ -162,6 +183,7 @@ async fn pre_a1_twenty_lessons_both_profiles(pool: PgPool) {
                 );
                 let page = api(&state, &auth, "GET", &path, Value::Null).await;
                 let mut seen = HashSet::new();
+                let mut last_receipt = Value::Null;
                 for q in page["items"].as_array().unwrap() {
                     let choice = &q["meaning_choice"];
                     let word = choice["spelling"].as_str().unwrap();
@@ -191,6 +213,7 @@ async fn pre_a1_twenty_lessons_both_profiles(pool: PgPool) {
                     assert_eq!(correct.len(), 1);
                     let body = answer_body(q, correct[0]["option_id"].as_str().unwrap());
                     let result = api(&state, &auth, "POST", &answer_path(&run), body).await;
+                    last_receipt = result.clone();
                     assert_eq!(result["is_correct"], true, "{result}");
                     if seen.len() == 1 {
                         let resumed = api(&state, &auth, "GET", COURSE, Value::Null).await;
@@ -203,6 +226,7 @@ async fn pre_a1_twenty_lessons_both_profiles(pool: PgPool) {
                     }
                 }
                 assert_eq!(seen.len(), 5);
+                let phase_done = continue_phase(&state, &auth, &last_receipt["run"]).await;
                 let finished = api(
                     &state,
                     &auth,
@@ -211,6 +235,7 @@ async fn pre_a1_twenty_lessons_both_profiles(pool: PgPool) {
                     Value::Null,
                 )
                 .await;
+                assert_eq!(phase_done["state"], "completed", "{phase_done}");
                 assert_eq!(finished["state"], "completed", "{finished}");
                 println!("{dialect} lesson {} day {day}: 5/5", idx + 1);
             }

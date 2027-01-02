@@ -102,6 +102,7 @@ use utoipa::{
         crate::learning_tasks::handler::start,
         crate::learning_tasks::handler::history,
         crate::learning_tasks::handler::get_run,
+        crate::learning_tasks::handler::continue_phase,
         crate::learning_tasks::handler::get_questions,
         crate::learning_tasks::handler::answer,
         crate::learning_tasks::skills::remedies::next,
