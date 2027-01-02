@@ -1,7 +1,4 @@
-#![allow(dead_code)]
-
 mod account_deletion_support;
-mod wordlists_support;
 use sqlx::PgPool;
 #[sqlx::test]
 async fn deletion_events_keep_grace_and_notification_kind(pool: PgPool) {

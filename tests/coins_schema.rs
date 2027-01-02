@@ -1,7 +1,6 @@
-#![allow(dead_code)]
-
+#[allow(dead_code)]
 mod coins_support;
-use coins_support::*;
+use coins_support::{balance, reconciled, seed};
 use sqlx::PgPool;
 use tsz_rust::coins::{model::*, service};
 use uuid::Uuid;
