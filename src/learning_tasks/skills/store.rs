@@ -114,10 +114,13 @@ async fn plan_batch(
             )
         })
         .collect();
-    let scoped = plan_scoped_phases(&candidates, &selected_kinds, n);
+    let word_limit = super::phases::scoped_word_limit(&selected_kinds, n);
+    let selected_limit = if word_limit < n { n } else { usize::MAX };
+    let scoped = plan_scoped_phases(&candidates, &selected_kinds, word_limit);
     let selected: Vec<usize> = scoped
         .iter()
         .flat_map(|phase| phase.positions.iter().copied())
+        .take(selected_limit)
         .collect();
     let preview = super::inventory::summarize(&items, &selected, Default::default());
     Ok((selected.iter().map(|&i| rows[i].id).collect(), preview))

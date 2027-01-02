@@ -80,6 +80,19 @@ pub(crate) fn plan_scoped_phases(
         .collect()
 }
 
+pub(crate) fn scoped_word_limit(selected: &[SkillKind], total_limit: usize) -> usize {
+    let phase_count = selected
+        .iter()
+        .map(|kind| PhaseKind::from(*kind))
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+        .max(1);
+    if phase_count == 1 {
+        return total_limit;
+    }
+    total_limit.div_ceil(phase_count).max(1)
+}
+
 impl From<SkillKind> for PhaseKind {
     fn from(value: SkillKind) -> Self {
         match value {
