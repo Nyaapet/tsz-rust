@@ -306,15 +306,17 @@ pub(crate) async fn prepare_in_context(
         })
         .collect();
     let total_limit = input.daily_question_count.unwrap_or(20) as usize;
-    let selected = plan_scoped_phases(
-        &candidates,
-        &config.question_types,
-        super::phases::scoped_word_limit(&config.question_types, total_limit),
-    )
-    .into_iter()
-    .flat_map(|phase| phase.positions)
-    .take(total_limit)
-    .collect::<Vec<_>>();
+    let word_limit = super::phases::scoped_word_limit(&config.question_types, total_limit);
+    let selected_limit = if word_limit < total_limit {
+        total_limit
+    } else {
+        usize::MAX
+    };
+    let selected = plan_scoped_phases(&candidates, &config.question_types, word_limit)
+        .into_iter()
+        .flat_map(|phase| phase.positions)
+        .take(selected_limit)
+        .collect::<Vec<_>>();
     let preview = summarize(&items, &selected, reasons);
     Ok((pool, count, ctx, preview))
 }

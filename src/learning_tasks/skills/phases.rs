@@ -87,6 +87,9 @@ pub(crate) fn scoped_word_limit(selected: &[SkillKind], total_limit: usize) -> u
         .collect::<std::collections::HashSet<_>>()
         .len()
         .max(1);
+    if phase_count == 1 {
+        return total_limit;
+    }
     total_limit.div_ceil(phase_count).max(1)
 }
 
